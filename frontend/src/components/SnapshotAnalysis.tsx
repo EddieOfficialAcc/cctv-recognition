@@ -1,12 +1,14 @@
 import { useEffect, useState } from 'react'
 import {
-  analysisSource, analysisStatusKeys, fetchAnalysis, fetchAnalysisSettings, fetchRecord, outcomeKeys,
+  analysisSource, analysisStatusKeys, fetchAnalysis, fetchAnalysisReport, fetchAnalysisSettings, fetchRecord, outcomeKeys, regionKeys,
   retryAnalysis, setAnalysisStopped, setAutoAnalysis, startBatchAnalysis,
   type AnalysisPage, type AnalysisSettings, type AnalysisStatus, type InspectionRun, type RecognitionRecord,
 } from '../api'
 import { useLocale } from '../localization'
 import { Dialog } from './Dialog'
 import { Icon } from './Icon'
+import { matchesReportSearch, reportCameraName, useReportShops } from '../reportShops'
+import { ReportShopCell, ReportShopNotice, ReportSnapshotLink } from './ReportShopDetails'
 
 export function AnalysisProgress({ summary, saved }: { summary: AnalysisPage['summary']; saved: number }) {
   const { t } = useLocale()
@@ -47,18 +49,27 @@ export function SnapshotAnalysis({ run, manual, onSelect }: {
   const [confirm, setConfirm] = useState(false)
   const [limit, setLimit] = useState<20 | null>(20)
   const [view, setView] = useState(false)
+  const shopDetails = useReportShops(view)
   const [status, setStatus] = useState<AnalysisStatus | ''>('')
+  const [search, setSearch] = useState('')
+  const [searchData, setSearchData] = useState<AnalysisPage | null>(null)
+  const [searchError, setSearchError] = useState<Error | null>(null)
+  const [searchRefresh, setSearchRefresh] = useState(0)
   const [page, setPage] = useState(1)
   const captureRunning = run?.status === 'running'
+  const searching = view && Boolean(search.trim())
+  const searchPolling = Boolean(captureRunning || data?.summary.queued || data?.summary.analyzing)
+  const serverPage = searching ? 1 : page
+  const serverStatus = searching ? '' : status
 
   useEffect(() => {
     const controller = new AbortController()
     void Promise.all([
       fetchAnalysisSettings(controller.signal),
-      id ? fetchAnalysis(id, manual, page, status, controller.signal) : Promise.resolve(null),
+      id ? fetchAnalysis(id, manual, serverPage, serverStatus, controller.signal) : Promise.resolve(null),
     ]).then(([nextSettings, result]) => {
       if (controller.signal.aborted) return
-      if (result && page > Math.max(1, Math.ceil(result.total / result.page_size))) {
+      if (result && serverPage > Math.max(1, Math.ceil(result.total / result.page_size))) {
         setPage(Math.max(1, Math.ceil(result.total / result.page_size)))
         return
       }
@@ -69,13 +80,34 @@ export function SnapshotAnalysis({ run, manual, onSelect }: {
       setError(cause instanceof Error ? cause : new Error(String(cause)))
     })
     return () => controller.abort()
-  }, [id, manual, page, status, refresh])
+  }, [id, manual, serverPage, serverStatus, refresh])
 
   useEffect(() => {
     if (error || (!captureRunning && !data?.summary.queued && !data?.summary.analyzing)) return
     const timer = setInterval(() => setRefresh(value => value + 1), 2000)
     return () => clearInterval(timer)
   }, [captureRunning, data, error])
+
+  useEffect(() => {
+    if (!searching || !id) return
+    const controller = new AbortController()
+    let timer: ReturnType<typeof setTimeout> | undefined
+    async function load() {
+      try {
+        const result = await fetchAnalysisReport(id, manual, controller.signal)
+        if (controller.signal.aborted) return
+        setSearchData(result); setSearchError(null)
+        if (searchPolling) timer = setTimeout(() => { void load() }, 2000)
+      } catch (cause) {
+        if (controller.signal.aborted) return
+        console.error('Snapshot AI search failed to load:', cause)
+        setSearchData(null)
+        setSearchError(cause instanceof Error ? cause : new Error(String(cause)))
+      }
+    }
+    void load()
+    return () => { controller.abort(); if (timer) clearTimeout(timer) }
+  }, [id, manual, searching, searchPolling, searchRefresh])
 
   async function mutate(action: () => Promise<unknown>) {
     setBusy(true); setActionError(null)
@@ -89,7 +121,13 @@ export function SnapshotAnalysis({ run, manual, onSelect }: {
     }
   }
 
-  const totalPages = Math.max(1, Math.ceil((data?.total ?? 0) / 20))
+  const waitingForShops = searching && !/^\d+$/.test(search.trim()) && shopDetails.loading
+  const filtered = searching && searchData && !searchError && !waitingForShops ? searchData.items.filter(item =>
+    (!status || item.status === status) && matchesReportSearch(item, shopDetails.shops, search)) : null
+  const total = searching ? filtered?.length ?? 0 : data?.total ?? 0
+  const totalPages = Math.max(1, Math.ceil(total / 20))
+  const currentPage = Math.min(page, totalPages)
+  const rows = searching ? filtered?.slice((currentPage - 1) * 20, currentPage * 20) : data?.items
   const reportUrl = analysisSource(id, manual) + '/report'
   return <section className="records-panel" aria-label={t('aiReview')}>
     <div className="panel-heading"><h2>{t('aiReview')}</h2>
@@ -160,16 +198,21 @@ export function SnapshotAnalysis({ run, manual, onSelect }: {
         }}>{t('aiStart')}</button>
       </div>
     </Dialog>}
-    {view && <Dialog wide title={t('aiResults')} subtitle={id} onClose={() => setView(false)}>
+    {view && <Dialog wide title={t('aiResults')} subtitle={id} onClose={() => {
+      setView(false); setSearch(''); setPage(1)
+    }}>
       <div className="dialog-body" id="dialog-description">
         {error && <p className="error-message" role="alert">{errorMessage(error)}</p>}
         {actionError && <p className="error-message" role="alert">{errorMessage(actionError)}</p>}
         <div className="configuration-actions">
-          <button className="text-button" onClick={() => setRefresh(value => value + 1)}>{t('refresh')}</button>
+          <button className="text-button" onClick={() => {
+            setRefresh(value => value + 1); setSearchRefresh(value => value + 1)
+          }}>{t('refresh')}</button>
           <a className="text-button" href={reportUrl} download>{t('aiDownload')}</a>
         </div>
         {data && run && <AnalysisProgress summary={data.summary} saved={run.saved} />}
-        <label>{t('result')} <select value={status} onChange={event => {
+        <ReportShopNotice error={shopDetails.error} retry={shopDetails.retry} />
+        <div className="filter-bar report-filters"><label>{t('result')} <select value={status} onChange={event => {
           const value = event.target.value
           if (value === '' || value === 'queued' || value === 'analyzing' || value === 'completed' || value === 'failed' || value === 'stopped') {
             setStatus(value); setPage(1)
@@ -178,27 +221,42 @@ export function SnapshotAnalysis({ run, manual, onSelect }: {
           <option value="">{t('batchReportAllResults')}</option>
           {(['queued', 'analyzing', 'completed', 'failed', 'stopped'] as const).map(value =>
             <option key={value} value={value}>{t(analysisStatusKeys[value])}</option>)}
-        </select></label>
+        </select></label><label>{t('reportSearch')}<input type="search" value={search} maxLength={100}
+          placeholder={t('reportSearchPlaceholder')} onChange={event => {
+            const value = event.target.value
+            if (!search.trim() && value.trim()) { setSearchData(null); setSearchError(null) }
+            setSearch(value); setPage(1)
+          }} /></label></div>
+        {searching && searchError && <p className="error-message" role="alert">{errorMessage(searchError)}{' '}
+          <button className="text-button" onClick={() => {
+            setSearchError(null); setSearchRefresh(value => value + 1)
+          }}>{t('tryAgain')}</button></p>}
+        {searching && !searchError && (!searchData || waitingForShops) && <p role="status">{t('loadingTitle')}</p>}
         <div className="table-container"><table>
-          <thead><tr><th scope="col">{t('shopCode')}</th><th scope="col">{t('cameraChannel')}</th>
+          <thead><tr><th scope="col">{t('shopCode')}</th><th scope="col">{t('reportShopDetails')}</th><th scope="col">{t('region')}</th><th scope="col">{t('cameraChannel')}</th>
             <th scope="col">{t('result')}</th><th scope="col">{t('reportDetails')}</th><th scope="col">{t('actions')}</th></tr></thead>
-          <tbody>{data?.items.map(item => <tr key={item.id}>
-            <td>{item.shop_code}</td><td>{item.channel}</td><td>{t(analysisStatusKeys[item.status])}
+          <tbody>{rows?.map(item => <tr key={item.id}>
+            <td>{item.shop_code}</td><ReportShopCell shops={shopDetails.shops} code={item.shop_code} region={item.region} />
+            <td>{t(regionKeys[item.region])}</td><td>{reportCameraName(item.channel, item.record?.camera_name)}</td><td>{t(analysisStatusKeys[item.status])}
               {item.record && <span className="cell-subtitle">{t(outcomeKeys[item.record.outcome])}</span>}</td>
             <td>{item.message}
               {item.retry_at && <span className="cell-subtitle">{t('aiRetryAt', { time: formatDate(item.retry_at, true) })}</span>}
-            </td><td>{item.record && <button className="text-button" disabled={busy} onClick={() => {
-              void mutate(async () => { const record = await fetchRecord(item.id); setView(false); onSelect(record) })
+            </td><td><ReportSnapshotLink id={id} itemId={item.id} manual={manual} />
+              {item.record && <button className="text-button" disabled={busy} onClick={() => {
+              void mutate(async () => {
+                const record = await fetchRecord(item.id)
+                setView(false); setSearch(''); setPage(1); onSelect(record)
+              })
             }}>{t('review')}</button>}</td>
           </tr>)}</tbody>
-        </table>{!data?.items.length && <p className="empty-state">{t('batchReportNoResults')}</p>}</div>
-        <footer className="table-footer"><span>{t('recordCount', { count: data?.total ?? 0 })}</span>
+        </table>{rows && !rows.length && <p className="empty-state">{t('batchReportNoResults')}</p>}</div>
+        <footer className="table-footer"><span>{(!searching || filtered) && t('recordCount', { count: total })}</span>
           <div className="pagination">
-            <button className="icon-button" disabled={page === 1} aria-label={t('previousPage')}
-              onClick={() => setPage(value => value - 1)}><Icon name="chevron" size={16} style={{ transform: 'rotate(180deg)' }} /></button>
-            <span>{t('pageOf', { page, total: totalPages })}</span>
-            <button className="icon-button" disabled={page >= totalPages} aria-label={t('nextPage')}
-              onClick={() => setPage(value => value + 1)}><Icon name="chevron" size={16} /></button>
+            <button className="icon-button" disabled={currentPage === 1} aria-label={t('previousPage')}
+              onClick={() => setPage(currentPage - 1)}><Icon name="chevron" size={16} style={{ transform: 'rotate(180deg)' }} /></button>
+            <span>{t('pageOf', { page: currentPage, total: totalPages })}</span>
+            <button className="icon-button" disabled={currentPage >= totalPages} aria-label={t('nextPage')}
+              onClick={() => setPage(currentPage + 1)}><Icon name="chevron" size={16} /></button>
           </div>
         </footer>
       </div>

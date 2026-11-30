@@ -243,6 +243,10 @@ select { padding-right: 28px; cursor: pointer; }
 .search-field > svg { position: absolute; left: 11px; top: 10px; color: #8c9aac; }
 .search-field input { padding-left: 37px; background: #fbfcfe; }
 .filter-bar select { font-size: 11px; min-height: 38px; }
+.report-filters { padding: 0 0 14px; align-items: end; }
+.report-filters label { font-size: 13px; }
+.report-filters input, .report-filters select { margin-top: 7px; }
+.report-filters label:last-child { flex: 1; min-width: 220px; }
 .text-button { border: none; background: none; color: #a11b32; font-size: 11px; padding: 8px; }
 .table-container { overflow-x: auto; min-height: 290px; }
 table { width: 100%; border-collapse: collapse; text-align: left; white-space: nowrap; }

@@ -6,6 +6,7 @@ import { Dialog } from './Dialog'
 import { EvidenceImage } from './EvidenceImage'
 import { SnapshotBatchReportDialog } from './SnapshotBatchReportDialog'
 import { SnapshotAnalysis } from './SnapshotAnalysis'
+import { reportCameraName } from '../reportShops'
 
 const runKey = (run: InspectionRun) => run.id ?? run.run_date
 
@@ -260,7 +261,7 @@ export function InspectionReports({ onSelect, onSchedules, initialBatch, initial
           <th scope="col">{t('result')}</th><th scope="col">{t('captureTime')}</th>
           <th scope="col">{t('reportDetails')}</th><th scope="col">{t('actions')}</th></tr></thead>
           <tbody>{items?.items.map(item => <tr key={item.id}>
-            <td>{item.shop_code}</td><td>{item.channel ? `${item.channel}: ${item.camera_name}` : '—'}</td>
+            <td>{item.shop_code}</td><td>{reportCameraName(item.channel, item.camera_name)}</td>
             <td>{t(statusKeys[item.status] ?? 'runUnknown')}</td><td>{formatDate(item.captured_at, true)}</td>
             <td>{item.coverage_method === 'recorder_titles' ? t('coverageTitles') :
               item.coverage_method === 'count_fallback' ? t('coverageFallback') :

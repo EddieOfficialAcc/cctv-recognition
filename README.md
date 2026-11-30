@@ -26,6 +26,12 @@ for manual batches; starting a capture does not necessarily start AI review.
 The center opens on AI review for capture batches, which include current
 scheduled checks; capture details and legacy daily runs remain available.
 Links from schedule history open capture progress.
+The capture report and AI results link each camera channel to its saved snapshot.
+They show shop name and company from the current camera configuration, not
+historical values; missing or conflicting details are left blank.
+Use quick search in either report to filter by shop name or an exact channel
+number, together with the result filter. Numeric searches match channel numbers;
+shop-name searches use the current shop details.
 **Recognition records** provides searchable findings, evidence and operator
 review with notes. Manual screenshot upload remains available there as a
 secondary, one-off inspection tool. One vision API request analyzes the

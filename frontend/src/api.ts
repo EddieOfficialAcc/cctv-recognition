@@ -335,8 +335,9 @@ export type CameraCompanyFilter = '' | 'BestMart360' | 'FoodVilla'
 
 export function fetchCameraConfiguration(
   page: number, signal: AbortSignal, brand: CameraBrandFilter, region: '' | Region, company: CameraCompanyFilter,
+  pageSize = 20,
 ) {
-  const params = new URLSearchParams({ page: String(page), page_size: '20' })
+  const params = new URLSearchParams({ page: String(page), page_size: String(pageSize) })
   if (brand) params.set('brand', brand)
   if (region) params.set('region', region)
   if (company) params.set('company', company)
@@ -560,6 +561,12 @@ export function fetchAnalysis(id: string, manual: boolean, page: number, status:
   const params = new URLSearchParams({ page: String(page), page_size: '20' })
   if (status) params.set('status', status)
   return request(`${analysisSource(id, manual)}?${params}`, isAnalysisPage, { signal, cache: 'no-store' })
+}
+
+export function fetchAnalysisReport(id: string, manual: boolean, signal: AbortSignal) {
+  return request(`${analysisSource(id, manual)}/report`, (value): value is AnalysisPage =>
+    isAnalysisPage(value) && value.page === 1 && value.items.length === value.total,
+  { signal, cache: 'no-store' })
 }
 
 export function startBatchAnalysis(id: string, limit: 20 | null) {

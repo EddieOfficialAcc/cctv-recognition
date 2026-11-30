@@ -3,14 +3,21 @@ import { fetchSnapshotBatchReport, inspectionStatusKeys, regionKeys, type Snapsh
 import { useLocale } from '../localization'
 import { Dialog } from './Dialog'
 import { Icon } from './Icon'
+import { matchesReportSearch, reportCameraName, useReportShops } from '../reportShops'
+import { ReportShopCell, ReportShopNotice, ReportSnapshotLink } from './ReportShopDetails'
 
 export function SnapshotBatchReportDetails({ report }: { report: SnapshotBatchReport }) {
   const { t, formatDate } = useLocale()
   const [status, setStatus] = useState('')
+  const [search, setSearch] = useState('')
   const [page, setPage] = useState(1)
-  const filtered = report.items.filter(item => !status || item.status === status)
+  const shopDetails = useReportShops(true)
+  const waitingForShops = Boolean(search.trim() && !/^\d+$/.test(search.trim()) && shopDetails.loading)
+  const filtered = report.items.filter(item => (!status || item.status === status) &&
+    matchesReportSearch(item, shopDetails.shops, search))
   const totalPages = Math.max(1, Math.ceil(filtered.length / 20))
-  const rows = filtered.slice((page - 1) * 20, page * 20)
+  const currentPage = Math.min(page, totalPages)
+  const rows = filtered.slice((currentPage - 1) * 20, currentPage * 20)
   const count = (value: string) => report.items.filter(item => item.status === value).length
   return <>
     <div className="snapshot-report-summary">
@@ -30,37 +37,42 @@ export function SnapshotBatchReportDetails({ report }: { report: SnapshotBatchRe
       {report.error && <p className="error-message" role="alert">{t('batchFailureDetail', { reason: report.error })}</p>}
       {report.analysis_error && <p className="error-message" role="alert">{t('aiEnqueueError', { reason: report.analysis_error })}</p>}
     </div>
-    <div className="filter-bar"><label>{t('result')} <select value={status} onChange={event => {
+    <ReportShopNotice error={shopDetails.error} retry={shopDetails.retry} />
+    <div className="filter-bar report-filters"><label>{t('result')} <select value={status} onChange={event => {
       setStatus(event.target.value); setPage(1)
     }}>
       <option value="">{t('batchReportAllResults')}</option>
       {['completed', 'failed', 'skipped', 'interrupted', 'stopped', 'pending', 'capturing', 'captured'].map(value =>
         <option key={value} value={value}>{t(inspectionStatusKeys[value] ?? 'runUnknown')}</option>)}
-    </select></label></div>
+    </select></label><label>{t('reportSearch')}<input type="search" value={search} maxLength={100}
+      placeholder={t('reportSearchPlaceholder')} onChange={event => { setSearch(event.target.value); setPage(1) }} /></label></div>
     <div className="table-container">
       <table><caption className="sr-only">{t('batchViewReport')}</caption>
-        <thead><tr><th scope="col">{t('shopCode')}</th><th scope="col">{t('region')}</th>
+        <thead><tr><th scope="col">{t('shopCode')}</th><th scope="col">{t('reportShopDetails')}</th><th scope="col">{t('region')}</th>
           <th scope="col">{t('cameraChannel')}</th><th scope="col">{t('result')}</th>
-          <th scope="col">{t('captureTime')}</th><th scope="col">{t('reportDetails')}</th></tr></thead>
+          <th scope="col">{t('captureTime')}</th><th scope="col">{t('reportDetails')}</th><th scope="col">{t('snapshotPreview')}</th></tr></thead>
         <tbody>{rows.map(item => <tr key={item.id}>
-          <td>{item.shop_code}</td><td>{item.region === 'Hong Kong' || item.region === 'Macau' ?
+          <td>{item.shop_code}</td><ReportShopCell shops={shopDetails.shops} code={item.shop_code} region={item.region} />
+          <td>{item.region === 'Hong Kong' || item.region === 'Macau' ?
             t(regionKeys[item.region]) : item.region}</td>
-          <td>{item.channel ? `${item.channel}: ${item.camera_name}` : '—'}</td>
+          <td>{reportCameraName(item.channel, item.camera_name)}</td>
           <td>{t(inspectionStatusKeys[item.status] ?? 'runUnknown')}</td>
           <td>{formatDate(item.captured_at, true)}</td><td>{item.message}</td>
+          <td>{item.has_evidence && <ReportSnapshotLink id={report.id} itemId={item.id} manual />}</td>
         </tr>)}</tbody>
       </table>
-      {!rows.length && <p className="empty-state">{t('batchReportNoResults')}</p>}
+      {waitingForShops ? <p role="status">{t('loadingTitle')}</p> :
+        !rows.length && <p className="empty-state">{t('batchReportNoResults')}</p>}
     </div>
-    <footer className="table-footer"><span>{t('recordCount', { count: filtered.length })}</span>
+    <footer className="table-footer"><span>{!waitingForShops && t('recordCount', { count: filtered.length })}</span>
       <div className="pagination">
-        <button className="icon-button" disabled={page === 1} aria-label={t('previousPage')}
-          onClick={() => setPage(value => value - 1)}>
+        <button className="icon-button" disabled={currentPage === 1} aria-label={t('previousPage')}
+          onClick={() => setPage(currentPage - 1)}>
           <Icon name="chevron" size={16} style={{ transform: 'rotate(180deg)' }} />
         </button>
-        <span>{t('pageOf', { page, total: totalPages })}</span>
-        <button className="icon-button" disabled={page >= totalPages} aria-label={t('nextPage')}
-          onClick={() => setPage(value => value + 1)}><Icon name="chevron" size={16} /></button>
+        <span>{t('pageOf', { page: currentPage, total: totalPages })}</span>
+        <button className="icon-button" disabled={currentPage >= totalPages} aria-label={t('nextPage')}
+          onClick={() => setPage(currentPage + 1)}><Icon name="chevron" size={16} /></button>
       </div>
     </footer>
   </>

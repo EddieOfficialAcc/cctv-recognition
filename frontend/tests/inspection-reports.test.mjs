@@ -4,6 +4,75 @@ import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { createServer } from 'vite'
 
+test('report shop details use all configuration pages without guessing and link snapshots', async () => {
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom' })
+  const oldStorage = globalThis.localStorage
+  const oldFetch = globalThis.fetch
+  try {
+    const { fetchReportShops, matchesReportSearch, reportCameraName, resolveReportShops, shopKey } =
+      await server.ssrLoadModule('/src/reportShops.ts')
+    const { ReportShopCell, ReportSnapshotLink } = await server.ssrLoadModule('/src/components/ReportShopDetails.tsx')
+    const { LocaleContext, useLanguageState } = await server.ssrLoadModule('/src/localization.ts')
+    const row = { shop_code: '002', shop_name: 'Central', company: 'BestMart360', region: 'Hong Kong',
+      brand: 'DAHAU', internal_ip: null, port: null, cam_qty: 1, credentials_complete: false }
+    const rows = [row, { ...row }, { ...row, region: 'Macau', shop_name: 'Macau shop' },
+      { ...row, shop_code: '003', shop_name: 'One' }, { ...row, shop_code: '003', shop_name: 'Other' },
+      { ...row, shop_code: '004', company: null }, { ...row, shop_code: '004' }]
+    const shops = resolveReportShops(rows)
+    assert.deepEqual(shops.get(shopKey('002', 'Hong Kong')), { name: 'Central', company: 'BestMart360' })
+    assert.equal(shops.get(shopKey('002', 'Macau')).name, 'Macau shop')
+    assert.deepEqual(shops.get(shopKey('003', 'Hong Kong')), { name: null, company: 'BestMart360' })
+    assert.equal(shops.get(shopKey('004', 'Hong Kong')).company, null)
+    assert.equal(shops.get(shopKey('missing', 'Hong Kong')), undefined)
+    const item = { shop_code: '002', region: 'Hong Kong', channel: 1 }
+    assert.equal(matchesReportSearch(item, shops, ' entR '), true)
+    assert.equal(matchesReportSearch(item, shops, '1'), true)
+    assert.equal(matchesReportSearch({ ...item, channel: 10 }, shops, '1'), false)
+    const numericName = new Map([[shopKey('002', 'Hong Kong'), { name: 'Shop 1', company: null }]])
+    assert.equal(matchesReportSearch({ ...item, channel: 10 }, numericName, '1'), false)
+    assert.equal(matchesReportSearch({ ...item, channel: 0 }, shops, '0'), false)
+    assert.equal(matchesReportSearch({ ...item, region: 'Macau' }, shops, 'central'), false)
+    assert.equal(matchesReportSearch({ ...item, shop_code: '003' }, shops, 'One'), false)
+    assert.equal(matchesReportSearch(item, shops, '   '), true)
+    assert.equal(reportCameraName(1, 'Channel 1'), 'Channel 1')
+    assert.equal(reportCameraName(1, 'Channel 1 [recorder]'), 'Channel 1 [recorder]')
+    assert.equal(reportCameraName(1, null), '1')
+    assert.equal(reportCameraName(0, ''), '—')
+
+    const calls = []
+    globalThis.fetch = async (url) => {
+      calls.push(url)
+      const second = url.includes('page=2&')
+      return Response.json({ total: 101, page: second ? 2 : 1, page_size: 100, rows: second ? [rows[2]] : [row] })
+    }
+    const signal = new AbortController().signal
+    const fetched = await fetchReportShops(signal)
+    assert.equal(fetched.get(shopKey('002', 'Macau')).name, 'Macau shop')
+    assert.deepEqual(calls, ['/api/camera-configuration?page=1&page_size=100', '/api/camera-configuration?page=2&page_size=100'])
+    globalThis.fetch = async () => Response.json({ detail: 'Unavailable' }, { status: 503 })
+    await assert.rejects(fetchReportShops(signal))
+
+    globalThis.localStorage = { getItem: () => 'en' }
+    function Provider({ children }) {
+      return React.createElement(LocaleContext.Provider, { value: useLanguageState() }, children)
+    }
+    const cell = renderToStaticMarkup(React.createElement(Provider, null,
+      React.createElement(ReportShopCell, { shops, code: '002', region: 'Hong Kong' })))
+    assert.match(cell, /Central/)
+    assert.match(cell, /BestMart360/)
+    const links = renderToStaticMarkup(React.createElement(Provider, null, React.createElement(React.Fragment, null,
+      React.createElement(ReportSnapshotLink, { id: 'batch', itemId: 'snapshot', manual: true }),
+      React.createElement(ReportSnapshotLink, { id: 'date', itemId: 'snapshot', manual: false }))))
+    assert.match(links, /\/api\/snapshot-batches\/batch\/items\/snapshot\/evidence/)
+    assert.match(links, /\/api\/inspection-runs\/items\/snapshot\/evidence/)
+  } finally {
+    globalThis.fetch = oldFetch
+    if (oldStorage === undefined) delete globalThis.localStorage
+    else globalThis.localStorage = oldStorage
+    await server.close()
+  }
+})
+
 test('automatic schedule page locales and revision-aware API contracts', async () => {
   const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom' })
   const oldStorage = globalThis.localStorage
@@ -136,6 +205,16 @@ test('AI review progress, localization, queue API contracts and strict response 
     assert.equal(calls[5].url, '/api/snapshot-analysis/batch/batch/stop')
     assert.equal(calls[6].url, '/api/snapshot-analysis/batch/batch/resume')
     assert.equal(calls[5].options.headers['X-Requested-With'], 'XMLHttpRequest')
+    const completeReport = { ...body, total: 21, page_size: 21,
+      items: Array.from({ length: 21 }, (_, index) => ({ ...body.items[0], id: String(index), channel: index + 1 })) }
+    globalThis.fetch = async (url, options) => {
+      assert.equal(url, '/api/snapshot-analysis/batch/batch/report')
+      assert.equal(options.signal, signal)
+      return Response.json(completeReport)
+    }
+    assert.equal((await api.fetchAnalysisReport('batch', true, signal)).items[20].channel, 21)
+    globalThis.fetch = async () => Response.json({ ...completeReport, items: completeReport.items.slice(0, 20) })
+    await assert.rejects(api.fetchAnalysisReport('batch', true, signal), { code: 'responseError' })
     globalThis.fetch = async () => Response.json({ ...body, items: [{ ...body.items[0], status: 'completed' }] })
     await assert.rejects(api.startBatchAnalysis('batch', 20), { code: 'responseError' })
     globalThis.fetch = async () => Response.json({ detail: 'Vision analysis is not configured.' }, { status: 503 })
@@ -259,6 +338,11 @@ test('inspection reports exposes bulk capture and run selection in all locales',
       assert.match(details, /<td>172<\/td>/)
       assert.match(details, /<td>173<\/td>/)
       assert.match(details, /Recorder returned HTTP 404\./)
+      assert.match(details, /\/api\/snapshot-batches\/test-batch\/items\/success\/evidence/)
+      assert.doesNotMatch(details, /\/api\/snapshot-batches\/test-batch\/items\/failure\/evidence/)
+      assert.match(details, /<td>Channel 1<\/td>/)
+      assert.doesNotMatch(details, /1: Channel 1/)
+      assert.match(details, /type="search"/)
       assert.match(details, /class="snapshot-report-overview"/)
       assert.match(details, /class="snapshot-report-metadata"/)
       assert.match(details, /option value="failed"/)
