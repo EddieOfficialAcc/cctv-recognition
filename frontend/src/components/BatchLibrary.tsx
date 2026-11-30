@@ -12,7 +12,7 @@ function BatchCard({ run, onOpen }: { run: InspectionRun; onOpen: (id: string) =
     if (!run.id) return
     const controller = new AbortController()
     let timer: ReturnType<typeof setTimeout> | undefined
-    void fetchAnalysis(run.id, true, 1, '', controller.signal).then(result => {
+    void fetchAnalysis(run.id, 1, '', controller.signal).then(result => {
       if (controller.signal.aborted) return
       setSummary(result.summary); setError(null)
       if (run.status === 'running' || result.summary.queued || result.summary.analyzing) {

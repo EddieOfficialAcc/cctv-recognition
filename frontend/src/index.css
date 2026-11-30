@@ -288,6 +288,23 @@ select { padding-right: 28px; cursor: pointer; }
 .report-filters label:last-child { flex: 1; min-width: 220px; }
 .text-button { border: none; background: none; color: #a11b32; font-size: 11px; padding: 8px; }
 .table-container { overflow-x: auto; min-height: 290px; }
+.recognition-table { position: relative; max-height: min(60vh, 640px); overflow: auto; }
+.recognition-table th { position: sticky; top: 0; z-index: 1; background: #f8fafc; }
+@media (min-width: 951px) and (min-height: 800px) {
+  .records-workspace { height: 100dvh; display: flex; flex-direction: column; }
+  .records-workspace .topbar { flex-shrink: 0; }
+  .records-main { width: 100%; min-height: 0; flex: 1; display: flex; flex-direction: column; padding-top: 20px; padding-bottom: 20px; }
+  .records-main > * { flex-shrink: 0; }
+  .records-main .page-heading { margin-bottom: 16px; }
+  .records-main .stats-grid { margin-bottom: 14px; }
+  .records-main .stat-card { padding-top: 12px; padding-bottom: 12px; }
+  .records-main .stat-value { margin: 4px 0; }
+  .records-main .coverage-banner { padding-top: 10px; padding-bottom: 10px; margin-bottom: 16px; }
+  .records-main .workspace-footer { margin-top: 12px; }
+  .recognition-panel { flex: 1 0 0; min-height: min-content; display: flex; flex-direction: column; }
+  .recognition-panel > :not(.recognition-table) { flex-shrink: 0; }
+  .recognition-table { flex: 1 1 0; min-height: 120px; max-height: none; }
+}
 table { width: 100%; border-collapse: collapse; text-align: left; white-space: nowrap; }
 thead { background: #f8fafc; }
 th { padding: 13px 14px; border-top: 1px solid #e8edf3; border-bottom: 1px solid #e8edf3; font-size: 10px; font-weight: 600; color: #7e8b9c; letter-spacing: .2px; }

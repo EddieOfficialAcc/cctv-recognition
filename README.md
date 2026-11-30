@@ -37,7 +37,10 @@ channel or recorder; filter by AI status, flagged findings or pending operator r
 Switch to a table or open an image to browse previous/next snapshots across the
 filtered batch, download evidence or review its recognition record.
 Channels without saved images remain visible in a separate capture-issues section.
-Capture details, AI controls and legacy daily runs remain available.
+Capture details and AI controls remain available for each batch.
+The former date-based daily-run view has been removed; older daily runs are not
+shown in the batch library, and the legacy run and item listing endpoints have
+been removed. Their existing data, evidence and AI review APIs remain available.
 Links from schedule history open capture progress.
 The capture report and AI results link each camera channel to its saved snapshot.
 They show shop name and company from the current camera configuration, not

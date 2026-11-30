@@ -35,11 +35,11 @@ export function AnalysisProgress({ summary, saved }: { summary: AnalysisPage['su
   </div>
 }
 
-export function SnapshotAnalysis({ run, manual, onSelect }: {
-  run?: InspectionRun; manual: boolean; onSelect: (record: RecognitionRecord) => void
+export function SnapshotAnalysis({ run, onSelect }: {
+  run?: InspectionRun; onSelect: (record: RecognitionRecord) => void
 }) {
   const { t, formatDate, errorMessage } = useLocale()
-  const id = run ? run.id ?? run.run_date : ''
+  const id = run?.id ?? ''
   const [settings, setSettings] = useState<AnalysisSettings | null>(null)
   const [data, setData] = useState<AnalysisPage | null>(null)
   const [error, setError] = useState<Error | null>(null)
@@ -69,7 +69,7 @@ export function SnapshotAnalysis({ run, manual, onSelect }: {
     const controller = new AbortController()
     void Promise.all([
       fetchAnalysisSettings(controller.signal),
-      id ? fetchAnalysis(id, manual, serverPage, serverStatus, controller.signal) : Promise.resolve(null),
+      id ? fetchAnalysis(id, serverPage, serverStatus, controller.signal) : Promise.resolve(null),
     ]).then(([nextSettings, result]) => {
       if (controller.signal.aborted) return
       if (result && serverPage > Math.max(1, Math.ceil(result.total / result.page_size))) {
@@ -83,7 +83,7 @@ export function SnapshotAnalysis({ run, manual, onSelect }: {
       setError(cause instanceof Error ? cause : new Error(String(cause)))
     })
     return () => controller.abort()
-  }, [id, manual, serverPage, serverStatus, refresh])
+  }, [id, serverPage, serverStatus, refresh])
 
   useEffect(() => {
     if (error || (!captureRunning && !data?.summary.queued && !data?.summary.analyzing)) return
@@ -97,7 +97,7 @@ export function SnapshotAnalysis({ run, manual, onSelect }: {
     let timer: ReturnType<typeof setTimeout> | undefined
     async function load() {
       try {
-        const result = await fetchAnalysisReport(id, manual, controller.signal)
+        const result = await fetchAnalysisReport(id, controller.signal)
         if (controller.signal.aborted) return
         setSearchData(result); setSearchError(null)
         if (searchPolling) timer = setTimeout(() => { void load() }, 2000)
@@ -110,7 +110,7 @@ export function SnapshotAnalysis({ run, manual, onSelect }: {
     }
     void load()
     return () => { controller.abort(); if (timer) clearTimeout(timer) }
-  }, [id, manual, searching, searchPolling, searchRefresh])
+  }, [id, searching, searchPolling, searchRefresh])
 
   async function mutate(action: () => Promise<unknown>) {
     setBusy(true); setActionError(null)
@@ -144,13 +144,13 @@ export function SnapshotAnalysis({ run, manual, onSelect }: {
   const totalPages = Math.max(1, Math.ceil(total / 20))
   const currentPage = Math.min(page, totalPages)
   const rows = searching ? filtered?.slice((currentPage - 1) * 20, currentPage * 20) : data?.items
-  const reportUrl = analysisSource(id, manual) + '/report'
+  const reportUrl = analysisSource(id) + '/report'
   return <section className="records-panel" aria-label={t('aiReview')}>
     <div className="panel-heading"><h2>{t('aiReview')}</h2>
       <button className="text-button" disabled={busy} onClick={() => setRefresh(value => value + 1)}>{t('refresh')}</button>
     </div>
     <div className="worker-panel-body">
-      <p className="field-hint">{t(manual ? 'aiReviewDescription' : 'aiScheduledReviewDescription')}</p>
+      <p className="field-hint">{t('aiReviewDescription')}</p>
       {settings && !settings.configured && <p className="error-message" role="alert">{t('aiConfigurationError')}</p>}
       {settings && !settings.worker_enabled && <p className="error-message" role="alert">{t('aiDisabled')}</p>}
       {error && <p className="error-message" role="alert">{errorMessage(error)}</p>}
@@ -166,20 +166,20 @@ export function SnapshotAnalysis({ run, manual, onSelect }: {
       </>}
       {run && <div className="analysis-actions">
         <div className="configuration-actions">
-          {manual && <button className={`button ${data?.summary.total ? 'secondary' : 'primary'}`}
+          <button className={`button ${data?.summary.total ? 'secondary' : 'primary'}`}
             disabled={busy || !settings?.configured || captureRunning || !run.saved || data?.summary.stop_requested}
-            onClick={() => { setLimit(20); setConfirm(true) }}>{t('aiAnalyzeBatch')}</button>}
-          {manual && <button className="button secondary"
+            onClick={() => { setLimit(20); setConfirm(true) }}>{t('aiAnalyzeBatch')}</button>
+          <button className="button secondary"
             disabled={busy || !settings?.configured || captureRunning || !run.saved || data?.summary.stop_requested}
-            onClick={() => setTargeted(true)}>{t('aiTargeted')}</button>}
+            onClick={() => setTargeted(true)}>{t('aiTargeted')}</button>
           {data && (data.summary.stop_requested || data.summary.queued > 0 || data.summary.analyzing > 0 || captureRunning) &&
             <button className="button secondary" disabled={busy || (data.summary.stop_requested && !settings?.configured)}
-              onClick={() => { void mutate(() => setAnalysisStopped(id, manual, !data.summary.stop_requested)) }}>
+              onClick={() => { void mutate(() => setAnalysisStopped(id, !data.summary.stop_requested)) }}>
               {t(data.summary.stop_requested ? 'aiResume' : 'aiStop')}
             </button>}
           {Boolean(data?.summary.total) && <button className="button primary" onClick={() => setView(true)}>{t('aiResults')}</button>}
           {Boolean(data?.summary.failed) && <button className="button secondary" disabled={busy || !settings?.configured}
-            onClick={() => { void mutate(() => retryAnalysis(id, manual)) }}>{t('aiRetry')}</button>}
+            onClick={() => { void mutate(() => retryAnalysis(id)) }}>{t('aiRetry')}</button>}
         </div>
         {Boolean(data?.summary.total) && <a className="text-button" href={reportUrl} download>{t('aiDownload')}</a>}
       </div>}
@@ -263,7 +263,7 @@ export function SnapshotAnalysis({ run, manual, onSelect }: {
               {item.record && <span className="cell-subtitle">{t(outcomeKeys[item.record.outcome])}</span>}</td>
             <td>{item.message}
               {item.retry_at && <span className="cell-subtitle">{t('aiRetryAt', { time: formatDate(item.retry_at, true) })}</span>}
-            </td><td><ReportSnapshotLink id={id} itemId={item.id} manual={manual} />
+            </td><td><ReportSnapshotLink id={id} itemId={item.id} />
               {item.record && <button className="text-button" disabled={busy} onClick={() => {
                 void reviewRecord(item.id)
               }}>{t('review')}</button>}

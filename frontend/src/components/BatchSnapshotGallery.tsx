@@ -43,7 +43,7 @@ export function BatchSnapshotGallery({ run, onSelect }: {
       console.error('Batch snapshot gallery failed to load:', cause)
       setReportError(cause instanceof Error ? cause : new Error(String(cause)))
     })
-    void fetchAnalysisReport(run.id, true, controller.signal).then(result => {
+    void fetchAnalysisReport(run.id, controller.signal).then(result => {
       if (!controller.signal.aborted) { setAnalysis(result); setAnalysisError(null) }
     }).catch(cause => {
       if (controller.signal.aborted) return

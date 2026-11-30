@@ -129,10 +129,8 @@ test('report shop details use all configuration pages without guessing and link 
     assert.match(cell, /Central/)
     assert.match(cell, /BestMart360/)
     const links = renderToStaticMarkup(React.createElement(Provider, null, React.createElement(React.Fragment, null,
-      React.createElement(ReportSnapshotLink, { id: 'batch', itemId: 'snapshot', manual: true }),
-      React.createElement(ReportSnapshotLink, { id: 'date', itemId: 'snapshot', manual: false }))))
+      React.createElement(ReportSnapshotLink, { id: 'batch', itemId: 'snapshot' }))))
     assert.match(links, /\/api\/snapshot-batches\/batch\/items\/snapshot\/evidence/)
-    assert.match(links, /\/api\/inspection-runs\/items\/snapshot\/evidence/)
   } finally {
     globalThis.fetch = oldFetch
     if (oldStorage === undefined) delete globalThis.localStorage
@@ -234,7 +232,7 @@ test('AI review progress, localization, queue API contracts and strict response 
       assert.match(progress, /<dd>6<\/dd>/)
       assert.match(progress, /<dd>2<\/dd>/)
       const controls = renderToStaticMarkup(React.createElement(Provider, null,
-        React.createElement(SnapshotAnalysis, { manual: true, onSelect() {} })))
+        React.createElement(SnapshotAnalysis, { onSelect() {} })))
       assert.ok(controls.includes(heading))
       assert.ok(controls.includes(auto))
       assert.match(controls, /SNAPSHOT_ANALYSIS_CONCURRENCY/)
@@ -255,9 +253,9 @@ test('AI review progress, localization, queue API contracts and strict response 
     const signal = new AbortController().signal
     await api.startBatchAnalysis('batch', 20)
     await api.startBatchAnalysis('batch', null)
-    await api.retryAnalysis('batch', true)
+    await api.retryAnalysis('batch')
     await api.setAutoAnalysis(true)
-    await api.fetchAnalysis('2026-11-26', false, 2, 'failed', signal)
+    await api.fetchAnalysis('batch', 2, 'failed', signal)
     assert.equal(calls[0].url, '/api/snapshot-batches/batch/analysis')
     assert.deepEqual(JSON.parse(calls[0].options.body), { limit: 20 })
     assert.deepEqual(JSON.parse(calls[1].options.body), { limit: null })
@@ -265,11 +263,11 @@ test('AI review progress, localization, queue API contracts and strict response 
     assert.deepEqual(JSON.parse(calls[3].options.body), { auto_analyze: true })
     assert.equal(calls[3].options.method, 'PATCH')
     for (const call of calls.slice(0, 4)) assert.equal(call.options.headers['X-Requested-With'], 'XMLHttpRequest')
-    assert.equal(calls[4].url, '/api/snapshot-analysis/scheduled/2026-11-26?page=2&page_size=20&status=failed')
+    assert.equal(calls[4].url, '/api/snapshot-analysis/batch/batch?page=2&page_size=20&status=failed')
     assert.equal(calls[4].options.signal, signal)
     assert.equal(calls[4].options.cache, 'no-store')
-    await api.setAnalysisStopped('batch', true, true)
-    await api.setAnalysisStopped('batch', true, false)
+    await api.setAnalysisStopped('batch', true)
+    await api.setAnalysisStopped('batch', false)
     assert.equal(calls[5].url, '/api/snapshot-analysis/batch/batch/stop')
     assert.equal(calls[6].url, '/api/snapshot-analysis/batch/batch/resume')
     assert.equal(calls[5].options.headers['X-Requested-With'], 'XMLHttpRequest')
@@ -283,15 +281,15 @@ test('AI review progress, localization, queue API contracts and strict response 
       assert.equal(options.signal, signal)
       return Response.json(completeReport)
     }
-    assert.equal((await api.fetchAnalysisReport('batch', true, signal)).items[20].channel, 21)
+    assert.equal((await api.fetchAnalysisReport('batch', signal)).items[20].channel, 21)
     globalThis.fetch = async () => Response.json({ ...completeReport, items: completeReport.items.slice(0, 20) })
-    await assert.rejects(api.fetchAnalysisReport('batch', true, signal), { code: 'responseError' })
+    await assert.rejects(api.fetchAnalysisReport('batch', signal), { code: 'responseError' })
     globalThis.fetch = async () => Response.json({ ...body, items: [{ ...body.items[0], status: 'completed' }] })
     await assert.rejects(api.startBatchAnalysis('batch', 20), { code: 'responseError' })
     globalThis.fetch = async () => Response.json({ detail: 'Vision analysis is not configured.' }, { status: 503 })
     await assert.rejects(api.startBatchAnalysis('batch', 20), { code: 'aiConfigurationError' })
     globalThis.fetch = async () => Response.json({ detail: 'AI review storage or configuration unavailable.' }, { status: 503 })
-    await assert.rejects(api.retryAnalysis('batch', true), { code: 'aiStorageError' })
+    await assert.rejects(api.retryAnalysis('batch'), { code: 'aiStorageError' })
   } finally {
     globalThis.fetch = oldFetch
     if (oldStorage === undefined) delete globalThis.localStorage
@@ -300,7 +298,7 @@ test('AI review progress, localization, queue API contracts and strict response 
   }
 })
 
-test('inspection reports exposes bulk capture and run selection in all locales', async () => {
+test('inspection reports keeps the batch library and detail navigation in all locales', async () => {
   const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom' })
   const oldStorage = globalThis.localStorage
   const oldFetch = globalThis.fetch
@@ -320,7 +318,8 @@ test('inspection reports exposes bulk capture and run selection in all locales',
       const html = renderToStaticMarkup(React.createElement(Provider, null,
         React.createElement(InspectionReports, { onSelect() {}, onSchedules() {}, initialBatch: 'test-batch', initialTab: 'capture' })))
       assert.ok(html.includes(capture))
-      assert.match(html, /option value="manual" selected=""/)
+      const oldRunTypeLabels = { en: 'Run type', 'zh-Hant': '執行類型', 'zh-Hans': '运行类型' }
+      assert.ok(!html.includes(oldRunTypeLabels[language]))
       assert.match(html, /camera-snapshots\/batches/)
       assert.match(html, /role="tablist"/)
       assert.ok(html.indexOf('id="inspection-tab-capture"') < html.indexOf('id="inspection-tab-analysis"'))
@@ -336,7 +335,10 @@ test('inspection reports exposes bulk capture and run selection in all locales',
         React.createElement(InspectionReports, { onSelect() {}, onSchedules() {}, initialBatch: 'test-batch' })))
       assert.match(detailView, /id="inspection-tab-snapshots"[^>]*aria-selected="true"/)
       assert.match(detailView, /id="inspection-tab-analysis"[^>]*aria-selected="false"/)
-      assert.match(defaultView, /option value="manual" selected=""/)
+      assert.ok(!defaultView.includes(oldRunTypeLabels[language]))
+      assert.doesNotMatch(defaultView, /class="records-panel report-selection"/)
+      const backLabels = { en: 'Back to batches', 'zh-Hant': '返回批次列表', 'zh-Hans': '返回批次列表' }
+      assert.ok(detailView.includes(backLabels[language]))
       assert.ok(defaultView.includes(capture), 'manual capture is available on the default view')
       assert.ok(defaultView.includes(schedule))
       assert.ok(defaultView.includes(results))
@@ -479,7 +481,7 @@ test('inspection reports exposes bulk capture and run selection in all locales',
     globalThis.fetch = async () => Response.json({ detail: 'Storage unavailable.' }, { status: 503 })
     await assert.rejects(api.fetchSnapshotBatchReport('test-batch', signal), { code: 'storageError' })
     globalThis.fetch = async () => Response.json({ detail: 'Snapshot batch storage unavailable.' }, { status: 503 })
-    await assert.rejects(api.fetchInspectionItems('test-batch', 1, signal, true), { code: 'batchStorageError' })
+    await assert.rejects(api.fetchInspectionItems('test-batch', 1, signal), { code: 'batchStorageError' })
     globalThis.fetch = async () => Response.json({ detail: 'No supported recorders are configured for batch capture.' }, { status: 422 })
     await assert.rejects(api.startSnapshotBatch(false), { code: 'batchNoRecorders' })
     globalThis.fetch = async () => Response.json({ detail: 'No recorders match the selected brand for batch capture.' }, { status: 422 })

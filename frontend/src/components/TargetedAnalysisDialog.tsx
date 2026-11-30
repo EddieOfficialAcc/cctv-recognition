@@ -27,7 +27,7 @@ export function TargetedAnalysisDialog({ id, onClose, onQueued }: {
   useEffect(() => {
     const controller = new AbortController()
     void Promise.all([
-      fetchSnapshotBatchReport(id, controller.signal), fetchAnalysisReport(id, true, controller.signal),
+      fetchSnapshotBatchReport(id, controller.signal), fetchAnalysisReport(id, controller.signal),
     ]).then(([nextReport, nextAnalysis]) => {
       if (!controller.signal.aborted) {
         setReport(nextReport); setAnalysis(nextAnalysis); setError(null)
@@ -114,7 +114,7 @@ export function TargetedAnalysisDialog({ id, onClose, onQueued }: {
                 <span className="cell-subtitle">{t('aiChannelNumber', { number: item.channel })}
                   {item.recorder_index !== undefined && ` · ${t('aiRecorder', { number: item.recorder_index })}`}</span></td>
               <td>{status ? t(analysisStatusKeys[status]) : t('aiNotQueued')}</td>
-              <td><ReportSnapshotLink id={id} itemId={item.id} manual /></td>
+              <td><ReportSnapshotLink id={id} itemId={item.id} /></td>
             </tr>
           })}</tbody>
         </table>{waitingForShops ? <p role="status">{t('loadingTitle')}</p> :

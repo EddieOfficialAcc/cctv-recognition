@@ -497,8 +497,8 @@ function isAnalysisPage(value: unknown): value is AnalysisPage {
       (item.status !== 'completed' || isRecord(item.record)))
 }
 
-export const analysisSource = (id: string, manual: boolean) =>
-  `/api/snapshot-analysis/${manual ? 'batch' : 'scheduled'}/${encodeURIComponent(id)}`
+export const analysisSource = (id: string) =>
+  `/api/snapshot-analysis/batch/${encodeURIComponent(id)}`
 
 export function fetchAnalysisSettings(signal: AbortSignal) {
   return request('/api/snapshot-analysis/settings', isAnalysisSettings, { signal, cache: 'no-store' })
@@ -592,15 +592,15 @@ export function setAutoAnalysis(auto_analyze: boolean) {
   })
 }
 
-export function fetchAnalysis(id: string, manual: boolean, page: number, status: AnalysisStatus | '',
+export function fetchAnalysis(id: string, page: number, status: AnalysisStatus | '',
   signal: AbortSignal) {
   const params = new URLSearchParams({ page: String(page), page_size: '20' })
   if (status) params.set('status', status)
-  return request(`${analysisSource(id, manual)}?${params}`, isAnalysisPage, { signal, cache: 'no-store' })
+  return request(`${analysisSource(id)}?${params}`, isAnalysisPage, { signal, cache: 'no-store' })
 }
 
-export function fetchAnalysisReport(id: string, manual: boolean, signal: AbortSignal) {
-  return request(`${analysisSource(id, manual)}/report`, (value): value is AnalysisPage =>
+export function fetchAnalysisReport(id: string, signal: AbortSignal) {
+  return request(`${analysisSource(id)}/report`, (value): value is AnalysisPage =>
     isAnalysisPage(value) && value.page === 1 && value.items.length === value.total,
   { signal, cache: 'no-store' })
 }
@@ -612,14 +612,14 @@ export function startBatchAnalysis(id: string, selection: 20 | null | { item_ids
   })
 }
 
-export function retryAnalysis(id: string, manual: boolean) {
-  return request(`${analysisSource(id, manual)}/retry`, isAnalysisPage, {
+export function retryAnalysis(id: string) {
+  return request(`${analysisSource(id)}/retry`, isAnalysisPage, {
     method: 'POST', headers: { 'X-Requested-With': 'XMLHttpRequest' },
   })
 }
 
-export function setAnalysisStopped(id: string, manual: boolean, stopped: boolean) {
-  return request(`${analysisSource(id, manual)}/${stopped ? 'stop' : 'resume'}`, isAnalysisPage, {
+export function setAnalysisStopped(id: string, stopped: boolean) {
+  return request(`${analysisSource(id)}/${stopped ? 'stop' : 'resume'}`, isAnalysisPage, {
     method: 'POST', headers: { 'X-Requested-With': 'XMLHttpRequest' },
   })
 }
@@ -638,15 +638,14 @@ export function setSnapshotChannelExcluded(batch: string, item: string, skip: bo
     })
 }
 
-export function fetchInspectionRuns(signal: AbortSignal, manual = false) {
-  return request(manual ? '/api/snapshot-batches' : '/api/inspection-runs', (value): value is InspectionRun[] =>
-    Array.isArray(value) && value.every(manual ? isSnapshotBatch : isInspectionRun), { signal, cache: 'no-store' })
+export function fetchInspectionRuns(signal: AbortSignal) {
+  return request('/api/snapshot-batches', (value): value is InspectionRun[] =>
+    Array.isArray(value) && value.every(isSnapshotBatch), { signal, cache: 'no-store' })
 }
 
-export function fetchInspectionItems(id: string, page: number, signal: AbortSignal, manual = false) {
+export function fetchInspectionItems(id: string, page: number, signal: AbortSignal) {
   const params = new URLSearchParams({ page: String(page), page_size: '20' })
-  const base = manual ? '/api/snapshot-batches' : '/api/inspection-runs'
-  return request(`${base}/${encodeURIComponent(id)}/items?${params}`, isInspectionItemPage,
+  return request(`/api/snapshot-batches/${encodeURIComponent(id)}/items?${params}`, isInspectionItemPage,
     { signal, cache: 'no-store' })
 }
 

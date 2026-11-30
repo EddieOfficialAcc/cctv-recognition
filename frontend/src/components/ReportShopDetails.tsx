@@ -17,9 +17,8 @@ export function ReportShopCell({ shops, code, region }: {
   return <td>{details?.name || '—'}<span className="cell-subtitle">{details?.company || '—'}</span></td>
 }
 
-export function ReportSnapshotLink({ id, itemId, manual }: { id: string; itemId: string; manual: boolean }) {
+export function ReportSnapshotLink({ id, itemId }: { id: string; itemId: string }) {
   const { t } = useLocale()
-  const url = manual ? `/api/snapshot-batches/${encodeURIComponent(id)}/items/${encodeURIComponent(itemId)}/evidence` :
-    `/api/inspection-runs/items/${encodeURIComponent(itemId)}/evidence`
+  const url = `/api/snapshot-batches/${encodeURIComponent(id)}/items/${encodeURIComponent(itemId)}/evidence`
   return <a className="text-button" target="_blank" rel="noreferrer" href={url}>{t('snapshotPreview')}</a>
 }

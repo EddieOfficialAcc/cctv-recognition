@@ -31,7 +31,7 @@ export function MonitoringOverview({ onSchedules, onReports, onManualCapture, on
       try {
         const [schedules, runs, analysis] = await Promise.all([
           fetchReviewSchedules(controller.signal),
-          fetchInspectionRuns(controller.signal, true),
+          fetchInspectionRuns(controller.signal),
           fetchAnalysisSettings(controller.signal),
         ])
         if (!controller.signal.aborted) {

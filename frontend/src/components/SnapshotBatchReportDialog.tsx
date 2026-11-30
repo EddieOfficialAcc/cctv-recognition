@@ -58,7 +58,7 @@ export function SnapshotBatchReportDetails({ report }: { report: SnapshotBatchRe
           <td>{reportCameraName(item.channel, item.camera_name)}</td>
           <td>{t(inspectionStatusKeys[item.status] ?? 'runUnknown')}</td>
           <td>{formatDate(item.captured_at, true)}</td><td>{item.message}</td>
-          <td>{item.has_evidence && <ReportSnapshotLink id={report.id} itemId={item.id} manual />}</td>
+          <td>{item.has_evidence && <ReportSnapshotLink id={report.id} itemId={item.id} />}</td>
         </tr>)}</tbody>
       </table>
       {waitingForShops ? <p role="status">{t('loadingTitle')}</p> :

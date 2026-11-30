@@ -178,7 +178,7 @@ export function RecognitionWorkspace({ apiStatus, onLogout }: { apiStatus: strin
         {sidebarVisible && sidebarToggle}
       </div>
     </aside>
-    <div className="workspace">
+    <div className={`workspace${view === 'records' ? ' records-workspace' : ''}`}>
       <header className="topbar">
         <div className="topbar-leading">
           {!sidebarVisible && sidebarToggle}
@@ -209,7 +209,7 @@ export function RecognitionWorkspace({ apiStatus, onLogout }: { apiStatus: strin
         </div>
         </div>
       </header>
-      <main id="main-content">
+      <main id="main-content" className={view === 'records' ? 'records-main' : undefined}>
         {logoutError && <div className="error-message language-warning" role="alert">{t('loginLogoutError')}</div>}
         {storageError && <div className="error-message language-warning" role="alert">{t('languageStorageError')}</div>}
         {view === 'overview' ? <MonitoringOverview onSchedules={() => setView('worker')} onReports={openReports}
@@ -238,7 +238,7 @@ export function RecognitionWorkspace({ apiStatus, onLogout }: { apiStatus: strin
         <div className="coverage-banner"><span className="coverage-icon"><Icon name="info" size={20} /></span>
           <div><strong>{t('coverageTitle')}</strong><p>{t('coverageDescription')}</p></div>
         </div>
-        <section className="records-panel" aria-labelledby="records-title">
+        <section className="records-panel recognition-panel" aria-labelledby="records-title">
           <div className="panel-heading"><div className="section-heading"><h2 id="records-title">{t('history')}</h2>
             {data && !error && <span className="count-badge">{t('recordCount', { count: data.total.toLocaleString(language) })}</span>}</div>
             <div className="configuration-actions">
@@ -267,7 +267,7 @@ export function RecognitionWorkspace({ apiStatus, onLogout }: { apiStatus: strin
             </select></label>
             {hasFilters && <button className="text-button" onClick={clearFilters}>{t('reset')}</button>}
           </div>
-          <div className="table-container" aria-busy={loading}>
+          <div className="table-container recognition-table" role="region" aria-labelledby="records-title" aria-busy={loading} tabIndex={0}>
             {loading ? <div className="empty-state" role="status"><span className="spinner large" /><h3>{t('loadingTitle')}</h3><p>{t('loadingDescription')}</p></div> :
               error ? <div className="empty-state error-state" role="alert"><span className="empty-icon"><Icon name="alert" size={28} /></span>
                 <h3>{t('loadErrorTitle')}</h3><p>{errorMessage(error)}</p>
