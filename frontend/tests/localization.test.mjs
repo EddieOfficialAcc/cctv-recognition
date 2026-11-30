@@ -19,7 +19,7 @@ test('all translations interpolate the same parameters without leaving tokens', 
 })
 
 test('missing parameters are explicit errors rather than broken UI text', () => {
-  assert.throws(() => translate('zh-Hant', 'uploadedNotice', { shop: '店舖' }), /camera/)
+  assert.throws(() => translate('zh-Hant', 'reviewRecord', { shop: '店舖' }), /camera/)
 })
 
 test('saved language values are restricted to the three supported locales', () => {

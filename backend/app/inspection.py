@@ -10,7 +10,6 @@ from app.vision_analysis import analyze
 
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 MAX_IMAGE_PIXELS = 20_000_000
-MAX_BURST_FRAME_BYTES = 1024 * 1024
 ANALYZER_VERSION = "vision-llm-v2"
 
 
@@ -71,28 +70,3 @@ def analyze_screenshot(
         checks=(analyze(evidence, [], baseline, captured_at, None, previous_capture=previous_capture, daily=True)
                 if daily else analyze(evidence, [], baseline, captured_at, None)),
     )
-
-
-def analyze_burst(
-    first_content: bytes, additional_frames: list[bytes], captured_at: datetime | None = None,
-    baseline: bytes | None = None, duration_seconds: float | None = None,
-) -> tuple[ScreenshotAnalysis, list[bytes]]:
-    if not 5 <= len(additional_frames) <= 9:
-        raise InvalidScreenshot("A burst requires 6 to 10 frames including the screenshot.")
-    if any(not frame or len(frame) > MAX_BURST_FRAME_BYTES for frame in additional_frames):
-        raise InvalidScreenshot("Each additional burst frame must be non-empty and at most 1 MB.")
-
-    first = _decode_screenshot(first_content)
-    evidence = []
-    for content in additional_frames:
-        image = _decode_screenshot(content)
-        if image.size != first.size:
-            raise InvalidScreenshot("All burst frames must have the same dimensions.")
-        evidence.append(_jpeg(image))
-    first_evidence = _jpeg(first)
-    analysis = ScreenshotAnalysis(
-        evidence=first_evidence, width=first.width, height=first.height,
-        analyzer_version="vision-llm-burst-v2",
-        checks=analyze(first_evidence, evidence, baseline, captured_at, duration_seconds),
-    )
-    return analysis, evidence

@@ -7,7 +7,7 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 from app.auth import require_user
-from app.checking_rules import LEGACY_SCENE_CRITERIA, PREVIOUS_DAY_SCENE_CRITERIA, SCENE_CRITERIA, RuleUpdate, RulesConflict, RulesStorageError, RulesStore
+from app.checking_rules import LEGACY_SCENE_CRITERIA, PREVIOUS_DAY_SCENE_CRITERIA, SCENE_CRITERIA, UPLOAD_SCENE_CRITERIA, RuleUpdate, RulesConflict, RulesStorageError, RulesStore
 from app.main import app
 
 
@@ -92,6 +92,9 @@ class CheckingRulesTest(unittest.TestCase):
         store.save(RuleUpdate(**{**store.defaults.model_dump(), "scene_instructions": PREVIOUS_DAY_SCENE_CRITERIA},
                               revision=1))
         self.assertEqual(store.get().scene_instructions, SCENE_CRITERIA)
-        store.save(RuleUpdate(**{**store.defaults.model_dump(), "scene_instructions": "Custom scene rule."},
+        store.save(RuleUpdate(**{**store.defaults.model_dump(), "scene_instructions": UPLOAD_SCENE_CRITERIA},
                               revision=2))
+        self.assertEqual(store.get().scene_instructions, SCENE_CRITERIA)
+        store.save(RuleUpdate(**{**store.defaults.model_dump(), "scene_instructions": "Custom scene rule."},
+                              revision=3))
         self.assertEqual(store.get().scene_instructions, "Custom scene rule.")

@@ -46,7 +46,7 @@ class SnapshotAnalysisTest(unittest.TestCase):
         )
         for target, result in (
             ("repository.get_record", None), ("repository.recorder_identifier", "stable-recorder"),
-            ("repository.get_baseline_evidence", b"approved-baseline"), ("repository.save_record", None),
+            ("repository.save_record", None),
             ("analyze_screenshot", self.result),
         ):
             mock = patch(f"app.snapshot_analysis.{target}", return_value=result)
@@ -72,7 +72,6 @@ class SnapshotAnalysisTest(unittest.TestCase):
         item_id, path = self.enqueue()
         self.process()
         self.analyze_screenshot.assert_called_once_with(self.image, self.captured, previous_capture=None, daily=True)
-        self.get_baseline_evidence.assert_not_called()
         record, image = self.save_record.call_args.args
         self.assertEqual((record.id, record.captured_at, image), (item_id, self.captured, self.image))
         reopened = analysis.AnalysisQueue(self.root)

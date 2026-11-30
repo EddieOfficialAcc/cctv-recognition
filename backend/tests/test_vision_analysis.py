@@ -1,5 +1,4 @@
 from datetime import datetime, timezone
-from io import BytesIO
 import json
 import os
 from pathlib import Path
@@ -7,11 +6,6 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from fastapi.testclient import TestClient
-from PIL import Image
-
-from app.main import app
-from app.auth import require_user
 from app.checking_rules import RuleUpdate, RulesStorageError, RulesStore
 from app.vision_analysis import AnalysisError, RetryableAnalysisError, TimestampEvidence, VisionSettings, _request, _retry_after, _timestamp_check, analyze
 
@@ -228,31 +222,6 @@ class VisionAnalysisTest(unittest.TestCase):
             response.read.return_value = json.dumps(body).encode()
             with self.assertRaisesRegex(AnalysisError, "actual capture time"):
                 analyze(b"current", [], None, None, None)
-
-    def test_upload_to_persisted_checks_uses_one_model_call(self):
-        app.dependency_overrides[require_user] = lambda: "test-user"
-        self.addCleanup(app.dependency_overrides.pop, require_user, None)
-        body = {"choices": [{"message": {"content": json.dumps(model_result())}}]}
-        screenshot = BytesIO()
-        Image.new("RGB", (20, 20), "gray").save(screenshot, format="PNG")
-        with TestClient(app) as client:
-            with patch("app.recognition.repository.get_baseline_evidence", return_value=b"baseline"):
-                with patch("app.recognition.repository.save_record") as save:
-                    with patch("app.vision_analysis.HTTPSConnection") as factory:
-                        response = factory.return_value.getresponse.return_value
-                        response.status = 200
-                        response.read.return_value = json.dumps(body).encode()
-                        result = client.post(
-                            "/api/recognitions",
-                            data={"region": "Hong Kong", "shop_code": "shop", "camera_name": "camera",
-                                  "captured_at": "2026-11-24T10:30:00+08:00"},
-                            files={"screenshot": ("camera.png", screenshot.getvalue(), "image/png")},
-                        )
-        self.assertEqual(result.status_code, 201)
-        factory.return_value.request.assert_called_once()
-        self.assertEqual([check["status"] for check in result.json()["checks"]], ["pass", "pass", "pass"])
-        self.assertEqual(result.json()["outcome"], "needs_review")
-        save.assert_called_once()
 
     def test_timestamp_drift_and_uncertainty(self):
         captured = datetime(2026, 11, 24, 2, 30, tzinfo=timezone.utc)

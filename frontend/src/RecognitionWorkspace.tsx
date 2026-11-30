@@ -10,7 +10,6 @@ import { InspectionReports } from './components/InspectionReports'
 import { Icon } from './components/Icon'
 import { RecordDrawer } from './components/RecordDrawer'
 import { SnapshotWorker } from './components/SnapshotWorker'
-import { UploadDialog } from './components/UploadDialog'
 import { MonitoringOverview } from './components/MonitoringOverview'
 import { CheckingRules } from './components/CheckingRules'
 import { VisionConfiguration } from './components/VisionConfiguration'
@@ -38,9 +37,7 @@ export function RecognitionWorkspace({ apiStatus, onLogout }: { apiStatus: strin
   const [region, setRegion] = useState('')
   const [page, setPage] = useState(1)
   const [refresh, setRefresh] = useState(0)
-  const [uploadOpen, setUploadOpen] = useState(false)
   const [selected, setSelected] = useState<RecognitionRecord | null>(null)
-  const [notice, setNotice] = useState<RecognitionRecord | null>(null)
   const [deleting, setDeleting] = useState<RecognitionRecord | 'all' | null>(null)
   const [deleteBusy, setDeleteBusy] = useState(false)
   const [deleteError, setDeleteError] = useState<Error | null>(null)
@@ -124,18 +121,12 @@ export function RecognitionWorkspace({ apiStatus, onLogout }: { apiStatus: strin
     setSearch(''); setOutcome(''); setReview(''); setRegion(''); setPage(1)
   }
 
-  function uploaded(record: RecognitionRecord) {
-    setUploadOpen(false); clearFilters(); setRefresh(value => value + 1)
-    setNotice(record)
-    setSelected(record)
-  }
-
   async function confirmDelete() {
     if (!deleting || deleteBusy) return
     setDeleteBusy(true); setDeleteError(null)
     try {
       const result = await deleteRecords(deleting === 'all' ? undefined : deleting.id)
-      setDeleting(null); setDeleteNotice(result.deleted); setNotice(null)
+      setDeleting(null); setDeleteNotice(result.deleted)
       if (deleting === 'all' || selected?.id === deleting.id) setSelected(null)
       reload()
     } catch (cause) {
@@ -232,13 +223,7 @@ export function RecognitionWorkspace({ apiStatus, onLogout }: { apiStatus: strin
           <div><p className="eyebrow">{t('qualityAssurance')}</p><h1>{t('recognitionRecords')}</h1>
             <p className="page-description">{t('pageDescription')}</p>
           </div>
-          <button className="button secondary" onClick={() => setUploadOpen(true)}>
-            <Icon name="upload" size={18} />{t('uploadScreenshot')}
-          </button>
         </div>
-        {notice && <div className="notice success-notice" role="status"><Icon name="check" size={18} /><p>{t('uploadedNotice', { shop: notice.shop_code || t('notProvided'), camera: notice.camera_name || t('notProvided') })}</p>
-          <button className="icon-button" aria-label={t('dismissNotification')} onClick={() => setNotice(null)}><Icon name="close" size={16} /></button>
-        </div>}
         {deleteNotice !== null && <div className="notice success-notice" role="status"><Icon name="check" size={18} />
           <p>{t('recordsDeleted', { count: deleteNotice })}</p>
           <button className="icon-button" aria-label={t('dismissNotification')} onClick={() => setDeleteNotice(null)}><Icon name="close" size={16} /></button>
@@ -332,7 +317,6 @@ export function RecognitionWorkspace({ apiStatus, onLogout }: { apiStatus: strin
         </>}
       </main>
     </div>
-    {uploadOpen && <UploadDialog onClose={() => setUploadOpen(false)} onUploaded={uploaded} />}
     {deleting && <Dialog title={t(deleting === 'all' ? 'deleteAllRecords' : 'deleteRecord')}
       subtitle={deleting === 'all' ? t('recognitionRecords') : `${deleting.shop_code || t('notProvided')} / ${cameraLabel(deleting, t)}`}
       onClose={() => setDeleting(null)} busy={deleteBusy}>

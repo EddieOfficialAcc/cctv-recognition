@@ -654,10 +654,6 @@ export function fetchRecord(id: string) {
   return request(`/api/recognitions/${encodeURIComponent(id)}`, isRecord)
 }
 
-export function uploadScreenshot(body: FormData) {
-  return request('/api/recognitions', isRecord, { method: 'POST', headers: { 'X-Requested-With': 'XMLHttpRequest' }, body })
-}
-
 export function saveReview(id: string, status: ReviewStatus, note: string) {
   return request(`/api/recognitions/${id}/review`, isRecord, {
     method: 'PATCH', headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },

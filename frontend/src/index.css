@@ -341,18 +341,12 @@ tbody tr:last-child td { border-bottom: 0; }
 .snapshot-report-dialog .table-footer { padding: 14px 0 0; border-top: 0; color: #687b91; font-size: 12px; }
 .muted { font-size: 12px; line-height: 1.7; color: #7f8fa2; }
 .small { font-size: 10px; }
-.dropzone { width: 100%; display: flex; flex-direction: column; align-items: center; gap: 9px; background: #f8fbfc; border: 1px dashed #b7d4d6; border-radius: 9px; padding: 26px 16px; margin: 20px 0 22px; color: #4e7179; }
-.dropzone:hover:not(:disabled), .dropzone.dragging { background: #edf8f5; border-color: #268e83; }
-.dropzone strong { font-size: 12px; max-width: 100%; overflow-wrap: anywhere; }
-.dropzone > span:last-child { font-size: 10px; color: #8c9da9; }
-.upload-symbol { display: grid; place-items: center; width: 46px; height: 46px; border: 1px solid #d4e7e7; border-radius: 10px; background: white; margin-bottom: 4px; color: #399a91; }
-.dropzone img { max-height: 135px; max-width: 100%; border-radius: 5px; object-fit: contain; }
 fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
 .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
 .dialog label { display: block; color: #4d6177; font-size: 11px; font-weight: 600; }
 .dialog label input, .dialog label select, .dialog label textarea { margin-top: 8px; font-weight: 400; }
-.required { color: #359b8e; }
 .optional { font-size: 10px; color: #95a2b0; font-weight: 400; }
+.required { color: #359b8e; }
 .field-hint { display: block; color: #98a4b2; font-size: 10px; line-height: 1.7; font-weight: 400; margin-top: 6px; }
 .notice { display: flex; align-items: flex-start; gap: 10px; padding: 13px; background: #f1f6fa; border: 1px solid #dfebf2; border-radius: 6px; margin-top: 20px; font-size: 11px; line-height: 1.7; color: #6e879d; }
 .notice > svg { flex-shrink: 0; margin-top: 1px; }
@@ -474,7 +468,7 @@ textarea { resize: vertical; min-height: 85px; }
 .sidebar-hidden .workspace { margin-left: 0; }
 .stat-detail, .cell-subtitle, .camera-cell > div:last-child > span, .table-footer,
 .workspace-footer, .empty-state p, .muted, .field-hint, .optional, .analyzer-label,
-.record-id, .evidence-caption, .dropzone > span:last-child { color: #65758a; }
+.record-id, .evidence-caption { color: #65758a; }
 .check-not_assessed { color: #65758a; }
 .stat-top, .date-cell, th, .review-status { color: #596d84; }
 .count-badge { color: #596d84; }

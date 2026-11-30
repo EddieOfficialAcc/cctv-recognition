@@ -8,12 +8,11 @@ import pyodbc
 from fastapi.testclient import TestClient
 from PIL import Image, ImageDraw
 
-from app.inspection import InvalidScreenshot, MAX_UPLOAD_BYTES, analyze_burst, analyze_screenshot
+from app.inspection import InvalidScreenshot, MAX_UPLOAD_BYTES, analyze_screenshot
 from app.main import app
 from app.auth import require_user
 from app import recognition_repository as repository
 from app.recognition_models import Baseline, RecognitionCheck, RecognitionRecord
-from app.vision_analysis import AnalysisError
 
 
 def screenshot(color="black", textured=False, format="PNG") -> bytes:
@@ -73,162 +72,45 @@ class ScreenshotTest(unittest.TestCase):
         with self.assertRaisesRegex(InvalidScreenshot, "animated"):
             analyze_screenshot(buffer.getvalue())
 
-    def test_burst_sends_all_frames_once(self) -> None:
-        repeated = screenshot("gray", True)
-        with patch("app.inspection.analyze", return_value=checks()) as analyze:
-            analysis, evidence = analyze_burst(repeated, [repeated] * 5, duration_seconds=2)
-        self.assertEqual(analysis.analyzer_version, "vision-llm-burst-v2")
-        self.assertEqual(analyze.call_count, 1)
-        self.assertEqual(analyze.call_args.args[1], evidence)
-        self.assertEqual(analyze.call_args.args[4], 2)
-        self.assertEqual(len(evidence), 5)
-        for item in evidence:
-            with Image.open(BytesIO(item)) as image:
-                self.assertEqual(image.format, "JPEG")
-
-    def test_burst_rejects_bad_count_size_and_mismatched_frames(self) -> None:
-        first = screenshot("gray", True)
-        other_size = BytesIO()
-        Image.new("RGB", (20, 20)).save(other_size, format="PNG")
-        for frames in (
-            [first] * 4, [first] * 10, [first] * 4 + [b"x" * (1024 * 1024 + 1)],
-            [first] * 4 + [other_size.getvalue()],
-        ):
-            with self.subTest(count=len(frames)), self.assertRaises(InvalidScreenshot):
-                analyze_burst(first, frames)
-
 class RecognitionApiTest(unittest.TestCase):
     def setUp(self) -> None:
         app.dependency_overrides[require_user] = lambda: "test-user"
         self.addCleanup(app.dependency_overrides.pop, require_user, None)
         self.client = TestClient(app)
         self.addCleanup(self.client.close)
-        baseline = patch("app.recognition.repository.get_baseline_evidence", return_value=None)
-        self.baseline = baseline.start()
-        self.addCleanup(baseline.stop)
-        analyzer = patch("app.inspection.analyze", return_value=checks())
-        self.analyzer = analyzer.start()
-        self.addCleanup(analyzer.stop)
 
-    def upload(self, content=None, **fields):
-        data = {"shop_code": " TEST-001 ", "camera_name": " CH01 ", "region": "Hong Kong"}
-        data.update(fields)
-        return self.client.post(
-            "/api/recognitions", data=data,
-            files={"screenshot": ("C:\\captures\\test.png", screenshot() if content is None else content, "image/png")},
-        )
-
-    def test_upload_persists_evidence_and_check_results_before_success(self) -> None:
+    def test_manual_snapshot_upload_is_not_available(self) -> None:
         with patch("app.recognition.repository.save_record") as save:
-            response = self.upload(captured_at="2026-11-24T10:30:00+08:00")
-        self.assertEqual(response.status_code, 201)
-        record, evidence = save.call_args.args
-        self.assertEqual((record.shop_code, record.camera_name, record.filename), ("TEST-001", "CH01", "test.png"))
-        self.assertEqual(record.outcome, "flagged")
-        self.assertEqual(record.captured_at.utcoffset().total_seconds(), 8 * 3600)
-        self.assertEqual(len(response.json()["checks"]), 3)
-        with patch("app.recognition.repository.get_record", return_value=record):
-            detail = self.client.get(f"/api/recognitions/{record.id}")
-        self.assertEqual(detail.json(), response.json())
-        with patch("app.recognition.repository.get_evidence", return_value=evidence):
-            image = self.client.get(f"/api/recognitions/{record.id}/evidence")
-        self.assertEqual(image.content, evidence)
-        self.assertEqual(image.headers["content-type"], "image/jpeg")
-        self.assertEqual(image.headers["cache-control"], "no-store")
-
-    def test_normal_screenshot_is_never_reported_as_completely_healthy(self) -> None:
-        self.analyzer.return_value = checks("pass")
-        with patch("app.recognition.repository.save_record"):
-            response = self.upload(screenshot("gray", True))
-        self.assertEqual(response.status_code, 201)
-        self.assertEqual(response.json()["outcome"], "needs_review")
-        self.assertIsNone(response.json()["captured_at"])
-
-    def test_upload_accepts_omitted_empty_and_whitespace_camera_metadata(self) -> None:
-        for fields, expected in [
-            ({}, ("", "")),
-            ({"shop_code": "", "camera_name": ""}, ("", "")),
-            ({"shop_code": " \t ", "camera_name": " \t "}, ("", "")),
-            ({"shop_code": " SHOP "}, ("SHOP", "")),
-            ({"camera_name": " CH01 "}, ("", "CH01")),
-        ]:
-            with self.subTest(fields=fields), patch("app.recognition.repository.save_record") as save:
-                response = self.client.post(
-                    "/api/recognitions", data={"region": "Hong Kong", **fields},
-                    files={"screenshot": ("test.png", screenshot(), "image/png")},
-                )
-                self.assertEqual(response.status_code, 201)
-                self.assertEqual((response.json()["shop_code"], response.json()["camera_name"]), expected)
-                record = save.call_args.args[0]
-                self.assertEqual((record.shop_code, record.camera_name), expected)
-                self.assertIsNone(self.analyzer.call_args.args[2])
-        self.baseline.assert_not_called()
-
-    def test_upload_supplies_baseline_and_capture_time_to_vision(self) -> None:
-        self.baseline.return_value = b"baseline"
-        with patch("app.recognition.repository.save_record"):
-            response = self.upload(screenshot("gray", True), captured_at="2026-11-24T10:30:00+08:00")
-        self.assertEqual(response.status_code, 201)
-        self.baseline.assert_called_once_with("Hong Kong", "TEST-001", "CH01")
-        self.assertEqual(self.analyzer.call_args.args[2], b"baseline")
-        self.assertEqual(self.analyzer.call_args.args[3].utcoffset().total_seconds(), 8 * 3600)
-
-    def test_analysis_failure_does_not_save(self) -> None:
-        self.analyzer.side_effect = AnalysisError("private details")
-        with patch("app.recognition.repository.save_record") as save:
-            response = self.upload()
-        self.assertEqual(response.status_code, 502)
-        self.assertNotIn("private details", response.text)
+            response = self.client.post(
+                "/api/recognitions", data={"region": "Hong Kong"},
+                files={"screenshot": ("test.png", screenshot(), "image/png")},
+            )
+        self.assertEqual(response.status_code, 405)
         save.assert_not_called()
 
-    def test_invalid_upload_and_naive_capture_time_never_reach_storage(self) -> None:
-        with patch("app.recognition.repository.save_record") as save:
-            for fields in (
-                {"content": b"corrupt"}, {"shop_code": "x" * 51}, {"camera_name": "x" * 101},
-                {"region": "unknown"}, {"captured_at": "2026-11-24T10:30:00"},
-            ):
-                with self.subTest(fields=fields):
-                    self.assertEqual(self.upload(**fields).status_code, 422)
-            save.assert_not_called()
+    def test_existing_record_and_evidence_remain_accessible(self) -> None:
+        record = make_record()
+        with patch("app.recognition.repository.get_record", return_value=record):
+            response = self.client.get(f"/api/recognitions/{record.id}")
+        self.assertEqual(response.json()["id"], str(record.id))
+        with patch("app.recognition.repository.get_evidence", return_value=b"evidence"):
+            response = self.client.get(f"/api/recognitions/{record.id}/evidence")
+        self.assertEqual(response.content, b"evidence")
+        self.assertEqual(response.headers["content-type"], "image/jpeg")
+        self.assertEqual(response.headers["cache-control"], "no-store")
 
-    def test_burst_upload_saves_frame_evidence_and_rejects_missing_duration(self) -> None:
-        image = screenshot("gray", True)
-        files = [("screenshot", ("first.png", image, "image/png"))] + [
-            ("burst_frames", (f"{i}.png", image, "image/png")) for i in range(5)
-        ]
-        data = {"region": "Hong Kong"}
-        with patch("app.recognition.repository.save_record") as save:
-            invalid = self.client.post("/api/recognitions", data=data, files=files)
-            self.assertEqual(invalid.status_code, 422)
-            save.assert_not_called()
-            response = self.client.post(
-                "/api/recognitions", data={**data, "burst_duration_seconds": "2"}, files=files,
-            )
-        self.assertEqual(response.status_code, 201)
-        self.assertEqual(response.json()["analyzer_version"], "vision-llm-burst-v2")
-        self.assertEqual(response.json()["outcome"], "flagged")
-        record, primary, extra, duration = save.call_args.args
-        self.assertEqual((record.shop_code, record.camera_name), ("", ""))
-        self.baseline.assert_not_called()
-        self.assertIsNone(self.analyzer.call_args.args[2])
-        self.assertEqual((len(extra), duration), (5, 2.0))
+    def test_existing_burst_evidence_remains_accessible(self) -> None:
+        record_id = uuid4()
         with patch("app.recognition.repository.get_burst_info", return_value=(6, 2.0)):
-            self.assertEqual(self.client.get(f"/api/recognitions/{record.id}/burst").json(),
-                             {"frame_count": 6, "duration_seconds": 2.0})
-        with patch("app.recognition.repository.get_burst_frame", return_value=extra[0]):
-            response = self.client.get(f"/api/recognitions/{record.id}/burst/1")
-        self.assertEqual(response.content, extra[0])
+            response = self.client.get(f"/api/recognitions/{record_id}/burst")
+        self.assertEqual(response.json(), {"frame_count": 6, "duration_seconds": 2.0})
+        with patch("app.recognition.repository.get_burst_frame", return_value=b"frame"):
+            response = self.client.get(f"/api/recognitions/{record_id}/burst/1")
+        self.assertEqual(response.content, b"frame")
         self.assertEqual(response.headers["cache-control"], "no-store")
         with patch("app.recognition.repository.get_burst_frame", return_value=None):
-            self.assertEqual(self.client.get(f"/api/recognitions/{record.id}/burst/1").status_code, 404)
-            self.assertEqual(self.client.get(f"/api/recognitions/{record.id}/burst/0").status_code, 422)
-
-    def test_storage_failure_is_not_success_and_does_not_leak_details(self) -> None:
-        with patch("app.recognition.repository.save_record", side_effect=pyodbc.Error("private server")):
-            with self.assertLogs("app.recognition", level="ERROR") as logs:
-                response = self.upload()
-        self.assertEqual(response.status_code, 503)
-        self.assertNotIn("private server", response.text + "".join(logs.output))
+            self.assertEqual(self.client.get(f"/api/recognitions/{record_id}/burst/1").status_code, 404)
+            self.assertEqual(self.client.get(f"/api/recognitions/{record_id}/burst/0").status_code, 422)
 
     def test_list_validates_pagination_and_filters(self) -> None:
         with patch("app.recognition.repository.list_records") as listing:
@@ -299,7 +181,7 @@ class RecognitionApiTest(unittest.TestCase):
                  patch("app.recognition.repository.approve_baseline") as approve:
                 response = self.client.post(f"/api/recognitions/{record.id}/baseline")
                 self.assertEqual(response.status_code, 422)
-                self.assertIn("not for uploads", response.json()["detail"])
+                self.assertIn("required for a camera baseline", response.json()["detail"])
                 approve.assert_not_called()
 
     def test_review_returns_saved_operator_decision_without_changing_checks(self) -> None:
@@ -349,26 +231,6 @@ class RecognitionRepositoryTest(unittest.TestCase):
         connection.rollback.assert_called_once()
         connection.commit.assert_not_called()
 
-    def test_incomplete_camera_metadata_cannot_match_a_baseline(self) -> None:
-        with patch("app.recognition_repository.connect") as connect:
-            for shop, camera in [("", ""), ("shop", ""), ("", "camera"), (" ", "camera")]:
-                with self.subTest(shop=shop, camera=camera):
-                    self.assertIsNone(repository.get_baseline_evidence("Hong Kong", shop, camera))
-            connect.assert_not_called()
-
-    def test_baseline_evidence_lookup_is_camera_scoped_and_parameterized(self) -> None:
-        connection = MagicMock()
-        cursor = connection.cursor.return_value
-        cursor.execute.return_value = cursor
-        cursor.fetchone.return_value = (b"baseline",)
-        with patch("app.recognition_repository.DatabaseSettings"):
-            with patch("app.recognition_repository.connect", return_value=connection):
-                evidence = repository.get_baseline_evidence("Hong Kong", "shop", "camera")
-        self.assertEqual(evidence, b"baseline")
-        query = cursor.execute.call_args
-        self.assertEqual(query.args[1:], ("Hong Kong", "shop", "camera"))
-        self.assertIn("COLLATE Latin1_General_100_BIN2", query.args[0])
-
     def test_baseline_approval_uses_record_metadata_and_lookup_is_camera_scoped(self) -> None:
         connection = MagicMock()
         cursor = connection.cursor.return_value
@@ -390,26 +252,6 @@ class RecognitionRepositoryTest(unittest.TestCase):
         for field in ("region", "shop_code", "camera_name"):
             self.assertIn(f"b.{field}", query.args[0])
         self.assertEqual(query.args[1], str(record_id))
-
-    def test_burst_frames_are_saved_with_the_record_in_one_transaction(self) -> None:
-        connection = MagicMock()
-        with patch("app.recognition_repository.DatabaseSettings"):
-            with patch("app.recognition_repository.connect", return_value=connection):
-                repository.save_record(make_record(), b"first", [b"second"] * 5, 2.0)
-        self.assertEqual(connection.cursor.return_value.execute.call_count, 9)
-        connection.commit.assert_called_once()
-
-    def test_burst_frame_storage_failure_rolls_back_record_and_checks(self) -> None:
-        connection = MagicMock()
-        connection.cursor.return_value.execute.side_effect = [
-            None, None, None, None, pyodbc.Error("frame insert failed"),
-        ]
-        with patch("app.recognition_repository.DatabaseSettings"):
-            with patch("app.recognition_repository.connect", return_value=connection):
-                with self.assertRaises(pyodbc.Error):
-                    repository.save_record(make_record(), b"first", [b"second"] * 5, 2.0)
-        connection.rollback.assert_called_once()
-        connection.commit.assert_not_called()
 
     def test_save_is_atomic_and_rolls_back_partial_checks(self) -> None:
         for fail in (False, True):

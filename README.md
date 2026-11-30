@@ -33,8 +33,7 @@ Use quick search in either report to filter by shop name or an exact channel
 number, together with the result filter. Numeric searches match channel numbers;
 shop-name searches use the current shop details.
 **Recognition records** provides searchable findings, evidence and operator
-review with notes. Manual screenshot upload remains available there as a
-secondary, one-off inspection tool. Individual records or all records can be
+review with notes. Individual records or all records can be
 permanently deleted after confirmation; delete all ignores active filters.
 Deletion also removes stored recognition evidence, checks, reviews, approved
 baselines and corresponding AI results and comparison evidence. Delete all also
@@ -217,8 +216,8 @@ share settings. Environment variables `VISION_API_KEY`, `VISION_ENDPOINT`, and
 configuration takes precedence, with the environment key used if no key was
 saved. Never commit keys to Git.
 
-Each upload sends the image, any additional burst frames, and the matching
-approved baseline (if present) to the configured vision service. Confirm your
+Each AI review sends the captured image and, when available, the previous
+snapshot for comparison to the configured vision service. Confirm your
 organization's data handling requirements before using real camera evidence.
 No live API request is made during the automated tests.
 
@@ -278,12 +277,10 @@ Runtime operations require SELECT, INSERT, UPDATE and DELETE permissions on thes
 tables, not schema administration permissions. Evidence and all three check
 results are inserted in one transaction; a failed save never returns success.
 
-In the application, choose **Upload screenshot**, provide shop, camera and
-region, and optionally enter the actual capture time in Hong Kong time.
-JPEG, PNG and single-frame WebP images are accepted up to 10 MB and 20 MP.
-Images are decoded and re-encoded as JPEG without original file metadata.
-Upload and capture times are stored in UTC and displayed in Asia/Hong_Kong.
-Screenshots are not automatically grouped into bursts or used as baselines.
+Schedule camera captures or start a capture from the inspection center, then
+run AI review to create recognition records. Record and capture times are stored
+in UTC and displayed in Asia/Hong_Kong. Existing manually uploaded records and
+their evidence remain available for review.
 
 The interface offers **English**, **Traditional Chinese (繁體中文)** and
 **Simplified Chinese (简体中文)** using the header language selector. The choice
@@ -301,16 +298,14 @@ indexes and foreign keys. `NVARCHAR` metadata
 supports both Traditional and Simplified Chinese. No SQL Server schema changes
 happen merely by opening the UI or changing its language.
 
-The `vision-llm-v2` analyzer requests signal, timestamp reading/comparison and scene
-analysis in a single model call. A matching approved baseline is supplied for
-scene comparison when available. Without a baseline, a scene pass is changed
-to **Not assessed**; obvious visible problems can still be flagged. The model
+The analyzer requests signal, timestamp reading/comparison and scene analysis
+in a single model call. It uses the previous capture for scene comparison when
+available. Without a comparison, the scene check is **Not assessed**. The model
 can make mistakes and has not been validated against the project's accuracy
 KPIs. Verify results against labeled representative images before operational
 use and review the live feed; a single screenshot cannot verify freeze or
 flicker. An unflagged record remains **Needs verification**, not certified
-healthy. Model/service errors abort the upload rather than silently saving a
-success-shaped result.
+healthy. Model/service errors do not silently save a success-shaped result.
 
 ### Checking rules
 
@@ -321,7 +316,7 @@ include secrets. **Reset draft to defaults** only changes the editor until saved
 Concurrent changes are rejected rather than overwriting another operator's
 settings; reload the latest revision before saving again.
 
-Rules apply to scheduled checks, on-demand batch reviews and manual uploads
+Rules apply to scheduled checks and on-demand batch reviews
 when a new model analysis starts. Queued work that has not started uses the
 latest rules. In-flight analyses, cached model results and saved recognition
 records retain their original results. Saving rules does not change capture
@@ -340,22 +335,7 @@ capture times never pass, LLM/server disagreements require manual review,
 the 60-second threshold uncertainty band is retained,
 and viewpoint comparison cannot pass without the appropriate reference.
 Automated checks use a previous snapshot; without it, the scene check is
-not assessed. Manual uploads use an approved baseline; without one, visible
-problems can still be flagged but the scene check cannot pass.
-
-### Optional manual burst checks (experimental)
-
-Upload the first frame as the screenshot and choose 5–9 additional frames in
-**Additional burst frames**. Name the additional files in capture order; the
-interface sorts them by filename. Supply the actual elapsed time between the
-first and last frame, from 1.5 to 2 seconds. Additional frames must each be
-at most 1 MB, have the same dimensions as the first image, and use the accepted
-image formats. All frames and the duration are saved with the record in one
-transaction and can be reviewed in the record drawer.
-
-All frames are included in the same model request. Burst analysis is
-experimental; it may miss faults or mistake a stationary scene or lighting
-changes for a fault. It cannot verify capture timing or prove a stream healthy.
+not assessed. Previously saved burst frames remain reviewable in the record drawer.
 
 ### Baseline approval
 
@@ -366,12 +346,10 @@ Each approval is appended to the database; it references the original evidence
 rather than replacing it. The current reference is the most recently approved
 one for the exact region, shop code and camera name, including letter case.
 It is not necessarily an image from yesterday.
-Use consistent camera names across uploads.
 
 Approval is not attributed to an authenticated user and the UI has no approval
-history view. Access must be restricted to trusted operators. Subsequent
-manual uploads include the approved baseline in the vision request. Automated
-checks do not use it as their previous comparison.
+history view. Access must be restricted to trusted operators. Current checks
+do not use approved baselines as their previous comparison.
 
 Automated recognition records instead compare the most recent earlier saved
 capture for the same recorder and channel, including capture-only batches.
@@ -407,8 +385,7 @@ capture time), LLM comparison, configured threshold and reason. Older records
 without an LLM comparison remain readable and are not reanalyzed.
 The default drift threshold is
 180 seconds, initially configurable with `VISION_DRIFT_SECONDS` and editable in
-**Checking rules**. Since the form captures time to the minute, results
-within 60 seconds of the threshold are **Not assessed**. Missing capture time
+**Checking rules**. Results within 60 seconds of the threshold are **Not assessed**. Missing capture time
 and unsupported or unreadable timestamps are also **Not assessed**. The
 model's reading can be wrong and requires manual verification. A still image
 cannot establish that the camera clock is advancing. Existing records retain
@@ -424,7 +401,6 @@ historical review audit trail yet.
 
 API endpoints:
 
-- `POST /api/recognitions`: multipart screenshot and metadata.
 - `GET /api/recognitions`: search, outcome, region, review-status and pagination.
 - `GET /api/recognitions/{id}`: saved record and individual checks.
 - `GET /api/recognitions/{id}/evidence`: JPEG evidence, with no-store caching.
@@ -438,10 +414,8 @@ API endpoints:
 - `PATCH /api/recognitions/{id}/review`: review status and optional note.
 
 Missing schema/configuration and database errors produce HTTP 503 and an
-explicit UI error; there is no in-memory or mock-data fallback. Invalid uploads
-return HTTP 422. Vision configuration, API and response failures return HTTP
-502 and the record is not saved. Nginx allows a 20 MB multipart request; direct backend
-deployments should configure an equivalent ingress request-size limit.
+explicit UI error; there is no in-memory or mock-data fallback. Vision
+configuration, API and response failures are reported in the analysis result.
 
 ## Linux Docker deployment
 
@@ -505,7 +479,7 @@ curl -fsS http://127.0.0.1:8080/api/health/database
 
 The database health check verifies connectivity, not the recognition schema.
 Apply `backend/app/schema.sql` to the application database using an authorized
-SQL client before using uploads, and grant the runtime login SELECT, INSERT and
+SQL client before using recognition records, and grant the runtime login SELECT, INSERT and
 UPDATE and DELETE on the four recognition tables and the authentication permissions
 described above. Alternatively, run the schema command
 in a one-off container with a separately provisioned administrator env file:

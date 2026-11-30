@@ -3,7 +3,6 @@ import type { CSSProperties } from 'react'
 const paths = {
   camera: 'M14 4l2 3h4a2 2 0 012 2v10a2 2 0 01-2 2H4a2 2 0 01-2-2V9a2 2 0 012-2h4l2-3z M16 13a4 4 0 11-8 0 4 4 0 018 0',
   grid: 'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
-  upload: 'M12 16V3 M7 8l5-5 5 5 M3 15v5a1 1 0 001 1h16a1 1 0 001-1v-5',
   search: 'M21 21l-5-5 M18 10a8 8 0 11-16 0 8 8 0 0116 0',
   refresh: 'M20 7a9 9 0 00-15-3L2 7 M2 2v5h5 M4 17a9 9 0 0015 3l3-3 M22 22v-5h-5',
   chevron: 'M9 5l7 7-7 7',

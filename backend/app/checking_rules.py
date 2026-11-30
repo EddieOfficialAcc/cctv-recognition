@@ -14,6 +14,9 @@ SIGNAL_CRITERIA = """For signal, look for visible black/blank images, no-signal 
 If frames are supplied, consider possible repeated frames and flicker but do not claim a live feed is healthy."""
 SCENE_CRITERIA = """For scene, assess visible obstruction and significant viewpoint changes.
 Compare fixed features, not temporary changes such as people, moving objects or lighting.
+Compare with the previous snapshot from the same recorder and channel."""
+UPLOAD_SCENE_CRITERIA = """For scene, assess visible obstruction and significant viewpoint changes.
+Compare fixed features, not temporary changes such as people, moving objects or lighting.
 For automated captures compare with the previous snapshot from the same recorder and channel; for manual uploads use an approved baseline."""
 PREVIOUS_DAY_SCENE_CRITERIA = """For scene, assess visible obstruction and significant viewpoint changes.
 Compare fixed features, not temporary changes such as people, moving objects or lighting.
@@ -89,7 +92,7 @@ class RulesStore:
             if row is None:
                 return CheckingRules(**self.defaults.model_dump())
             values = RuleValues.model_validate_json(row["definition"])
-            if values.scene_instructions in (LEGACY_SCENE_CRITERIA, PREVIOUS_DAY_SCENE_CRITERIA):
+            if values.scene_instructions in (LEGACY_SCENE_CRITERIA, PREVIOUS_DAY_SCENE_CRITERIA, UPLOAD_SCENE_CRITERIA):
                 values.scene_instructions = SCENE_CRITERIA
             return CheckingRules(**values.model_dump(), revision=row["revision"], updated_at=row["updated_at"])
 

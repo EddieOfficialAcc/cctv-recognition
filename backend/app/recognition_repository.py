@@ -66,12 +66,7 @@ def _records(cursor: pyodbc.Cursor, rows: list[pyodbc.Row]) -> list[RecognitionR
     return result
 
 
-def save_record(
-    record: RecognitionRecord, evidence: bytes,
-    burst_frames: list[bytes] | None = None, burst_duration_seconds: float | None = None,
-) -> None:
-    if burst_frames and burst_duration_seconds is None:
-        raise ValueError("A burst duration is required when saving burst frames.")
+def save_record(record: RecognitionRecord, evidence: bytes) -> None:
     with closing(connect(DatabaseSettings())) as connection:
         connection.autocommit = False
         try:
@@ -93,13 +88,6 @@ def save_record(
                         "(record_id, category, status, explanation) VALUES (?, ?, ?, ?)",
                         str(record.id), check.category, check.status, check.explanation,
                     )
-                if burst_frames:
-                    for index, frame in enumerate(burst_frames, 1):
-                        cursor.execute(
-                            "INSERT INTO dbo.recognition_burst_frames "
-                            "(record_id, frame_index, duration_seconds, evidence) VALUES (?, ?, ?, ?)",
-                            str(record.id), index, burst_duration_seconds, pyodbc.Binary(frame),
-                        )
             connection.commit()
         except pyodbc.Error:
             connection.rollback()
@@ -238,23 +226,6 @@ def get_baseline(record_id: UUID) -> Baseline | None:
                 str(record_id),
             ).fetchone()
             return Baseline(record_id=row[0], approved_at=row[1].replace(tzinfo=timezone.utc)) if row else None
-
-
-def get_baseline_evidence(region: str, shop_code: str, camera_name: str) -> bytes | None:
-    if not shop_code.strip() or not camera_name.strip():
-        return None
-    with closing(connect(DatabaseSettings())) as connection:
-        with closing(connection.cursor()) as cursor:
-            row = cursor.execute(
-                "SELECT TOP 1 r.evidence FROM dbo.recognition_baselines b "
-                "JOIN dbo.recognition_records r ON r.id = b.record_id "
-                "WHERE b.region COLLATE Latin1_General_100_BIN2 = ? COLLATE Latin1_General_100_BIN2 "
-                "AND b.shop_code COLLATE Latin1_General_100_BIN2 = ? COLLATE Latin1_General_100_BIN2 "
-                "AND b.camera_name COLLATE Latin1_General_100_BIN2 = ? COLLATE Latin1_General_100_BIN2 "
-                "ORDER BY b.id DESC",
-                region, shop_code, camera_name,
-            ).fetchone()
-            return bytes(row[0]) if row else None
 
 
 def update_review(record_id: UUID, update: ReviewUpdate) -> RecognitionRecord | None:

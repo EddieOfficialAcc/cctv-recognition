@@ -54,7 +54,7 @@ test('record drawer localizes new timestamp details and preserves old explanatio
       }), { shop_code: '', camera_name: '' })
       assert.match(missing, /AI 在檢查範圍內未找到時間戳/)
       assert.match(missing, /未提供/)
-      assert.match(missing, /上傳時這兩個欄位均為選填/)
+      assert.match(missing, /未提供店舖代碼及攝影機名稱時，無法使用攝影機基準畫面/)
       assert.match(missing, /disabled="">載入目前基準畫面/)
       assert.match(missing, /disabled="">批准此截圖為基準畫面/)
       const old = render('vision-llm-v1', 'Camera timestamp differs from the supplied capture time by approximately 300 seconds.')
@@ -68,7 +68,7 @@ test('record drawer localizes new timestamp details and preserves old explanatio
       assert.match(daily, /目前擷取影像/)
       assert.match(daily, /正在載入上一次比較影像/)
       assert.match(daily, /載入目前基準畫面/)
-      assert.match(daily, /自動檢查會改用上一次的快照/)
+      assert.match(daily, /目前檢查使用上一次的快照/)
       assert.doesNotMatch(old, /上一次比較影像/)
       assert.match(old, /載入目前基準畫面/)
       const identifier = 'AC7B2208-B967-45A4-93B4-0D776A484753'
