@@ -23,8 +23,17 @@ Use **Automatic AI checks** to manage schedules. In **Inspection center**,
 start a manual capture of configured Dahua and Hikvision cameras or review capture and
 AI progress. An unlimited manual capture follows the separate automatic analysis setting;
 starting it does not necessarily start AI review.
-The center opens on AI review for capture batches, which include current
-scheduled checks; capture details and legacy daily runs remain available.
+The center opens on a **Batch library**, combining manual captures and current
+scheduled checks, newest first. Filter by capture source, schedule, capture status
+and Hong Kong date range; each scheduled occurrence remains a separate batch.
+Batch cards show saved images, capture failures and AI progress.
+Open **View snapshots** for a paginated, shop-grouped thumbnail gallery, including
+images not yet queued for AI. Search by shop code, current shop name, camera,
+channel or recorder; filter by AI status, flagged findings or pending operator review.
+Switch to a table or open an image to browse previous/next snapshots across the
+filtered batch, download evidence or review its recognition record.
+Channels without saved images remain visible in a separate capture-issues section.
+Capture details, AI controls and legacy daily runs remain available.
 Links from schedule history open capture progress.
 The capture report and AI results link each camera channel to its saved snapshot.
 They show shop name and company from the current camera configuration, not

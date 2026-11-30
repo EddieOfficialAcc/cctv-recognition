@@ -4,6 +4,61 @@ import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { createServer } from 'vite'
 
+test('batch library combines sources, preserves occurrences and filters Hong Kong capture dates inclusively', async () => {
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom' })
+  try {
+    const { filterBatchRuns } = await server.ssrLoadModule('/src/batchBrowsing.ts')
+    const runs = [
+      { id: 'manual', run_date: '2026-11-29', started_at: '2026-11-29T15:59:59Z', status: 'completed' },
+      { id: 'scheduled-first', run_date: '2026-11-29', started_at: '2026-11-29T16:00:00Z', schedule_name: 'Morning', status: 'completed' },
+      { id: 'scheduled-second', run_date: '2026-11-30', started_at: '2026-11-30T15:59:59Z', schedule_name: 'Morning', status: 'failed' },
+      { id: 'next-day', run_date: '2026-11-30', started_at: '2026-11-30T16:00:00Z', schedule_name: 'Night', status: 'completed' },
+    ]
+    const ids = (...filters) => filterBatchRuns(runs, ...filters).map(run => run.id)
+    assert.deepEqual(ids('', '', '', '', ''), ['next-day', 'scheduled-second', 'scheduled-first', 'manual'])
+    assert.deepEqual(ids('manual', '', '', '', ''), ['manual'])
+    assert.deepEqual(ids('scheduled', 'Morning', '', '2026-11-30', '2026-11-30'), ['scheduled-second', 'scheduled-first'])
+    assert.deepEqual(ids('', '', 'failed', '', ''), ['scheduled-second'])
+    assert.deepEqual(ids('', '', '', '2026-12-02', ''), [])
+    assert.deepEqual(runs.map(run => run.id), ['manual', 'scheduled-first', 'scheduled-second', 'next-day'])
+  } finally { await server.close() }
+})
+
+test('batch gallery keeps unanalyzed images and filters actual findings without mixing shops or capture failures', async () => {
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom' })
+  try {
+    const { filterBatchSnapshots, groupBatchSnapshots } = await server.ssrLoadModule('/src/batchBrowsing.ts')
+    const { shopKey } = await server.ssrLoadModule('/src/reportShops.ts')
+    const base = { shop_code: '001', region: 'Hong Kong', channel: 1, camera_name: 'Entrance', has_evidence: true }
+    const items = [
+      { ...base, id: 'not-queued', channel: 2 },
+      { ...base, id: 'flagged' },
+      { ...base, id: 'macau', region: 'Macau' },
+      { ...base, id: 'capture-failure', has_evidence: false },
+      { ...base, id: 'analysis-failure', shop_code: '002' },
+    ]
+    const jobs = new Map([
+      ['flagged', { status: 'completed', record: { outcome: 'flagged', review_status: 'acknowledged' } }],
+      ['macau', { status: 'completed', record: { outcome: 'needs_review', review_status: 'new' } }],
+      ['analysis-failure', { status: 'failed', record: null }],
+    ])
+    const shops = new Map([[shopKey('001', 'Hong Kong'), { name: 'Central', company: null }]])
+    const filter = (search = '', status = '') => filterBatchSnapshots(items, jobs, shops, search, status)
+    assert.deepEqual(filter().map(item => item.id), ['flagged', 'not-queued', 'macau', 'analysis-failure'])
+    assert.deepEqual(filter('', 'not_analyzed').map(item => item.id), ['not-queued'])
+    assert.deepEqual(filter('', 'flagged').map(item => item.id), ['flagged'])
+    assert.deepEqual(filter('', 'unreviewed').map(item => item.id), ['macau'])
+    assert.deepEqual(filter('', 'failed').map(item => item.id), ['analysis-failure'])
+    assert.deepEqual(filter('central').map(item => item.id), ['flagged', 'not-queued'])
+    assert.deepEqual(filter('2').map(item => item.id), ['not-queued'])
+    assert.equal(filter('001').length, 3)
+    assert.deepEqual(groupBatchSnapshots(filter()).map(([key, group]) => [key, group.length]), [
+      [shopKey('001', 'Hong Kong'), 2], [shopKey('001', 'Macau'), 1], [shopKey('002', 'Hong Kong'), 1],
+    ])
+    assert.equal(filterBatchSnapshots(items, new Map(), shops, '', '').length, 4)
+  } finally { await server.close() }
+})
+
 test('report shop details use all configuration pages without guessing and link snapshots', async () => {
   const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom' })
   const oldStorage = globalThis.localStorage
@@ -263,7 +318,7 @@ test('inspection reports exposes bulk capture and run selection in all locales',
         return React.createElement(LocaleContext.Provider, { value: useLanguageState() }, children)
       }
       const html = renderToStaticMarkup(React.createElement(Provider, null,
-        React.createElement(InspectionReports, { onSelect() {}, onSchedules() {}, initialTab: 'capture' })))
+        React.createElement(InspectionReports, { onSelect() {}, onSchedules() {}, initialBatch: 'test-batch', initialTab: 'capture' })))
       assert.ok(html.includes(capture))
       assert.match(html, /option value="manual" selected=""/)
       assert.match(html, /camera-snapshots\/batches/)
@@ -274,9 +329,13 @@ test('inspection reports exposes bulk capture and run selection in all locales',
       assert.doesNotMatch(html, /type="checkbox"/)
       const defaultView = renderToStaticMarkup(React.createElement(Provider, null,
         React.createElement(InspectionReports, { onSelect() {}, onSchedules() {} })))
-      assert.ok(defaultView.indexOf('id="inspection-tab-capture"') < defaultView.indexOf('id="inspection-tab-analysis"'))
-      assert.match(defaultView, /id="inspection-tab-analysis"[^>]*aria-selected="true"/)
-      assert.match(defaultView, /id="inspection-tab-capture"[^>]*aria-selected="false"/)
+      const libraryLabels = { en: 'Batch library', 'zh-Hant': '批次列表', 'zh-Hans': '批次列表' }
+      assert.ok(defaultView.includes(libraryLabels[language]))
+      assert.doesNotMatch(defaultView, /role="tablist"/)
+      const detailView = renderToStaticMarkup(React.createElement(Provider, null,
+        React.createElement(InspectionReports, { onSelect() {}, onSchedules() {}, initialBatch: 'test-batch' })))
+      assert.match(detailView, /id="inspection-tab-snapshots"[^>]*aria-selected="true"/)
+      assert.match(detailView, /id="inspection-tab-analysis"[^>]*aria-selected="false"/)
       assert.match(defaultView, /option value="manual" selected=""/)
       assert.ok(defaultView.includes(capture), 'manual capture is available on the default view')
       assert.ok(defaultView.includes(schedule))

@@ -46,7 +46,7 @@ export function RecognitionWorkspace({ apiStatus, onLogout }: { apiStatus: strin
   const [view, setView] = useState<keyof typeof viewLabels>('overview')
   const shopDetails = useReportShops(view === 'records' || selected !== null)
   const [reportBatch, setReportBatch] = useState<string | undefined>()
-  const [reportTab, setReportTab] = useState<'capture' | 'analysis'>('analysis')
+  const [reportTab, setReportTab] = useState<'snapshots' | 'capture' | 'analysis'>('snapshots')
   const [smallScreen, setSmallScreen] = useState(() => typeof window !== 'undefined' && window.matchMedia('(max-width: 640px)').matches)
   const [sidebarPreference, setSidebarPreference] = useState<boolean | null>(null)
   const sidebarVisible = sidebarPreference ?? !smallScreen
@@ -59,7 +59,7 @@ export function RecognitionWorkspace({ apiStatus, onLogout }: { apiStatus: strin
     document.title = `${pageTitle} | RetailVision`
   }, [pageTitle])
 
-  function openReports(batch?: string, tab: 'capture' | 'analysis' = 'analysis') {
+  function openReports(batch?: string, tab: 'snapshots' | 'capture' | 'analysis' = 'snapshots') {
     setReportBatch(batch)
     setReportTab(tab)
     setView('reports')
@@ -162,7 +162,7 @@ export function RecognitionWorkspace({ apiStatus, onLogout }: { apiStatus: strin
         ] as const).map(([item, icon]) => <a key={item} className={`nav-item${view === item ? ' active' : ''}`} href="#main-content"
           aria-current={view === item ? 'page' : undefined} title={t(viewLabels[item])}
           onClick={() => {
-            if (item === 'reports') { setReportBatch(undefined); setReportTab('analysis') }
+            if (item === 'reports') { setReportBatch(undefined); setReportTab('snapshots') }
             setView(item)
             if (smallScreen) setSidebarPreference(false)
           }}>
