@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
 import {
-  authRequest, categoryKeys, checkKeys, fetchRecords, outcomeKeys, regionKeys, reviewKeys,
+  authRequest, categoryKeys, checkKeys, deleteRecords, fetchRecords, outcomeKeys, regionKeys, reviewKeys,
   type RecognitionPage, type RecognitionRecord,
 } from './api'
 import { EvidenceImage } from './components/EvidenceImage'
+import { Dialog } from './components/Dialog'
 import { CameraConfiguration } from './components/CameraConfiguration'
 import { InspectionReports } from './components/InspectionReports'
 import { Icon } from './components/Icon'
@@ -36,6 +37,10 @@ export function RecognitionWorkspace({ apiStatus, onLogout }: { apiStatus: strin
   const [uploadOpen, setUploadOpen] = useState(false)
   const [selected, setSelected] = useState<RecognitionRecord | null>(null)
   const [notice, setNotice] = useState<RecognitionRecord | null>(null)
+  const [deleting, setDeleting] = useState<RecognitionRecord | 'all' | null>(null)
+  const [deleteBusy, setDeleteBusy] = useState(false)
+  const [deleteError, setDeleteError] = useState<Error | null>(null)
+  const [deleteNotice, setDeleteNotice] = useState<number | null>(null)
   const [logoutError, setLogoutError] = useState(false)
   const [view, setView] = useState<keyof typeof viewLabels>('overview')
   const [reportBatch, setReportBatch] = useState<string | undefined>()
@@ -118,6 +123,22 @@ export function RecognitionWorkspace({ apiStatus, onLogout }: { apiStatus: strin
     setUploadOpen(false); clearFilters(); setRefresh(value => value + 1)
     setNotice(record)
     setSelected(record)
+  }
+
+  async function confirmDelete() {
+    if (!deleting || deleteBusy) return
+    setDeleteBusy(true); setDeleteError(null)
+    try {
+      const result = await deleteRecords(deleting === 'all' ? undefined : deleting.id)
+      setDeleting(null); setDeleteNotice(result.deleted); setNotice(null)
+      if (deleting === 'all' || selected?.id === deleting.id) setSelected(null)
+      reload()
+    } catch (cause) {
+      console.error('Recognition deletion failed:', cause)
+      setDeleteError(cause instanceof Error ? cause : new Error(String(cause)))
+    } finally {
+      setDeleteBusy(false)
+    }
   }
 
   const stats = [
@@ -212,6 +233,10 @@ export function RecognitionWorkspace({ apiStatus, onLogout }: { apiStatus: strin
         {notice && <div className="notice success-notice" role="status"><Icon name="check" size={18} /><p>{t('uploadedNotice', { shop: notice.shop_code || t('notProvided'), camera: notice.camera_name || t('notProvided') })}</p>
           <button className="icon-button" aria-label={t('dismissNotification')} onClick={() => setNotice(null)}><Icon name="close" size={16} /></button>
         </div>}
+        {deleteNotice !== null && <div className="notice success-notice" role="status"><Icon name="check" size={18} />
+          <p>{t('recordsDeleted', { count: deleteNotice })}</p>
+          <button className="icon-button" aria-label={t('dismissNotification')} onClick={() => setDeleteNotice(null)}><Icon name="close" size={16} /></button>
+        </div>}
         <section className="stats-grid" aria-label={t('summary')}>
           {stats.map(stat => <div className="stat-card" key={stat.label}>
             <div className="stat-top"><span>{t(stat.label)}</span><span className={`stat-icon ${stat.tone}`}><Icon name={stat.icon} size={19} /></span></div>
@@ -225,9 +250,14 @@ export function RecognitionWorkspace({ apiStatus, onLogout }: { apiStatus: strin
         <section className="records-panel" aria-labelledby="records-title">
           <div className="panel-heading"><div className="section-heading"><h2 id="records-title">{t('history')}</h2>
             {data && !error && <span className="count-badge">{t('recordCount', { count: data.total.toLocaleString(language) })}</span>}</div>
+            <div className="configuration-actions">
+            <button className="button secondary compact danger" disabled={loading || !!error || !data?.summary.total} onClick={() => { setDeleteError(null); setDeleting('all') }}>
+              {t('deleteAllRecords')}
+            </button>
             <button className="button secondary compact" disabled={loading} onClick={reload}>
               <Icon name="refresh" size={15} />{t('refresh')}
             </button>
+            </div>
           </div>
           <div className="filter-bar">
             <label className="search-field"><span className="sr-only">{t('searchRecords')}</span><Icon name="search" size={18} />
@@ -267,8 +297,10 @@ export function RecognitionWorkspace({ apiStatus, onLogout }: { apiStatus: strin
                       </span>)}</div></td>
                     <td><span className={`badge ${record.outcome}`}>{t(outcomeKeys[record.outcome])}</span></td>
                     <td><span className={`review-status review-${record.review_status}`}><span />{t(reviewKeys[record.review_status])}</span></td>
-                    <td><button className="row-action" aria-label={t('reviewRecord', { shop: record.shop_code || t('notProvided'), camera: record.camera_name || t('notProvided') })} onClick={() => setSelected(record)}>
-                      {t('review')}<Icon name="chevron" size={15} /></button></td>
+                    <td><div className="record-actions"><button className="row-action" aria-label={t('reviewRecord', { shop: record.shop_code || t('notProvided'), camera: record.camera_name || t('notProvided') })} onClick={() => setSelected(record)}>
+                      {t('review')}<Icon name="chevron" size={15} /></button>
+                      <button className="row-action" aria-label={t('deleteRecordLabel', { shop: record.shop_code || t('notProvided'), camera: record.camera_name || t('notProvided') })}
+                        onClick={() => { setDeleteError(null); setDeleting(record) }}>{t('deleteRecord')}</button></div></td>
                   </tr>)}</tbody>
                 </table> :
                   <div className="empty-state"><span className="empty-icon"><Icon name={hasFilters ? 'search' : 'image'} size={29} /></span>
@@ -291,6 +323,19 @@ export function RecognitionWorkspace({ apiStatus, onLogout }: { apiStatus: strin
       </main>
     </div>
     {uploadOpen && <UploadDialog onClose={() => setUploadOpen(false)} onUploaded={uploaded} />}
+    {deleting && <Dialog title={t(deleting === 'all' ? 'deleteAllRecords' : 'deleteRecord')}
+      subtitle={deleting === 'all' ? t('recognitionRecords') : `${deleting.shop_code || t('notProvided')} / ${deleting.camera_name || t('notProvided')}`}
+      onClose={() => setDeleting(null)} busy={deleteBusy}>
+      <div className="dialog-body" id="dialog-description">
+        <p>{t(deleting === 'all' ? 'deleteAllConfirm' : 'deleteRecordConfirm')}</p>
+        <p className="delete-warning">{t('deleteRecordsScope')}</p>
+        {deleteError && <p className="error-message" role="alert">{errorMessage(deleteError)}</p>}
+      </div>
+      <footer className="dialog-footer">
+        <button className="button secondary" disabled={deleteBusy} onClick={() => setDeleting(null)}>{t('cancel')}</button>
+        <button className="button primary" disabled={deleteBusy} onClick={() => void confirmDelete()}>{t(deleteBusy ? 'deletingRecords' : 'confirmDeleteRecords')}</button>
+      </footer>
+    </Dialog>}
     {selected && <RecordDrawer key={selected.id} record={selected} onClose={() => setSelected(null)}
       onSaved={record => { setSelected(record); reload() }} />}
   </div>

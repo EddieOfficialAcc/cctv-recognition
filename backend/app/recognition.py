@@ -104,6 +104,19 @@ def recognition_list(
     return repository.list_records(page, page_size, search.strip(), outcome, review_status, region)
 
 
+@router.delete("")
+def delete_all_recognitions() -> dict[str, int]:
+    return {"deleted": repository.delete_records()}
+
+
+@router.delete("/{record_id}")
+def delete_recognition(record_id: UUID) -> dict[str, int]:
+    deleted = repository.delete_records(record_id)
+    if not deleted:
+        raise HTTPException(404, "Recognition record not found.")
+    return {"deleted": deleted}
+
+
 @router.get("/{record_id}", response_model=RecognitionRecord)
 def recognition_detail(record_id: UUID) -> RecognitionRecord:
     record = repository.get_record(record_id)

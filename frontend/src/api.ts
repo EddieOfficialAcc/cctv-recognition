@@ -285,6 +285,13 @@ export function fetchRecords(params: URLSearchParams, signal: AbortSignal) {
   return request(`/api/recognitions?${params}`, isPage, { signal })
 }
 
+export function deleteRecords(id?: string) {
+  return request(`/api/recognitions${id ? `/${encodeURIComponent(id)}` : ''}`,
+    (value): value is { deleted: number } => isObject(value) &&
+      typeof value.deleted === 'number' && Number.isInteger(value.deleted) && value.deleted >= 0,
+    { method: 'DELETE', headers: { 'X-Requested-With': 'XMLHttpRequest' } })
+}
+
 export const timestampPositions = ['upper-right', 'upper-left', 'lower-right', 'lower-left'] as const
 export type TimestampPosition = typeof timestampPositions[number]
 export interface RuleValues {

@@ -34,7 +34,13 @@ number, together with the result filter. Numeric searches match channel numbers;
 shop-name searches use the current shop details.
 **Recognition records** provides searchable findings, evidence and operator
 review with notes. Manual screenshot upload remains available there as a
-secondary, one-off inspection tool. One vision API request analyzes the
+secondary, one-off inspection tool. Individual records or all records can be
+permanently deleted after confirmation; delete all ignores active filters.
+Deletion also removes stored recognition evidence, checks, reviews and approved
+baselines tied to the records. Capture archives and cached AI reports are not
+deleted, so historical reports can retain results whose recognition records
+are no longer available for review. In-flight and future analyses can create
+new records. One vision API request analyzes the
 screenshot and optional burst frames and approved baseline. Automation is
 opt-in and is never enabled by visiting the overview. Recorder behavior must
 be verified before enabling capture. The health endpoint checks the API
@@ -234,7 +240,7 @@ signal, timestamp, and scene check), `dbo.recognition_burst_frames` (additional
 burst evidence and duration), and `dbo.recognition_baselines` (baseline
 approvals). It does not replace existing tables. Re-run the schema setup after
 upgrading an existing deployment to add the burst and baseline tables.
-Runtime operations require SELECT, INSERT and UPDATE permissions on these
+Runtime operations require SELECT, INSERT, UPDATE and DELETE permissions on these
 tables, not schema administration permissions. Evidence and all three check
 results are inserted in one transaction; a failed save never returns success.
 
@@ -466,7 +472,7 @@ curl -fsS http://127.0.0.1:8080/api/health/database
 The database health check verifies connectivity, not the recognition schema.
 Apply `backend/app/schema.sql` to the application database using an authorized
 SQL client before using uploads, and grant the runtime login SELECT, INSERT and
-UPDATE on the four recognition tables and the authentication permissions
+UPDATE and DELETE on the four recognition tables and the authentication permissions
 described above. Alternatively, run the schema command
 in a one-off container with a separately provisioned administrator env file:
 
@@ -489,45 +495,11 @@ with `logs -f` or `down` instead of `up ...`. `down` does not stop the
 independently managed SQL Server container. The API liveness check is
 `/api/health`; `/api/health/database` checks database connectivity.
 
-### GitHub Actions CI/CD
+### GitHub Actions CI
 
 The workflow runs backend tests, frontend lint/build/localization tests and
-both Docker builds on pull requests and pushes to `main`. After checks pass on
-`main`, it deploys that exact commit over SSH to the Linux server, rebuilds the
-images there, waits for container health, and checks database connectivity.
-The server must be reachable from GitHub-hosted runners on SSH port 22; the
-web application can remain internal. Use a tightly restricted network path
-and consider the implications of allowing GitHub-hosted runner addresses.
-
-Before enabling automatic deployment:
-
-1. Complete the server setup above, including the network, runtime env file,
-   database schema, firewall and backup. Confirm a manual deployment works.
-2. Set up a dedicated deployment SSH key and account. The account needs write
-   access to `/opt/cctv-recognition/releases` and Docker access. Verify the
-   server's SSH host-key fingerprint through a trusted channel. For example,
-   compare `ssh-keyscan -t ed25519 SERVER_ADDRESS | ssh-keygen -lf -` with
-   `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` run on the server.
-3. In the repository's `production` environment, add these Actions secrets:
-   `DEPLOY_HOST` (SSH host), `DEPLOY_USER`, `DEPLOY_SSH_PRIVATE_KEY` (the
-   deploy key), and `DEPLOY_SSH_KNOWN_HOSTS` (a verified OpenSSH known_hosts
-   line for that host). Never put the SQL password or SSH key in the repository.
-   Configure required reviewers on the environment if deployment approval is
-   desired and supported by your GitHub plan.
-4. Merge the workflow into `main`. It can also be started manually from the
-   Actions tab on `main`. A newer commit on `main` causes an older waiting
-   deployment to be skipped.
-
-Each deployment keeps its source under
-`/opt/cctv-recognition/releases/<commit-sha>`; images are rebuilt from that
-source, so they are not byte-identical to the CI build. Builds require network
-access to package registries. A failed deployment or database health check
-does not automatically roll back; inspect the Compose logs and redeploy a
-known-good release manually if needed, by changing into its release directory
-and rerunning the Compose `up -d --build --wait` command above with
-`BACKEND_ENV_FILE` exported. Old release directories and Docker images are not
-automatically pruned. Schema changes must remain compatible with the
-application version during upgrades and any rollback.
+builds both Docker images on pull requests and pushes to `main`. It does not
+deploy the application.
 
 ## Checks
 

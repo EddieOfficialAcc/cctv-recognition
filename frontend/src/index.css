@@ -172,6 +172,10 @@ h1 { font-size: 29px; font-weight: 650; color: #172b43; letter-spacing: -.8px; l
 .coverage-tag { font-size: 9px; letter-spacing: 1px; font-weight: 600; color: #7590a5; border: 1px solid #d0e0ea; border-radius: 4px; padding: 5px 7px; margin-left: auto; white-space: nowrap; }
 .records-panel { background: white; border: 1px solid #dfe6ee; border-radius: 10px; overflow: hidden; box-shadow: 0 3px 10px #20344a03; }
 .panel-heading { padding: 22px 24px 18px; display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.records-panel .panel-heading { flex-wrap: wrap; }
+.button.danger { color: #a11b32; border-color: #e4b7bf; }
+.record-actions { display: flex; flex-wrap: wrap; gap: 12px; }
+.delete-warning { margin-top: 12px; }
 .worker-panel-body { display: grid; gap: 12px; padding: 0 clamp(15px, 3vw, 24px) 20px; }
 .worker-panel-body select, .worker-panel-body textarea { margin-top: 6px; }
 .worker-panel-body textarea { font-family: monospace; }

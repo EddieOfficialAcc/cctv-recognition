@@ -91,6 +91,9 @@ class AuthApiTest(unittest.TestCase):
     def test_recognition_and_evidence_require_session(self):
         self.assertEqual(self.client.get("/api/recognitions").status_code, 401)
         self.assertEqual(self.client.get("/api/recognitions/00000000-0000-0000-0000-000000000001/evidence").status_code, 401)
+        self.assertEqual(self.client.delete("/api/recognitions", headers=self.headers).status_code, 401)
+        self.assertEqual(self.client.delete("/api/recognitions/00000000-0000-0000-0000-000000000001", headers=self.headers).status_code, 401)
+        self.assertEqual(self.client.delete("/api/recognitions").status_code, 403)
 
     def test_login_session_and_logout(self):
         with patch("app.auth.authenticate", return_value="secret-token"), \

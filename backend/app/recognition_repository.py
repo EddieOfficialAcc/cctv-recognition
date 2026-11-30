@@ -156,6 +156,28 @@ def get_record(record_id: UUID) -> RecognitionRecord | None:
             return records[0] if records else None
 
 
+def delete_records(record_id: UUID | None = None) -> int:
+    where = " WHERE id = ?" if record_id is not None else ""
+    baseline_where = " WHERE record_id = ?" if record_id is not None else ""
+    parameters = (str(record_id),) if record_id is not None else ()
+    with closing(connect(DatabaseSettings())) as connection:
+        connection.autocommit = False
+        try:
+            with closing(connection.cursor()) as cursor:
+                cursor.execute("DELETE FROM dbo.recognition_baselines" + baseline_where, *parameters)
+                row = cursor.execute(
+                    "SET NOCOUNT ON; DECLARE @deleted TABLE (id UNIQUEIDENTIFIER); "
+                    "DELETE FROM dbo.recognition_records OUTPUT deleted.id INTO @deleted" + where + "; "
+                    "SELECT COUNT(*) FROM @deleted", *parameters,
+                ).fetchone()
+                count = int(row[0])
+            connection.commit()
+            return count
+        except pyodbc.Error:
+            connection.rollback()
+            raise
+
+
 def get_evidence(record_id: UUID) -> bytes | None:
     with closing(connect(DatabaseSettings())) as connection:
         with closing(connection.cursor()) as cursor:

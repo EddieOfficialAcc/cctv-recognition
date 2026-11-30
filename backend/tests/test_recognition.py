@@ -251,6 +251,21 @@ class RecognitionApiTest(unittest.TestCase):
             for body in ({"status": "healthy"}, {"status": "new", "note": "x" * 1001}):
                 self.assertEqual(self.client.patch(f"/api/recognitions/{record_id}/review", json=body).status_code, 422)
 
+    def test_delete_one_and_all_records_and_missing_record(self) -> None:
+        record_id = uuid4()
+        with patch("app.recognition.repository.delete_records", side_effect=[1, 0, 3]) as delete:
+            response = self.client.delete(f"/api/recognitions/{record_id}")
+            self.assertEqual((response.status_code, response.json()), (200, {"deleted": 1}))
+            self.assertEqual(self.client.delete(f"/api/recognitions/{record_id}").status_code, 404)
+            response = self.client.delete("/api/recognitions")
+            self.assertEqual((response.status_code, response.json()), (200, {"deleted": 3}))
+            self.assertEqual(delete.call_args_list[0].args, (record_id,))
+            self.assertEqual(delete.call_args_list[2].args, ())
+        with patch("app.recognition.repository.delete_records", side_effect=pyodbc.Error("private")):
+            response = self.client.delete("/api/recognitions")
+            self.assertEqual(response.status_code, 503)
+            self.assertNotIn("private", response.text)
+
     def test_baseline_approval_and_lookup_use_saved_record_evidence(self) -> None:
         record_id = uuid4()
         baseline = Baseline(record_id=record_id, approved_at=datetime.now(timezone.utc))
@@ -302,6 +317,35 @@ class RecognitionApiTest(unittest.TestCase):
 
 
 class RecognitionRepositoryTest(unittest.TestCase):
+    def test_deletion_is_scoped_and_atomic(self) -> None:
+        for record_id in (uuid4(), None):
+            with self.subTest(record_id=record_id):
+                connection = MagicMock()
+                cursor = connection.cursor.return_value
+                cursor.execute.return_value = cursor
+                cursor.fetchone.return_value = (1 if record_id else 3,)
+                with patch("app.recognition_repository.DatabaseSettings"), \
+                     patch("app.recognition_repository.connect", return_value=connection):
+                    count = repository.delete_records(record_id)
+                self.assertEqual(count, 1 if record_id else 3)
+                baseline, records = cursor.execute.call_args_list
+                self.assertIn("DELETE FROM dbo.recognition_baselines", baseline.args[0])
+                self.assertIn("DELETE FROM dbo.recognition_records", records.args[0])
+                self.assertEqual(baseline.args[1:], (str(record_id),) if record_id else ())
+                self.assertEqual(records.args[1:], (str(record_id),) if record_id else ())
+                self.assertEqual("WHERE id = ?" in records.args[0], record_id is not None)
+                connection.commit.assert_called_once()
+
+    def test_delete_failure_rolls_back_baseline_removal(self) -> None:
+        connection = MagicMock()
+        connection.cursor.return_value.execute.side_effect = [None, pyodbc.Error("delete failed")]
+        with patch("app.recognition_repository.DatabaseSettings"), \
+             patch("app.recognition_repository.connect", return_value=connection):
+            with self.assertRaises(pyodbc.Error):
+                repository.delete_records(uuid4())
+        connection.rollback.assert_called_once()
+        connection.commit.assert_not_called()
+
     def test_incomplete_camera_metadata_cannot_match_a_baseline(self) -> None:
         with patch("app.recognition_repository.connect") as connect:
             for shop, camera in [("", ""), ("shop", ""), ("", "camera"), (" ", "camera")]:
