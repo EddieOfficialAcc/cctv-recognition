@@ -17,6 +17,9 @@ import { VisionConfiguration } from './components/VisionConfiguration'
 import { Brand } from './components/Brand'
 import { useLocale } from './localization'
 import { isLanguage } from './messages'
+import { shopKey, useReportShops } from './reportShops'
+import { ReportShopNotice } from './components/ReportShopDetails'
+import { cameraLabel } from './recordCamera'
 
 const viewLabels = {
   overview: 'monitoringOverview', rules: 'checkingRules',
@@ -44,6 +47,7 @@ export function RecognitionWorkspace({ apiStatus, onLogout }: { apiStatus: strin
   const [deleteNotice, setDeleteNotice] = useState<number | null>(null)
   const [logoutError, setLogoutError] = useState(false)
   const [view, setView] = useState<keyof typeof viewLabels>('overview')
+  const shopDetails = useReportShops(view === 'records' || selected !== null)
   const [reportBatch, setReportBatch] = useState<string | undefined>()
   const [reportTab, setReportTab] = useState<'capture' | 'analysis'>('analysis')
   const [smallScreen, setSmallScreen] = useState(() => typeof window !== 'undefined' && window.matchMedia('(max-width: 640px)').matches)
@@ -261,6 +265,7 @@ export function RecognitionWorkspace({ apiStatus, onLogout }: { apiStatus: strin
             </button>
             </div>
           </div>
+          <div className="record-shop-notice"><ReportShopNotice error={shopDetails.error} retry={shopDetails.retry} /></div>
           <div className="filter-bar">
             <label className="search-field"><span className="sr-only">{t('searchRecords')}</span><Icon name="search" size={18} />
               <input placeholder={t('searchPlaceholder')} value={search} maxLength={100}
@@ -286,10 +291,13 @@ export function RecognitionWorkspace({ apiStatus, onLogout }: { apiStatus: strin
                   <caption className="sr-only">{t('tableCaption')}</caption>
                   <thead><tr><th scope="col">{t('cameraEvidence')}</th><th scope="col">{t('shopRegion')}</th><th scope="col">{t('uploadedHkt')}</th>
                     <th scope="col">{t('recognitionChecks')}</th><th scope="col">{t('result')}</th><th scope="col">{t('review')}</th><th scope="col"><span className="sr-only">{t('actions')}</span></th></tr></thead>
-                  <tbody>{data.records.map(record => <tr key={record.id}>
-                    <td><div className="camera-cell"><EvidenceImage id={record.id} alt={t('screenshotAlt', { camera: record.camera_name || t('notProvided') })} thumbnail />
-                      <div><strong title={record.camera_name}>{record.camera_name || t('notProvided')}</strong><span title={record.filename}>{record.filename}</span></div></div></td>
-                    <td><strong className="cell-title">{record.shop_code || t('notProvided')}</strong><span className="cell-subtitle">{t(regionKeys[record.region])}</span></td>
+                  <tbody>{data.records.map(record => {
+                    const camera = cameraLabel(record, t)
+                    const shop = shopDetails.shops.get(shopKey(record.shop_code, record.region))?.name || '—'
+                    return <tr key={record.id}>
+                    <td><div className="camera-cell"><EvidenceImage id={record.id} alt={t('screenshotAlt', { camera })} thumbnail />
+                      <div><strong title={camera}>{camera}</strong><span title={record.filename}>{record.filename}</span></div></div></td>
+                    <td><strong className="cell-title">{shop}</strong><span className="cell-subtitle">{record.shop_code || t('notProvided')} / {t(regionKeys[record.region])}</span></td>
                     <td><time className="date-cell" dateTime={record.uploaded_at}>{formatDate(record.uploaded_at)}</time>
                       <span className="cell-subtitle">{record.width} × {record.height}</span></td>
                     <td><div className="table-checks">{record.checks.map(check =>
@@ -299,11 +307,11 @@ export function RecognitionWorkspace({ apiStatus, onLogout }: { apiStatus: strin
                       </span>)}</div></td>
                     <td><span className={`badge ${record.outcome}`}>{t(outcomeKeys[record.outcome])}</span></td>
                     <td><span className={`review-status review-${record.review_status}`}><span />{t(reviewKeys[record.review_status])}</span></td>
-                    <td><div className="record-actions"><button className="row-action" aria-label={t('reviewRecord', { shop: record.shop_code || t('notProvided'), camera: record.camera_name || t('notProvided') })} onClick={() => setSelected(record)}>
+                    <td><div className="record-actions"><button className="row-action" aria-label={t('reviewRecord', { shop: record.shop_code || t('notProvided'), camera })} onClick={() => setSelected(record)}>
                       {t('review')}<Icon name="chevron" size={15} /></button>
-                      <button className="row-action" aria-label={t('deleteRecordLabel', { shop: record.shop_code || t('notProvided'), camera: record.camera_name || t('notProvided') })}
+                      <button className="row-action" aria-label={t('deleteRecordLabel', { shop: record.shop_code || t('notProvided'), camera })}
                         onClick={() => { setDeleteError(null); setDeleting(record) }}>{t('deleteRecord')}</button></div></td>
-                  </tr>)}</tbody>
+                  </tr>})}</tbody>
                 </table> :
                   <div className="empty-state"><span className="empty-icon"><Icon name={hasFilters ? 'search' : 'image'} size={29} /></span>
                     <h3>{t(hasFilters ? 'noMatches' : 'emptyTitle')}</h3>
@@ -326,7 +334,7 @@ export function RecognitionWorkspace({ apiStatus, onLogout }: { apiStatus: strin
     </div>
     {uploadOpen && <UploadDialog onClose={() => setUploadOpen(false)} onUploaded={uploaded} />}
     {deleting && <Dialog title={t(deleting === 'all' ? 'deleteAllRecords' : 'deleteRecord')}
-      subtitle={deleting === 'all' ? t('recognitionRecords') : `${deleting.shop_code || t('notProvided')} / ${deleting.camera_name || t('notProvided')}`}
+      subtitle={deleting === 'all' ? t('recognitionRecords') : `${deleting.shop_code || t('notProvided')} / ${cameraLabel(deleting, t)}`}
       onClose={() => setDeleting(null)} busy={deleteBusy}>
       <div className="dialog-body" id="dialog-description">
         <p>{t(deleting === 'all' ? 'deleteAllConfirm' : 'deleteRecordConfirm')}</p>
@@ -339,7 +347,7 @@ export function RecognitionWorkspace({ apiStatus, onLogout }: { apiStatus: strin
         <button className="button primary" disabled={deleteBusy} onClick={() => void confirmDelete()}>{t(deleteBusy ? 'deletingRecords' : 'confirmDeleteRecords')}</button>
       </footer>
     </Dialog>}
-    {selected && <RecordDrawer key={selected.id} record={selected} onClose={() => setSelected(null)}
+    {selected && <RecordDrawer key={selected.id} record={selected} shopDetails={shopDetails} onClose={() => setSelected(null)}
       onSaved={record => { setSelected(record); reload() }} />}
   </div>
 }

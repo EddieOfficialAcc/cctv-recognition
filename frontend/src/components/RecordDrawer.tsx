@@ -10,6 +10,9 @@ import { Icon } from './Icon'
 import { useLocale } from '../localization'
 import { parseTimestampDetails, type TimestampDetails } from '../timestamp'
 import type { MessageKey } from '../messages'
+import { shopKey, type useReportShops } from '../reportShops'
+import { cameraLabel, generatedCamera } from '../recordCamera'
+import { ReportShopNotice } from './ReportShopDetails'
 
 const checkIcons = { signal: 'camera', timestamp: 'clock', scene: 'image' } as const
 const timestampStates: Record<TimestampDetails['state'], MessageKey> = {
@@ -27,8 +30,9 @@ const timestampComparisons = {
   within: 'timestampModelWithin', outside: 'timestampModelOutside', not_assessed: 'timestampModelNotAssessed',
 } as const
 
-export function RecordDrawer({ record, onClose, onSaved }: {
-  record: RecognitionRecord; onClose: () => void; onSaved: (record: RecognitionRecord) => void
+export function RecordDrawer({ record, shopDetails, onClose, onSaved }: {
+  record: RecognitionRecord; shopDetails: ReturnType<typeof useReportShops>
+  onClose: () => void; onSaved: (record: RecognitionRecord) => void
 }) {
   const { t, formatDate, errorMessage, checkExplanation } = useLocale()
   const [status, setStatus] = useState<ReviewStatus>(record.review_status)
@@ -46,6 +50,9 @@ export function RecordDrawer({ record, onClose, onSaved }: {
   const [confirmBaseline, setConfirmBaseline] = useState(false)
   const hasCameraMetadata = Boolean(record.shop_code.trim() && record.camera_name.trim())
   const isDaily = record.analyzer_version === 'vision-llm-daily-v1'
+  const generated = generatedCamera(record)
+  const camera = cameraLabel(record, t)
+  const shop = shopDetails.shops.get(shopKey(record.shop_code, record.region))?.name || '—'
 
   useEffect(() => {
     if (!['burst-statistics-v1', 'vision-llm-burst-v1', 'vision-llm-burst-v2'].includes(record.analyzer_version)) return
@@ -98,7 +105,7 @@ export function RecordDrawer({ record, onClose, onSaved }: {
     } finally { setBaselineBusy(false) }
   }
 
-  return <Dialog title={record.camera_name || t('notProvided')} subtitle={`${record.shop_code || t('notProvided')} / ${t(regionKeys[record.region])}`}
+  return <Dialog title={camera} subtitle={`${shop} / ${record.shop_code || t('notProvided')} / ${t(regionKeys[record.region])}`}
     drawer onClose={onClose} busy={busy || baselineBusy}>
     <div className="dialog-body drawer-body">
       <div className="record-heading">
@@ -106,9 +113,10 @@ export function RecordDrawer({ record, onClose, onSaved }: {
         <span className="muted small">{t(reviewKeys[record.review_status])}</span>
       </div>
       <p id="dialog-description" className="muted">{t(isDaily ? 'dailyReviewDescription' : 'reviewDescription')}</p>
+      <ReportShopNotice error={shopDetails.error} retry={shopDetails.retry} />
       {isDaily && <div className="section-heading"><h3>{t('currentCaptureTitle')}</h3></div>}
       <EvidenceImage key={`${record.id}-${frameIndex}`} id={record.id} frameIndex={frameIndex}
-        alt={t(isDaily ? 'currentCaptureAlt' : 'evidenceAlt', { camera: record.camera_name || t('notProvided') })} />
+        alt={t(isDaily ? 'currentCaptureAlt' : 'evidenceAlt', { camera })} />
       <div className="evidence-caption"><span title={record.filename}>{record.filename}</span><span>{record.width} × {record.height}</span></div>
       {burst && <div>
         <p className="field-hint">{t('burstReviewHint', { count: burst.frame_count, seconds: burst.duration_seconds })}</p>
@@ -208,6 +216,7 @@ export function RecordDrawer({ record, onClose, onSaved }: {
           {t(busy ? 'savingReview' : 'saveReview')}
         </button>
       </form>
+      {generated && <details className="record-id"><summary>{t('technicalCameraIdentifier')}</summary><span>{generated.identifier}</span></details>}
       <div className="record-id">{t('recordId')} <span>{record.id}</span></div>
     </div>
   </Dialog>

@@ -171,6 +171,7 @@ h1 { font-size: 29px; font-weight: 650; color: #172b43; letter-spacing: -.8px; l
 .coverage-banner p { font-size: 11px; line-height: 1.7; color: #718499; margin-top: 3px; }
 .coverage-tag { font-size: 9px; letter-spacing: 1px; font-weight: 600; color: #7590a5; border: 1px solid #d0e0ea; border-radius: 4px; padding: 5px 7px; margin-left: auto; white-space: nowrap; }
 .records-panel { background: white; border: 1px solid #dfe6ee; border-radius: 10px; overflow: hidden; box-shadow: 0 3px 10px #20344a03; }
+.record-shop-notice { padding: 0 20px; }
 .panel-heading { padding: 22px 24px 18px; display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 .records-panel .panel-heading { flex-wrap: wrap; }
 .button.danger { color: #a11b32; border-color: #e4b7bf; }

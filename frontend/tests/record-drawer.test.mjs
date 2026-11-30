@@ -24,7 +24,8 @@ test('record drawer localizes new timestamp details and preserves old explanatio
       function render(analyzer_version, explanation, metadata = {}) {
         const record = { ...base, ...metadata, analyzer_version, checks: [{ category: 'timestamp', status: 'flagged', explanation }] }
         return renderToStaticMarkup(React.createElement(Provider, null,
-          React.createElement(RecordDrawer, { record, onClose() {}, onSaved() {} })))
+          React.createElement(RecordDrawer, { record, shopDetails: { shops: new Map([[JSON.stringify(['SHOP', 'Hong Kong']),
+            { name: 'Central', company: null }]]), error: null, retry() {} }, onClose() {}, onSaved() {} })))
       }
       const current = render('vision-llm-v2', JSON.stringify({
         state: 'readable', reading: '2026-11-24 10:25:00',
@@ -70,6 +71,15 @@ test('record drawer localizes new timestamp details and preserves old explanatio
       assert.match(daily, /自動檢查會改用上一次的快照/)
       assert.doesNotMatch(old, /上一次比較影像/)
       assert.match(old, /載入目前基準畫面/)
+      const identifier = 'AC7B2208-B967-45A4-93B4-0D776A484753'
+      const automatic = render('vision-llm-daily-v1', '{}', {
+        camera_name: `Channel 15 [${identifier}]`, filename: 'channel-015.jpeg',
+      })
+      assert.match(automatic, /Central \/ SHOP \/ 香港/)
+      assert.match(automatic, /<h2 id="dialog-title">通道 15<\/h2>/)
+      assert.match(automatic, new RegExp(`<details[^>]*><summary>攝影機技術識別碼<\\/summary><span>${identifier}<\\/span><\\/details>`))
+      const manual = render('vision-llm-v2', '{}', { camera_name: `Channel 15 [${identifier}]`, filename: 'channel-015.jpeg' })
+      assert.match(manual, new RegExp(`<h2 id="dialog-title">Channel 15 \\[${identifier}\\]<\\/h2>`))
     } finally {
       if (oldStorage === undefined) delete globalThis.localStorage
       else globalThis.localStorage = oldStorage
@@ -148,6 +158,30 @@ test('daily comparison states and explanations are localized in all languages', 
   } finally {
     if (oldStorage === undefined) delete globalThis.localStorage
     else globalThis.localStorage = oldStorage
+    await server.close()
+  }
+})
+
+test('only recognized automatic camera identifiers are separated from the display label', async () => {
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom' })
+  try {
+    const { generatedCamera, cameraLabel } = await server.ssrLoadModule('/src/recordCamera.ts')
+    const { translate } = await server.ssrLoadModule('/src/messages.ts')
+    const t = (key, params) => translate('en', key, params)
+    const identifier = 'AC7B2208-B967-45A4-93B4-0D776A484753'
+    const record = { analyzer_version: 'vision-llm-daily-v1', camera_name: `Channel 15 [${identifier}]`, filename: 'channel-015.jpeg' }
+    assert.deepEqual(generatedCamera(record), { channel: 15, identifier })
+    assert.equal(cameraLabel(record, t), 'Channel 15')
+    for (const other of [
+      { ...record, analyzer_version: 'vision-llm-v2' },
+      { ...record, filename: 'channel-016.jpeg' },
+      { ...record, camera_name: 'Entrance [custom]' },
+    ]) {
+      assert.equal(generatedCamera(other), null)
+      assert.equal(cameraLabel(other, t), other.camera_name)
+    }
+    assert.equal(cameraLabel({ ...record, camera_name: '' }, t), 'Not provided')
+  } finally {
     await server.close()
   }
 })
