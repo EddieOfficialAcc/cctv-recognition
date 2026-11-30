@@ -6,7 +6,7 @@ export type Outcome = 'flagged' | 'needs_review'
 export type Region = 'Hong Kong' | 'Macau'
 
 export type ErrorCode = 'visionConflict' | 'rulesConflictError' | 'rulesValidationError' | 'rulesStorageError' | 'scheduleConflictError' | 'scheduleValidationError' | 'aiConfigurationError' | 'aiStorageError' | 'batchStorageError' | 'batchExclusionAmbiguous' | 'batchAlreadyRunning' | 'batchNoRecorders' | 'batchNoCaptureChannels' | 'batchStopConflict' | 'snapshotConfigurationError' | 'requestError' | 'storageError' | 'analysisError' | 'validationError' | 'notFoundError' |
-  'responseError' | 'fileTypeError' | 'fileSizeError' | 'imageCorruptError' | 'resolutionError' | 'animatedError'
+  'responseError' | 'fileTypeError' | 'fileSizeError' | 'imageCorruptError' | 'resolutionError' | 'animatedError' | 'deleteCaptureActive'
 
 export class ApiError extends Error {
   readonly code: ErrorCode
@@ -256,6 +256,7 @@ async function request<T>(
     if (message === 'AI review storage or configuration unavailable.') code = 'aiStorageError'
     if (message === 'Snapshot batch storage unavailable.') code = 'batchStorageError'
     if (message === 'A manual snapshot batch is already running.') code = 'batchAlreadyRunning'
+    if (message === 'Stop or finish the active capture before deleting all records.') code = 'deleteCaptureActive'
     if (message === 'No DAHAU recorders are configured for batch capture.') code = 'batchNoRecorders'
     if (message === 'No supported recorders are configured for batch capture.') code = 'batchNoRecorders'
     if (message === 'No recorders match the selected brand for batch capture.') code = 'batchNoRecorders'

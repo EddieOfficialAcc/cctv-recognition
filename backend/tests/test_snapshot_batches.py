@@ -80,6 +80,56 @@ class SnapshotBatchesTest(unittest.TestCase):
         self.assertEqual(len(list(self.root.rglob("*.jpeg"))), 4)
         self.assertEqual(len(list(self.root.rglob("report.json"))), 2)
 
+    def test_delete_all_recognitions_also_removes_capture_only_batches_persistently(self) -> None:
+        settings = self.RecorderSettings.return_value
+        unrelated = self.root / "keep.jpeg"
+        unrelated.write_bytes(self.image)
+        with TestClient(app) as client, patch(
+            "app.snapshot_batches.Recorder.snapshot", return_value=self.image,
+        ), patch("app.recognition.RecorderSettings", return_value=settings), patch(
+            "app.recognition.repository.delete_records", return_value=0,
+        ):
+            batch_id = client.post("/api/snapshot-batches").json()["id"]
+            items = client.get(f"/api/snapshot-batches/{batch_id}/items").json()["items"]
+            self.assertEqual(len(client.get("/api/snapshot-batches").json()), 1)
+            response = client.delete("/api/recognitions")
+            self.assertEqual((response.status_code, response.json()), (200, {"deleted": 0}))
+            self.assertEqual(client.get("/api/snapshot-batches").json(), [])
+            self.assertEqual(client.get(f"/api/snapshot-batches/{batch_id}/report").status_code, 404)
+            self.assertEqual(client.get(
+                f"/api/snapshot-batches/{batch_id}/items/{items[0]['id']}/evidence",
+            ).status_code, 404)
+            self.assertFalse((self.root / "batches" / batch_id).exists())
+            self.assertTrue(unrelated.is_file())
+            with AnalysisQueue(self.root).connection() as db:
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM captures").fetchone()[0], 0)
+        with TestClient(app) as client:
+            self.assertEqual(client.get("/api/snapshot-batches").json(), [])
+
+    def test_delete_all_during_capture_is_rejected_without_deleting_records(self) -> None:
+        self._acquire_lock.return_value = None
+        with TestClient(app) as client, patch(
+            "app.recognition.RecorderSettings", return_value=self.RecorderSettings.return_value,
+        ), patch("app.recognition.repository.delete_records") as delete:
+            response = client.delete("/api/recognitions")
+        self.assertEqual(response.status_code, 409)
+        delete.assert_not_called()
+
+    def test_archive_delete_failure_is_explicit_and_retryable(self) -> None:
+        with TestClient(app) as client, patch(
+            "app.snapshot_batches.Recorder.snapshot", return_value=self.image,
+        ), patch("app.recognition.RecorderSettings", return_value=self.RecorderSettings.return_value), patch(
+            "app.recognition.repository.delete_records", return_value=0,
+        ):
+            batch_id = client.post("/api/snapshot-batches").json()["id"]
+            with patch("app.snapshot_storage.shutil.rmtree", side_effect=PermissionError("private")):
+                response = client.delete("/api/recognitions")
+            self.assertEqual(response.status_code, 503)
+            self.assertNotIn("private", response.text)
+            self.assertTrue((self.root / "batches" / batch_id).is_dir())
+            self.assertEqual(client.delete("/api/recognitions").status_code, 200)
+            self.assertEqual(client.get("/api/snapshot-batches").json(), [])
+
     def test_limited_capture_queues_only_saved_selected_channels(self) -> None:
         key = recorder_key("001", "Hong Kong", Recorder("192.0.2.1:81", "admin", "test-only").base)
         ChannelExclusions(self.root).set_skipped(key, 1, True)

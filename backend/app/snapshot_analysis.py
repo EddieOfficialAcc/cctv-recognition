@@ -25,6 +25,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from app import recognition_repository as repository
 from app.inspection import MAX_UPLOAD_BYTES, InvalidScreenshot, analyze_screenshot, prepare_screenshot
 from app.recognition_models import RecognitionRecord, Region
+from app.snapshot_storage import delete_batch_archives
 from app.vision_analysis import AnalysisError, RetryableAnalysisError
 
 logger = logging.getLogger(__name__)
@@ -275,21 +276,21 @@ class AnalysisQueue:
         )])
 
     def enqueue_many(self, source: str, captures: list[CaptureForAnalysis]) -> None:
-        entries = []
-        for capture in captures:
-            try:
-                relative = capture.path.resolve().relative_to(self.root.resolve()).as_posix()
-                content = _read_image(self.root, relative)
-            except (OSError, ValueError):
-                raise QueueError("Saved snapshot is missing or outside the archive.") from None
-            entries.append(AnalysisInput.model_validate({
-                "id": capture.id, "shop_code": capture.shop_code, "region": capture.region,
-                "channel": capture.channel, "captured_at": capture.captured_at,
-                "recorder_key": capture.recorder_key, "camera_name": capture.camera_name, "path": relative,
-                "digest": hashlib.sha256(content).hexdigest(),
-            }))
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
+            entries = []
+            for capture in captures:
+                try:
+                    relative = capture.path.resolve().relative_to(self.root.resolve()).as_posix()
+                    content = _read_image(self.root, relative)
+                except (OSError, ValueError):
+                    raise QueueError("Saved snapshot is missing or outside the archive.") from None
+                entries.append(AnalysisInput.model_validate({
+                    "id": capture.id, "shop_code": capture.shop_code, "region": capture.region,
+                    "channel": capture.channel, "captured_at": capture.captured_at,
+                    "recorder_key": capture.recorder_key, "camera_name": capture.camera_name, "path": relative,
+                    "digest": hashlib.sha256(content).hexdigest(),
+                }))
             stopped = db.execute("SELECT 1 FROM stopped_sources WHERE source=?", (source,)).fetchone()
             for entry in entries:
                 old = db.execute("SELECT source, input FROM jobs WHERE id=?", (str(entry.id),)).fetchone()
@@ -310,7 +311,12 @@ class AnalysisQueue:
             parameters = (str(record_id),) if record_id is not None else ()
             db.execute("DELETE FROM jobs" + where, parameters)
             db.execute("DELETE FROM comparisons" + comparison_where, parameters)
-            return repository.delete_records(record_id) if record_id is not None else repository.delete_records()
+            deleted = repository.delete_records(record_id) if record_id is not None else repository.delete_records()
+            if record_id is None:
+                delete_batch_archives(self.root)
+                db.execute("DELETE FROM captures WHERE path LIKE 'batches/%'")
+                db.execute("DELETE FROM stopped_sources WHERE source LIKE 'batch:%'")
+            return deleted
 
     def page(self, source: str, page: int = 1, page_size: int = 20,
              status: AnalysisStatus | None = None) -> AnalysisPage:

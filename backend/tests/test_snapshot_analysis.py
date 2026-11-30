@@ -292,6 +292,8 @@ class SnapshotAnalysisTest(unittest.TestCase):
         settings = RecorderSettings(_env_file=None, snapshot_dir=self.root, dahau_password="test-only")
         with patch("app.recognition.RecorderSettings", return_value=settings), patch(
             "app.recognition.repository.delete_records", side_effect=[1, 0],
+        ), patch(
+            "app.snapshot_batches._acquire_lock", return_value=MagicMock(),
         ), TestClient(app) as client:
             response = client.delete(f"/api/recognitions/{first}")
             self.assertEqual((response.status_code, response.json()), (200, {"deleted": 1}))
@@ -315,6 +317,8 @@ class SnapshotAnalysisTest(unittest.TestCase):
         self.addCleanup(app.dependency_overrides.pop, require_user, None)
         with patch("app.recognition.RecorderSettings", return_value=settings), patch(
             "app.recognition.repository.delete_records", side_effect=pyodbc.Error("unavailable"),
+        ), patch(
+            "app.snapshot_batches._acquire_lock", return_value=MagicMock(),
         ), TestClient(app) as client:
             self.assertEqual(client.delete("/api/recognitions").status_code, 503)
         self.assertEqual(self.queue.page(self.source).summary.completed, 1)
@@ -339,6 +343,8 @@ class SnapshotAnalysisTest(unittest.TestCase):
         self.addCleanup(app.dependency_overrides.pop, require_user, None)
         with patch("app.recognition.RecorderSettings", return_value=settings), patch(
             "app.recognition.repository.delete_records", return_value=0,
+        ), patch(
+            "app.snapshot_batches._acquire_lock", return_value=MagicMock(),
         ), TestClient(app) as client:
             self.assertEqual(client.delete("/api/recognitions").status_code, 200)
         self.queue.enqueue(self.source, item_id, path, "001", "Hong Kong", 1, self.captured,

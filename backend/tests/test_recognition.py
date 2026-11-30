@@ -135,7 +135,9 @@ class RecognitionApiTest(unittest.TestCase):
 
     def test_delete_one_and_all_records_and_missing_record(self) -> None:
         record_id = uuid4()
-        with patch("app.recognition.AnalysisQueue") as queue:
+        with patch("app.recognition.AnalysisQueue") as queue, patch(
+            "app.snapshot_batches.AnalysisQueue", queue,
+        ), patch("app.snapshot_batches._acquire_lock", return_value=MagicMock()):
             delete = queue.return_value.delete_records
             delete.side_effect = [1, 0, 3]
             response = self.client.delete(f"/api/recognitions/{record_id}")
@@ -145,7 +147,9 @@ class RecognitionApiTest(unittest.TestCase):
             self.assertEqual((response.status_code, response.json()), (200, {"deleted": 3}))
             self.assertEqual(delete.call_args_list[0].args, (record_id,))
             self.assertEqual(delete.call_args_list[2].args, ())
-        with patch("app.recognition.AnalysisQueue") as queue:
+        with patch("app.snapshot_batches.AnalysisQueue") as queue, patch(
+            "app.snapshot_batches._acquire_lock", return_value=MagicMock(),
+        ):
             queue.return_value.delete_records.side_effect = pyodbc.Error("private")
             response = self.client.delete("/api/recognitions")
             self.assertEqual(response.status_code, 503)

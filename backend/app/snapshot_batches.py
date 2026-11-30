@@ -167,6 +167,16 @@ def _release_lock(connection) -> None:
         connection.close()
 
 
+def delete_all_records(root: Path) -> int:
+    connection = _acquire_lock()
+    if connection is None:
+        raise HTTPException(409, "Stop or finish the active capture before deleting all records.")
+    try:
+        return AnalysisQueue(root).delete_records()
+    finally:
+        _release_lock(connection)
+
+
 def _recover_interrupted(root: Path) -> None:
     # Call only while holding the batch lock: another backend may own the active job.
     for report in _reports(root):

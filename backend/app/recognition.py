@@ -15,6 +15,7 @@ from app.recognition_models import (
 )
 from app.recorder import RecorderSettings
 from app.snapshot_analysis import AnalysisQueue, QueueError
+from app.snapshot_batches import delete_all_records
 
 logger = logging.getLogger(__name__)
 
@@ -49,7 +50,7 @@ def recognition_list(
 
 @router.delete("")
 def delete_all_recognitions() -> dict[str, int]:
-    return {"deleted": AnalysisQueue(RecorderSettings().snapshot_dir).delete_records()}
+    return {"deleted": delete_all_records(RecorderSettings().snapshot_dir)}
 
 
 @router.delete("/{record_id}")

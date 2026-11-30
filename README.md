@@ -55,8 +55,11 @@ Deletion also removes stored recognition evidence, checks, reviews, approved
 baselines and corresponding AI results and comparison evidence. Delete all also
 clears queued, in-progress, failed and previously orphaned AI results, even if
 no recognition records remain; in-flight model requests cannot be recalled,
-but their results are discarded. Capture archives remain available, and new
-captures or explicitly re-queued analysis can create new results. The SQL
+but their results are discarded. Delete all also removes all capture batches
+and their saved snapshots from Inspection center, including capture-only batches
+with no recognition results. Stop or finish any active capture before deleting
+all records. Individual record deletion retains its capture archive. New
+captures can create new results. The SQL
 database and the archive queue are separate stores; if a deletion is interrupted
 or reports a storage error, retry it. Delete all can also clear orphaned results
 when no recognition records remain. One vision API request analyzes the
