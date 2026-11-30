@@ -7,7 +7,7 @@ Completed items are never resubmitted; cached model results survive SQL retries.
 """
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
-from datetime import datetime, time as datetime_time, timedelta, timezone
+from datetime import datetime, timezone
 import hashlib
 import logging
 from pathlib import Path, PurePosixPath
@@ -29,11 +29,14 @@ from app.vision_analysis import AnalysisError, RetryableAnalysisError
 logger = logging.getLogger(__name__)
 LEASE_SECONDS = 60
 MAX_ATTEMPTS = 3
-HONG_KONG = timezone(timedelta(hours=8))
 AnalysisStatus = Literal["queued", "analyzing", "completed", "failed", "stopped"]
 
 
 class QueueError(RuntimeError):
+    pass
+
+
+class JobCancelled(Exception):
     pass
 
 
@@ -118,7 +121,7 @@ class AnalysisQueue:
                     id TEXT PRIMARY KEY, source TEXT NOT NULL, input TEXT NOT NULL,
                     status TEXT NOT NULL DEFAULT 'queued', attempts INTEGER NOT NULL DEFAULT 0,
                     available REAL NOT NULL DEFAULT 0, message TEXT NOT NULL DEFAULT '',
-                    result TEXT, created REAL NOT NULL
+                    result TEXT, created REAL NOT NULL, generation TEXT NOT NULL DEFAULT ''
                 );
                 CREATE INDEX IF NOT EXISTS jobs_source ON jobs(source, created, id);
                 CREATE INDEX IF NOT EXISTS jobs_pending ON jobs(status, available, created);
@@ -138,6 +141,10 @@ class AnalysisQueue:
                     job_id TEXT PRIMARY KEY, captured_at TEXT, evidence BLOB
                 );
             """)
+            db.execute("BEGIN IMMEDIATE")
+            if "generation" not in {row["name"] for row in db.execute("PRAGMA table_info(jobs)")}:
+                db.execute("ALTER TABLE jobs ADD COLUMN generation TEXT NOT NULL DEFAULT ''")
+                db.execute("UPDATE jobs SET generation=lower(hex(randomblob(16))) WHERE generation=''")
 
     @contextmanager
     def connection(self):
@@ -215,8 +222,12 @@ class AnalysisQueue:
             return None
         return datetime.fromisoformat(row["captured_at"]), bytes(row["evidence"])
 
-    def select_comparison(self, item: AnalysisInput) -> tuple[datetime, bytes] | None:
+    def select_comparison(self, item: AnalysisInput, generation: str) -> tuple[datetime, bytes] | None:
         with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if not db.execute("SELECT 1 FROM jobs WHERE id=? AND generation=? AND status='analyzing'",
+                              (str(item.id), generation)).fetchone():
+                raise JobCancelled()
             existing = db.execute("SELECT captured_at, evidence FROM comparisons WHERE job_id=?",
                                   (str(item.id),)).fetchone()
             if existing is not None:
@@ -224,24 +235,21 @@ class AnalysisQueue:
                         if existing["evidence"] is not None else None)
             candidate = None
             if item.recorder_key and item.captured_at and item.captured_at.utcoffset() is not None:
-                day = item.captured_at.astimezone(HONG_KONG).date()
-                end = datetime.combine(day, datetime_time.min, tzinfo=HONG_KONG)
-                start = end - timedelta(days=1)
                 candidate = db.execute(
                     "SELECT captured, path, digest FROM captures WHERE recorder_key=? AND channel=? "
-                    "AND captured>=? AND captured<? ORDER BY captured DESC, id DESC LIMIT 1",
-                    (item.recorder_key, item.channel, start.timestamp(), end.timestamp()),
+                    "AND captured<? ORDER BY captured DESC, id DESC LIMIT 1",
+                    (item.recorder_key, item.channel, item.captured_at.timestamp()),
                 ).fetchone()
             captured_at, evidence = None, None
             if candidate is not None:
                 try:
                     content = _read_image(self.root, candidate["path"])
                     if hashlib.sha256(content).hexdigest() != candidate["digest"]:
-                        raise QueueError("Previous-day snapshot changed after capture.")
+                        raise QueueError("Previous snapshot changed after capture.")
                     evidence = prepare_screenshot(content)
                     captured_at = datetime.fromtimestamp(candidate["captured"], timezone.utc)
                 except (OSError, QueueError, InvalidScreenshot) as error:
-                    logger.warning("Previous-day snapshot unavailable for %s (%s).", item.id, type(error).__name__)
+                    logger.warning("Previous snapshot unavailable for %s (%s).", item.id, type(error).__name__)
             db.execute("INSERT OR IGNORE INTO comparisons(job_id, captured_at, evidence) VALUES(?,?,?)",
                        (str(item.id), captured_at.isoformat() if captured_at else None, evidence))
         return self.comparison(item.id)
@@ -268,8 +276,19 @@ class AnalysisQueue:
                     raise QueueError("An already queued snapshot changed. Capture a new batch instead.")
                 return
             stopped = db.execute("SELECT 1 FROM stopped_sources WHERE source=?", (source,)).fetchone()
-            db.execute("INSERT INTO jobs(id, source, input, status, created) VALUES(?,?,?,?,?)",
-                       (str(item_id), source, entry.model_dump_json(), "stopped" if stopped else "queued", time.time()))
+            db.execute("INSERT INTO jobs(id, source, input, status, created, generation) VALUES(?,?,?,?,?,?)",
+                       (str(item_id), source, entry.model_dump_json(), "stopped" if stopped else "queued",
+                        time.time(), uuid4().hex))
+
+    def delete_records(self, record_id: UUID | None = None) -> int:
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            where = " WHERE id=?" if record_id is not None else ""
+            comparison_where = " WHERE job_id=?" if record_id is not None else ""
+            parameters = (str(record_id),) if record_id is not None else ()
+            db.execute("DELETE FROM jobs" + where, parameters)
+            db.execute("DELETE FROM comparisons" + comparison_where, parameters)
+            return repository.delete_records(record_id) if record_id is not None else repository.delete_records()
 
     def page(self, source: str, page: int = 1, page_size: int = 20,
              status: AnalysisStatus | None = None) -> AnalysisPage:
@@ -364,23 +383,34 @@ class AnalysisQueue:
                            (row["id"],))
             return row
 
-    def cache_result(self, item_id: str, record: RecognitionRecord) -> None:
+    def cache_result(self, row, record: RecognitionRecord) -> bool:
         with self.connection() as db:
-            db.execute("UPDATE jobs SET result=? WHERE id=?", (record.model_dump_json(), item_id))
+            return db.execute(
+                "UPDATE jobs SET result=? WHERE id=? AND generation=? AND status='analyzing'",
+                (record.model_dump_json(), row["id"], row["generation"]),
+            ).rowcount == 1
 
-    def finish(self, item_id: str) -> None:
+    def finish(self, row, record: RecognitionRecord, image: bytes | None = None) -> None:
         with self.connection() as db:
-            db.execute("UPDATE jobs SET status='completed', message='', available=0 WHERE id=?", (item_id,))
+            db.execute("BEGIN IMMEDIATE")
+            if not db.execute("SELECT 1 FROM jobs WHERE id=? AND generation=? AND status='analyzing'",
+                              (row["id"], row["generation"])).fetchone():
+                return
+            if image is not None:
+                repository.save_record(record, image)
+            db.execute("UPDATE jobs SET result=?, status='completed', message='', available=0 WHERE id=?",
+                       (record.model_dump_json(), row["id"]))
 
     def fail(self, row, message: str, *, delay: float | None = None, rate_limited: bool = False) -> None:
         retry = delay is not None and row["attempts"] + 1 < MAX_ATTEMPTS
         available = time.time() + delay if delay is not None else 0
         with self.connection() as db:
-            db.execute("UPDATE jobs SET status=CASE WHEN ? AND EXISTS "
+            updated = db.execute("UPDATE jobs SET status=CASE WHEN ? AND EXISTS "
                        "(SELECT 1 FROM stopped_sources WHERE source=jobs.source) THEN 'stopped' "
-                       "WHEN ? THEN 'queued' ELSE 'failed' END, message=?, available=? WHERE id=?",
-                       (retry, retry, message, available if retry else 0, row["id"]))
-            if rate_limited:
+                       "WHEN ? THEN 'queued' ELSE 'failed' END, message=?, available=? "
+                       "WHERE id=? AND generation=? AND status='analyzing'",
+                       (retry, retry, message, available if retry else 0, row["id"], row["generation"]))
+            if rate_limited and updated.rowcount:
                 db.execute("UPDATE control SET paused_until=MAX(paused_until, ?) WHERE id=1", (available,))
 
 
@@ -389,8 +419,7 @@ def process_item(queue: AnalysisQueue, row) -> None:
         item = AnalysisInput.model_validate_json(row["input"])
         existing = repository.get_record(item.id)
         if existing is not None:
-            queue.cache_result(row["id"], existing)
-            queue.finish(row["id"])
+            queue.finish(row, existing)
             return
         image = _read_image(queue.root, item.path)
         if hashlib.sha256(image).hexdigest() != item.digest:
@@ -402,9 +431,9 @@ def process_item(queue: AnalysisQueue, row) -> None:
             if not name:
                 identifier = repository.recorder_identifier(bytes.fromhex(item.recorder_key)) if item.recorder_key else str(item.id)
                 name = f"Channel {item.channel} [{identifier}]"
-            comparison = queue.select_comparison(item)
+            comparison = queue.select_comparison(item, row["generation"])
             analysis = analyze_screenshot(
-                image, item.captured_at, previous_day=comparison[1] if comparison else None, daily=True,
+                image, item.captured_at, previous_capture=comparison[1] if comparison else None, daily=True,
             )
             record = RecognitionRecord(
                 id=item.id, shop_code=item.shop_code, camera_name=name, region=item.region,
@@ -415,9 +444,11 @@ def process_item(queue: AnalysisQueue, row) -> None:
                 outcome="flagged" if any(check.status == "flagged" for check in analysis.checks) else "needs_review",
                 review_status="new", review_note="", reviewed_at=None,
             )
-            queue.cache_result(row["id"], record)
-        repository.save_record(record, image)
-        queue.finish(row["id"])
+            if not queue.cache_result(row, record):
+                return
+        queue.finish(row, record, image)
+    except JobCancelled:
+        return
     except RetryableAnalysisError as error:
         queue.fail(row, str(error), delay=max(error.retry_after or 0, 4 * 2 ** row["attempts"]),
                    rate_limited=error.rate_limited)

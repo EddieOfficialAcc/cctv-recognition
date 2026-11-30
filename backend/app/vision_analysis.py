@@ -135,9 +135,9 @@ def _request(settings: VisionSettings, content: list[dict], rules: RuleValues | 
     if daily:
         prompt += (
             "\nFor this automated capture, compare the current screenshot with the image labeled "
-            "'Previous-day snapshot', not an approved baseline. Focus on substantial changes in fixed "
+            "'Previous snapshot', not an approved baseline. Focus on substantial changes in fixed "
             "features suggesting camera movement; do not treat people, moving objects, or lighting alone "
-            "as camera movement. If the previous-day image is absent or insufficient, scene is not_assessed. "
+            "as camera movement. If the previous snapshot is absent or insufficient, scene is not_assessed. "
             "This requirement takes precedence over any baseline wording in the scene criteria."
         )
     try:
@@ -242,7 +242,7 @@ def _timestamp_check(evidence: TimestampEvidence, captured_at: datetime | None, 
 
 def analyze(
     image: bytes, frames: list[bytes], baseline: bytes | None, captured_at: datetime | None,
-    burst_duration_seconds: float | None, *, previous_day: bytes | None = None, daily: bool = False,
+    burst_duration_seconds: float | None, *, previous_capture: bytes | None = None, daily: bool = False,
 ) -> list[RecognitionCheck]:
     try:
         settings = VisionSettings()
@@ -266,8 +266,8 @@ def analyze(
     ]
     if baseline is not None:
         content.extend([{"type": "text", "text": "Approved baseline:"}, _image_part(baseline)])
-    if previous_day is not None:
-        content.extend([{"type": "text", "text": "Previous-day snapshot:"}, _image_part(previous_day)])
+    if previous_capture is not None:
+        content.extend([{"type": "text", "text": "Previous snapshot:"}, _image_part(previous_capture)])
     if frames:
         content.append({
             "type": "text",
@@ -280,10 +280,10 @@ def analyze(
         raise AnalysisError("Vision timestamp comparison requires an actual capture time.")
     signal = _visual_check("signal", result.signal)
     scene = _visual_check("scene", result.scene)
-    if daily and previous_day is None:
+    if daily and previous_capture is None:
         scene = RecognitionCheck(
             category="scene", status="not_assessed",
-            explanation="Previous-day snapshot unavailable. Camera movement was not assessed.",
+            explanation="Previous snapshot unavailable. Camera movement was not assessed.",
         )
     elif not daily and baseline is None and scene.status == "pass":
         scene = RecognitionCheck(

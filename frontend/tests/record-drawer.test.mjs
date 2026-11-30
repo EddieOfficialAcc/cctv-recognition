@@ -65,10 +65,10 @@ test('record drawer localizes new timestamp details and preserves old explanatio
       }))
       assert.match(daily, /攝影機時間超出允許偏差/)
       assert.match(daily, /目前擷取影像/)
-      assert.match(daily, /正在載入前一天比較影像/)
+      assert.match(daily, /正在載入上一次比較影像/)
       assert.match(daily, /載入目前基準畫面/)
-      assert.match(daily, /自動檢查會改用前一天的快照/)
-      assert.doesNotMatch(old, /前一天比較影像/)
+      assert.match(daily, /自動檢查會改用上一次的快照/)
+      assert.doesNotMatch(old, /上一次比較影像/)
       assert.match(old, /載入目前基準畫面/)
     } finally {
       if (oldStorage === undefined) delete globalThis.localStorage
@@ -116,9 +116,9 @@ test('daily comparison states and explanations are localized in all languages', 
     const { DailyComparisonView } = await server.ssrLoadModule('/src/components/DailyComparison.tsx')
     const { LocaleContext, useLanguageState } = await server.ssrLoadModule('/src/localization.ts')
     for (const [language, heading, unavailable, error, scene] of [
-      ['en', 'Previous-day comparison', 'No previous-day comparison', 'could not be loaded', 'Previous-day snapshot unavailable'],
-      ['zh-Hant', '前一天比較影像', '此紀錄沒有可用的前一天比較影像', '無法載入前一天比較資料', '沒有前一天的快照'],
-      ['zh-Hans', '前一天比较图像', '此记录没有可用的前一天比较图像', '无法加载前一天比较信息', '没有前一天的快照'],
+      ['en', 'Previous comparison', 'No previous comparison', 'could not be loaded', 'Previous snapshot unavailable'],
+      ['zh-Hant', '上一次比較影像', '此紀錄沒有可用的上一次比較影像', '無法載入上一次比較資料', '沒有上一次的快照'],
+      ['zh-Hans', '上一次比较图像', '此记录没有可用的上一次比较图像', '无法加载上一次比较信息', '没有上一次的快照'],
     ]) {
       globalThis.localStorage = { getItem: () => language }
       let locale
@@ -136,8 +136,11 @@ test('daily comparison states and explanations are localized in all languages', 
       assert.match(available, /10:30:45/)
       const record = { analyzer_version: 'vision-llm-daily-v1' }
       assert.ok(locale.checkExplanation(record, {
-        category: 'scene', explanation: 'Previous-day snapshot unavailable. Camera movement was not assessed.',
+        category: 'scene', explanation: 'Previous snapshot unavailable. Camera movement was not assessed.',
       }).includes(scene))
+      assert.ok(locale.checkExplanation(record, {
+        category: 'scene', explanation: 'Previous-day snapshot unavailable. Camera movement was not assessed.',
+      }).includes({ en: 'Previous-day', 'zh-Hant': '前一天', 'zh-Hans': '前一天' }[language]))
       const localized = JSON.stringify({ en: 'English', zh_hant: '繁體', zh_hans: '简体' })
       assert.equal(locale.checkExplanation(record, { category: 'scene', explanation: localized }),
         { en: 'English', 'zh-Hant': '繁體', 'zh-Hans': '简体' }[language])

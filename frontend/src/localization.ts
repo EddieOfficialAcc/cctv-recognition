@@ -65,6 +65,9 @@ export function useLanguageState() {
         if (check.explanation === 'Previous-day snapshot unavailable. Camera movement was not assessed.') {
           return t('visionPreviousDayUnavailable')
         }
+        if (check.explanation === 'Previous snapshot unavailable. Camera movement was not assessed.') {
+          return t('visionPreviousCaptureUnavailable')
+        }
         try {
           const parsed: unknown = JSON.parse(check.explanation)
           if (typeof parsed === 'object' && parsed !== null &&

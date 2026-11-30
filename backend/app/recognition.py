@@ -106,12 +106,12 @@ def recognition_list(
 
 @router.delete("")
 def delete_all_recognitions() -> dict[str, int]:
-    return {"deleted": repository.delete_records()}
+    return {"deleted": AnalysisQueue(RecorderSettings().snapshot_dir).delete_records()}
 
 
 @router.delete("/{record_id}")
 def delete_recognition(record_id: UUID) -> dict[str, int]:
-    deleted = repository.delete_records(record_id)
+    deleted = AnalysisQueue(RecorderSettings().snapshot_dir).delete_records(record_id)
     if not deleted:
         raise HTTPException(404, "Recognition record not found.")
     return {"deleted": deleted}
@@ -142,7 +142,7 @@ def recognition_comparison(record_id: UUID) -> dict[str, datetime]:
         raise HTTPException(404, "Recognition record not found.")
     comparison = AnalysisQueue(RecorderSettings().snapshot_dir).comparison(record_id)
     if comparison is None:
-        raise HTTPException(404, "Previous-day comparison not found.")
+        raise HTTPException(404, "Previous comparison not found.")
     return {"captured_at": comparison[0]}
 
 
@@ -152,7 +152,7 @@ def recognition_comparison_evidence(record_id: UUID) -> Response:
         raise HTTPException(404, "Recognition record not found.")
     comparison = AnalysisQueue(RecorderSettings().snapshot_dir).comparison(record_id)
     if comparison is None:
-        raise HTTPException(404, "Previous-day comparison not found.")
+        raise HTTPException(404, "Previous comparison not found.")
     return Response(
         content=comparison[1], media_type="image/jpeg",
         headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},

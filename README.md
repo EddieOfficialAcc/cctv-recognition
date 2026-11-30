@@ -36,11 +36,15 @@ shop-name searches use the current shop details.
 review with notes. Manual screenshot upload remains available there as a
 secondary, one-off inspection tool. Individual records or all records can be
 permanently deleted after confirmation; delete all ignores active filters.
-Deletion also removes stored recognition evidence, checks, reviews and approved
-baselines tied to the records. Capture archives and cached AI reports are not
-deleted, so historical reports can retain results whose recognition records
-are no longer available for review. In-flight and future analyses can create
-new records. One vision API request analyzes the
+Deletion also removes stored recognition evidence, checks, reviews, approved
+baselines and corresponding AI results and comparison evidence. Delete all also
+clears queued, in-progress, failed and previously orphaned AI results, even if
+no recognition records remain; in-flight model requests cannot be recalled,
+but their results are discarded. Capture archives remain available, and new
+captures or explicitly re-queued analysis can create new results. The SQL
+database and the archive queue are separate stores; if a deletion is interrupted
+or reports a storage error, retry it. Delete all can also clear orphaned results
+when no recognition records remain. One vision API request analyzes the
 screenshot and optional burst frames and approved baseline. Automation is
 opt-in and is never enabled by visiting the overview. Recorder behavior must
 be verified before enabling capture. The health endpoint checks the API
@@ -306,7 +310,7 @@ threshold. Fixed safeguards remain: uncertain timestamp readings and missing
 capture times never pass, LLM/server disagreements require manual review,
 the 60-second threshold uncertainty band is retained,
 and viewpoint comparison cannot pass without the appropriate reference.
-Automated checks use a previous-day snapshot; without it, the scene check is
+Automated checks use a previous snapshot; without it, the scene check is
 not assessed. Manual uploads use an approved baseline; without one, visible
 problems can still be flagged but the scene check cannot pass.
 
@@ -338,11 +342,11 @@ Use consistent camera names across uploads.
 Approval is not attributed to an authenticated user and the UI has no approval
 history view. Access must be restricted to trusted operators. Subsequent
 manual uploads include the approved baseline in the vision request. Automated
-checks do not use it as their previous-day comparison.
+checks do not use it as their previous comparison.
 
-Daily automated recognition records instead compare the most recent successful
-capture from the preceding Hong Kong calendar day for the same recorder and
-channel, including capture-only batches. The review drawer shows the current
+Automated recognition records instead compare the most recent earlier saved
+capture for the same recorder and channel, including capture-only batches.
+There is no maximum age. The review drawer shows the current
 capture and the exact comparison image and capture time used. An unavailable,
 changed or invalid comparison is marked not assessed; older analysis records
 are not reanalyzed. Existing batch reports with recorder identities are indexed

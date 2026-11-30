@@ -253,7 +253,9 @@ class RecognitionApiTest(unittest.TestCase):
 
     def test_delete_one_and_all_records_and_missing_record(self) -> None:
         record_id = uuid4()
-        with patch("app.recognition.repository.delete_records", side_effect=[1, 0, 3]) as delete:
+        with patch("app.recognition.AnalysisQueue") as queue:
+            delete = queue.return_value.delete_records
+            delete.side_effect = [1, 0, 3]
             response = self.client.delete(f"/api/recognitions/{record_id}")
             self.assertEqual((response.status_code, response.json()), (200, {"deleted": 1}))
             self.assertEqual(self.client.delete(f"/api/recognitions/{record_id}").status_code, 404)
@@ -261,7 +263,8 @@ class RecognitionApiTest(unittest.TestCase):
             self.assertEqual((response.status_code, response.json()), (200, {"deleted": 3}))
             self.assertEqual(delete.call_args_list[0].args, (record_id,))
             self.assertEqual(delete.call_args_list[2].args, ())
-        with patch("app.recognition.repository.delete_records", side_effect=pyodbc.Error("private")):
+        with patch("app.recognition.AnalysisQueue") as queue:
+            queue.return_value.delete_records.side_effect = pyodbc.Error("private")
             response = self.client.delete("/api/recognitions")
             self.assertEqual(response.status_code, 503)
             self.assertNotIn("private", response.text)

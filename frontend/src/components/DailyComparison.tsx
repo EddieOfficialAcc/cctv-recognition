@@ -34,7 +34,7 @@ export function DailyComparison({ recordId }: { recordId: string }) {
       if (cause instanceof ApiError && cause.code === 'notFoundError') {
         setResult({ recordId, state: { status: 'unavailable' } })
       } else {
-        console.error('Previous-day comparison could not be loaded:', cause)
+        console.error('Previous comparison could not be loaded:', cause)
         setResult({ recordId, state: { status: 'error' } })
       }
     })

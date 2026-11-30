@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import {
-  analysisSource, analysisStatusKeys, fetchAnalysis, fetchAnalysisReport, fetchAnalysisSettings, fetchRecord, outcomeKeys, regionKeys,
+  ApiError, analysisSource, analysisStatusKeys, fetchAnalysis, fetchAnalysisReport, fetchAnalysisSettings, fetchRecord, outcomeKeys, regionKeys,
   retryAnalysis, setAnalysisStopped, setAutoAnalysis, startBatchAnalysis,
   type AnalysisPage, type AnalysisSettings, type AnalysisStatus, type InspectionRun, type RecognitionRecord,
 } from '../api'
@@ -43,6 +43,7 @@ export function SnapshotAnalysis({ run, manual, onSelect }: {
   const [data, setData] = useState<AnalysisPage | null>(null)
   const [error, setError] = useState<Error | null>(null)
   const [actionError, setActionError] = useState<Error | null>(null)
+  const [reviewError, setReviewError] = useState<{ id: string; error: Error } | null>(null)
   const [busy, setBusy] = useState(false)
   const [autoSaved, setAutoSaved] = useState(false)
   const [refresh, setRefresh] = useState(0)
@@ -116,6 +117,19 @@ export function SnapshotAnalysis({ run, manual, onSelect }: {
     } catch (cause) {
       console.error('Snapshot AI review action failed:', cause)
       setActionError(cause instanceof Error ? cause : new Error(String(cause)))
+    } finally {
+      setBusy(false); setRefresh(value => value + 1)
+    }
+  }
+
+  async function reviewRecord(recordId: string) {
+    setBusy(true); setReviewError(null)
+    try {
+      const record = await fetchRecord(recordId)
+      setView(false); setSearch(''); setPage(1); onSelect(record)
+    } catch (cause) {
+      console.error('Snapshot AI review action failed:', cause)
+      setReviewError({ id: recordId, error: cause instanceof Error ? cause : new Error(String(cause)) })
     } finally {
       setBusy(false); setRefresh(value => value + 1)
     }
@@ -199,7 +213,7 @@ export function SnapshotAnalysis({ run, manual, onSelect }: {
       </div>
     </Dialog>}
     {view && <Dialog wide title={t('aiResults')} subtitle={id} onClose={() => {
-      setView(false); setSearch(''); setPage(1)
+      setView(false); setSearch(''); setPage(1); setReviewError(null)
     }}>
       <div className="dialog-body" id="dialog-description">
         {error && <p className="error-message" role="alert">{errorMessage(error)}</p>}
@@ -243,11 +257,12 @@ export function SnapshotAnalysis({ run, manual, onSelect }: {
               {item.retry_at && <span className="cell-subtitle">{t('aiRetryAt', { time: formatDate(item.retry_at, true) })}</span>}
             </td><td><ReportSnapshotLink id={id} itemId={item.id} manual={manual} />
               {item.record && <button className="text-button" disabled={busy} onClick={() => {
-              void mutate(async () => {
-                const record = await fetchRecord(item.id)
-                setView(false); setSearch(''); setPage(1); onSelect(record)
-              })
-            }}>{t('review')}</button>}</td>
+                void reviewRecord(item.id)
+              }}>{t('review')}</button>}
+              {reviewError?.id === item.id && <p className="error-message" role="alert">
+                {reviewError.error instanceof ApiError && reviewError.error.code === 'notFoundError'
+                  ? t('aiRecordMissing') : errorMessage(reviewError.error)}
+              </p>}</td>
           </tr>)}</tbody>
         </table>{rows && !rows.length && <p className="empty-state">{t('batchReportNoResults')}</p>}</div>
         <footer className="table-footer"><span>{(!searching || filtered) && t('recordCount', { count: total })}</span>

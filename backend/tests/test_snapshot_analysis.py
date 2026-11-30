@@ -1,10 +1,12 @@
 import base64
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
 import os
 from pathlib import Path
+import sqlite3
 from tempfile import TemporaryDirectory
-from threading import Event, Lock
+from threading import Event, Lock, Thread
 import time
 import unittest
 from unittest.mock import MagicMock, patch
@@ -66,10 +68,10 @@ class SnapshotAnalysisTest(unittest.TestCase):
         analysis.process_item(self.queue, row)
         return row
 
-    def test_saved_image_time_and_missing_previous_day_are_reused_without_recapture(self):
+    def test_saved_image_time_and_missing_previous_capture_are_reused_without_recapture(self):
         item_id, path = self.enqueue()
         self.process()
-        self.analyze_screenshot.assert_called_once_with(self.image, self.captured, previous_day=None, daily=True)
+        self.analyze_screenshot.assert_called_once_with(self.image, self.captured, previous_capture=None, daily=True)
         self.get_baseline_evidence.assert_not_called()
         record, image = self.save_record.call_args.args
         self.assertEqual((record.id, record.captured_at, image), (item_id, self.captured, self.image))
@@ -82,16 +84,17 @@ class SnapshotAnalysisTest(unittest.TestCase):
         self.assertEqual(report.items[0].record.id, item_id)
         self.assertEqual(report.items[0].record.captured_at, self.captured)
 
-    def test_previous_day_selection_uses_hong_kong_date_identity_and_latest_capture(self):
+    def test_comparison_selects_latest_strictly_earlier_capture_for_same_recorder_and_channel(self):
         item_id, _ = self.enqueue()
         older = self.captured - timedelta(days=1, hours=2)
-        latest = self.captured - timedelta(days=1)
+        latest = self.captured - timedelta(minutes=5)
         for captured, key, channel, colour in (
             (older, "ab" * 32, 1, "red"),
             (latest, "ab" * 32, 1, "green"),
-            (latest + timedelta(hours=1), "cd" * 32, 1, "blue"),
-            (latest + timedelta(hours=1), "ab" * 32, 2, "blue"),
-            (self.captured - timedelta(hours=1), "ab" * 32, 1, "blue"),
+            (latest + timedelta(minutes=2), "cd" * 32, 1, "blue"),
+            (latest + timedelta(minutes=2), "ab" * 32, 2, "blue"),
+            (self.captured, "ab" * 32, 1, "blue"),
+            (self.captured + timedelta(hours=1), "ab" * 32, 1, "blue"),
             (self.captured - timedelta(days=2), "ab" * 32, 1, "blue"),
         ):
             capture_id = uuid4()
@@ -104,7 +107,7 @@ class SnapshotAnalysisTest(unittest.TestCase):
         comparison = self.queue.comparison(item_id)
         self.assertIsNotNone(comparison)
         self.assertEqual(comparison[0], latest)
-        self.assertEqual(self.analyze_screenshot.call_args.kwargs["previous_day"], comparison[1])
+        self.assertEqual(self.analyze_screenshot.call_args.kwargs["previous_capture"], comparison[1])
         with Image.open(BytesIO(comparison[1])) as image:
             red, green, blue = image.getpixel((0, 0))
             self.assertGreater(green, max(red, blue))
@@ -130,20 +133,18 @@ class SnapshotAnalysisTest(unittest.TestCase):
             db.execute("UPDATE jobs SET available=0")
         self.process()
         self.assertEqual(self.queue.comparison(item_id), comparison)
-        self.assertEqual(self.analyze_screenshot.call_args.kwargs["previous_day"], comparison[1])
+        self.assertEqual(self.analyze_screenshot.call_args.kwargs["previous_capture"], comparison[1])
 
         self.enqueue()
         self.process()
-        self.assertIsNone(self.analyze_screenshot.call_args.kwargs["previous_day"])
+        self.assertIsNone(self.analyze_screenshot.call_args.kwargs["previous_capture"])
 
-    def test_previous_day_boundary_is_hong_kong_midnight(self):
+    def test_comparison_can_use_capture_older_than_yesterday(self):
         self.captured = datetime.fromisoformat("2026-11-25T16:01:00+00:00")
         item_id, _ = self.enqueue()
         for timestamp, colour in (
             ("2026-11-24T15:59:59+00:00", "red"),
-            ("2026-11-24T16:00:00+00:00", "blue"),
-            ("2026-11-25T15:59:59+00:00", "green"),
-            ("2026-11-25T16:00:00+00:00", "red"),
+            ("2026-11-23T16:00:00+00:00", "blue"),
         ):
             capture_id = uuid4()
             path = self.root / f"{capture_id}.jpeg"
@@ -153,7 +154,7 @@ class SnapshotAnalysisTest(unittest.TestCase):
             self.queue.register_capture(capture_id, path, "ab" * 32, 1, datetime.fromisoformat(timestamp))
         self.process()
         comparison = self.queue.comparison(item_id)
-        self.assertEqual(comparison[0], datetime.fromisoformat("2026-11-25T15:59:59+00:00"))
+        self.assertEqual(comparison[0], datetime.fromisoformat("2026-11-24T15:59:59+00:00"))
 
     def test_historical_capture_only_batch_is_indexed_for_later_comparison(self):
         report = self.api_setup(quantity=1)
@@ -280,6 +281,146 @@ class SnapshotAnalysisTest(unittest.TestCase):
         states = {item.id: item.status for item in self.queue.page(self.source).items}
         self.assertEqual(states, {completed: "completed", failed: "queued", queued: "queued"})
         self.assertEqual(self.queue.page(self.source, status="completed").total, 1)
+
+    def test_deleting_one_and_all_removes_corresponding_jobs_and_comparisons(self):
+        first, first_path = self.enqueue()
+        self.queue.register_capture(first, first_path, "ab" * 32, 1, self.captured)
+        self.process()
+        second, _ = self.enqueue()
+        self.process()
+        app.dependency_overrides[require_user] = lambda: "operator"
+        self.addCleanup(app.dependency_overrides.pop, require_user, None)
+        settings = RecorderSettings(_env_file=None, snapshot_dir=self.root, dahau_password="test-only")
+        with patch("app.recognition.RecorderSettings", return_value=settings), patch(
+            "app.recognition.repository.delete_records", side_effect=[1, 0],
+        ), TestClient(app) as client:
+            response = client.delete(f"/api/recognitions/{first}")
+            self.assertEqual((response.status_code, response.json()), (200, {"deleted": 1}))
+            self.assertEqual([item.id for item in self.queue.page(self.source).items], [second])
+            with self.queue.connection() as db:
+                self.assertIsNone(db.execute("SELECT 1 FROM comparisons WHERE job_id=?", (str(first),)).fetchone())
+                self.assertIsNotNone(db.execute("SELECT 1 FROM comparisons WHERE job_id=?", (str(second),)).fetchone())
+            response = client.delete("/api/recognitions")
+            self.assertEqual((response.status_code, response.json()), (200, {"deleted": 0}))
+            self.assertEqual(self.queue.page(self.source).summary.total, 0)
+            with self.queue.connection() as db:
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM comparisons").fetchone()[0], 0)
+                self.assertIsNotNone(db.execute("SELECT 1 FROM captures WHERE id=?", (str(first),)).fetchone())
+            self.assertTrue(first_path.is_file())
+
+    def test_delete_failure_keeps_ai_results(self):
+        self.enqueue()
+        self.process()
+        settings = RecorderSettings(_env_file=None, snapshot_dir=self.root, dahau_password="test-only")
+        app.dependency_overrides[require_user] = lambda: "operator"
+        self.addCleanup(app.dependency_overrides.pop, require_user, None)
+        with patch("app.recognition.RecorderSettings", return_value=settings), patch(
+            "app.recognition.repository.delete_records", side_effect=pyodbc.Error("unavailable"),
+        ), TestClient(app) as client:
+            self.assertEqual(client.delete("/api/recognitions").status_code, 503)
+        self.assertEqual(self.queue.page(self.source).summary.completed, 1)
+
+    def test_deletion_cancels_inflight_job_even_if_same_snapshot_is_requeued(self):
+        item_id, path = self.enqueue()
+        entered, release = Event(), Event()
+        def analyze(*args, **kwargs):
+            entered.set()
+            if not release.wait(5):
+                raise TimeoutError("Test did not release model.")
+            return self.result
+        self.analyze_screenshot.side_effect = analyze
+        row = self.queue.claim(self.owner)
+        worker = Thread(target=analysis.process_item, args=(self.queue, row))
+        worker.start()
+        self.addCleanup(worker.join, 5)
+        self.addCleanup(release.set)
+        self.assertTrue(entered.wait(5))
+        settings = RecorderSettings(_env_file=None, snapshot_dir=self.root, dahau_password="test-only")
+        app.dependency_overrides[require_user] = lambda: "operator"
+        self.addCleanup(app.dependency_overrides.pop, require_user, None)
+        with patch("app.recognition.RecorderSettings", return_value=settings), patch(
+            "app.recognition.repository.delete_records", return_value=0,
+        ), TestClient(app) as client:
+            self.assertEqual(client.delete("/api/recognitions").status_code, 200)
+        self.queue.enqueue(self.source, item_id, path, "001", "Hong Kong", 1, self.captured,
+                           recorder_key="ab" * 32)
+        release.set()
+        worker.join(5)
+        self.assertFalse(worker.is_alive())
+        self.save_record.assert_not_called()
+        item = self.queue.page(self.source).items[0]
+        self.assertEqual((item.status, item.record), ("queued", None))
+
+    def test_cancelled_worker_failure_does_not_change_requeued_job(self):
+        item_id, path = self.enqueue()
+        entered, release = Event(), Event()
+        def analyze(*args, **kwargs):
+            entered.set()
+            if not release.wait(5):
+                raise TimeoutError("Test did not release model.")
+            raise RetryableAnalysisError("Retry.", 60, True)
+        self.analyze_screenshot.side_effect = analyze
+        worker = Thread(target=analysis.process_item, args=(self.queue, self.queue.claim(self.owner)))
+        worker.start()
+        self.addCleanup(worker.join, 5)
+        self.addCleanup(release.set)
+        self.assertTrue(entered.wait(5))
+        with patch("app.snapshot_analysis.repository.delete_records", return_value=0):
+            self.queue.delete_records()
+        self.queue.enqueue(self.source, item_id, path, "001", "Hong Kong", 1, self.captured,
+                           recorder_key="ab" * 32)
+        release.set()
+        worker.join(5)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(self.queue.page(self.source).items[0].status, "queued")
+        self.assertIsNotNone(self.queue.claim(self.owner))
+
+    def test_existing_queue_gets_stable_job_generations(self):
+        root = self.root / "legacy"
+        root.mkdir()
+        with closing(sqlite3.connect(root / "analysis.sqlite3")) as db, db:
+            db.execute("CREATE TABLE jobs (id TEXT PRIMARY KEY, source TEXT NOT NULL, input TEXT NOT NULL, "
+                       "status TEXT NOT NULL DEFAULT 'queued', attempts INTEGER NOT NULL DEFAULT 0, "
+                       "available REAL NOT NULL DEFAULT 0, message TEXT NOT NULL DEFAULT '', result TEXT, created REAL NOT NULL)")
+            db.execute("INSERT INTO jobs(id, source, input, created) VALUES('legacy', 'source', '{}', 0)")
+        migrated = analysis.AnalysisQueue(root)
+        with migrated.connection() as db:
+            generation = db.execute("SELECT generation FROM jobs WHERE id='legacy'").fetchone()[0]
+        self.assertTrue(generation)
+        with analysis.AnalysisQueue(root).connection() as db:
+            self.assertEqual(db.execute("SELECT generation FROM jobs WHERE id='legacy'").fetchone()[0], generation)
+
+    def test_delete_waits_for_inflight_result_commit_then_clears_it(self):
+        self.enqueue()
+        saving, release, deleted = Event(), Event(), Event()
+        def save(*args):
+            saving.set()
+            if not release.wait(5):
+                raise TimeoutError("Test did not release database save.")
+        self.save_record.side_effect = save
+        worker = Thread(target=analysis.process_item, args=(self.queue, self.queue.claim(self.owner)))
+        worker.start()
+        self.addCleanup(worker.join, 5)
+        self.addCleanup(release.set)
+        self.assertTrue(saving.wait(5))
+        def delete():
+            self.queue.delete_records()
+            deleted.set()
+        with patch("app.snapshot_analysis.repository.delete_records", return_value=1) as remove:
+            deleting = Thread(target=delete)
+            deleting.start()
+            try:
+                self.assertFalse(deleted.wait(0.1))
+                remove.assert_not_called()
+                release.set()
+                deleting.join(5)
+                worker.join(5)
+                self.assertTrue(deleted.is_set())
+                remove.assert_called_once()
+            finally:
+                release.set()
+                deleting.join(5)
+        self.assertEqual(self.queue.page(self.source).summary.total, 0)
 
     def test_changed_or_missing_images_fail_before_any_model_call(self):
         for changed in (True, False):

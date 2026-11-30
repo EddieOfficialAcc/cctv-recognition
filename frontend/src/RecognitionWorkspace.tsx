@@ -251,7 +251,7 @@ export function RecognitionWorkspace({ apiStatus, onLogout }: { apiStatus: strin
           <div className="panel-heading"><div className="section-heading"><h2 id="records-title">{t('history')}</h2>
             {data && !error && <span className="count-badge">{t('recordCount', { count: data.total.toLocaleString(language) })}</span>}</div>
             <div className="configuration-actions">
-            <button className="button secondary compact danger" disabled={loading || !!error || !data?.summary.total} onClick={() => { setDeleteError(null); setDeleting('all') }}>
+            <button className="button secondary compact danger" disabled={loading || !!error || !data} onClick={() => { setDeleteError(null); setDeleting('all') }}>
               {t('deleteAllRecords')}
             </button>
             <button className="button secondary compact" disabled={loading} onClick={reload}>
@@ -329,6 +329,7 @@ export function RecognitionWorkspace({ apiStatus, onLogout }: { apiStatus: strin
       <div className="dialog-body" id="dialog-description">
         <p>{t(deleting === 'all' ? 'deleteAllConfirm' : 'deleteRecordConfirm')}</p>
         <p className="delete-warning">{t('deleteRecordsScope')}</p>
+        {deleting === 'all' && <p className="delete-warning">{t('deleteAllAnalysisScope')}</p>}
         {deleteError && <p className="error-message" role="alert">{errorMessage(deleteError)}</p>}
       </div>
       <footer className="dialog-footer">
