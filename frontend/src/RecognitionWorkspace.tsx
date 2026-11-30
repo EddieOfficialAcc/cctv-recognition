@@ -161,8 +161,8 @@ export function RecognitionWorkspace({ apiStatus, onLogout }: { apiStatus: strin
       <div className="workspace-label">{t('operationsWorkspace')}</div>
       <nav aria-label={t('mainNavigation')}>
         {([
-          ['overview', 'grid'], ['worker', 'clock'], ['reports', 'file'],
-          ['records', 'shield'], ['rules', 'sliders'], ['configuration', 'camera'],
+          ['overview', 'grid'], ['reports', 'file'], ['records', 'shield'],
+          ['rules', 'sliders'], ['configuration', 'camera'], ['worker', 'clock'],
         ] as const).map(([item, icon]) => <a key={item} className={`nav-item${view === item ? ' active' : ''}`} href="#main-content"
           aria-current={view === item ? 'page' : undefined} title={t(viewLabels[item])}
           onClick={() => {

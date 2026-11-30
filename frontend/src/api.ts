@@ -5,7 +5,7 @@ export type ReviewStatus = 'new' | 'acknowledged' | 'false_positive'
 export type Outcome = 'flagged' | 'needs_review'
 export type Region = 'Hong Kong' | 'Macau'
 
-export type ErrorCode = 'rulesConflictError' | 'rulesValidationError' | 'rulesStorageError' | 'scheduleConflictError' | 'scheduleValidationError' | 'aiConfigurationError' | 'aiStorageError' | 'batchStorageError' | 'batchExclusionAmbiguous' | 'batchAlreadyRunning' | 'batchNoRecorders' | 'batchStopConflict' | 'snapshotConfigurationError' | 'requestError' | 'storageError' | 'analysisError' | 'validationError' | 'notFoundError' |
+export type ErrorCode = 'rulesConflictError' | 'rulesValidationError' | 'rulesStorageError' | 'scheduleConflictError' | 'scheduleValidationError' | 'aiConfigurationError' | 'aiStorageError' | 'batchStorageError' | 'batchExclusionAmbiguous' | 'batchAlreadyRunning' | 'batchNoRecorders' | 'batchNoCaptureChannels' | 'batchStopConflict' | 'snapshotConfigurationError' | 'requestError' | 'storageError' | 'analysisError' | 'validationError' | 'notFoundError' |
   'responseError' | 'fileTypeError' | 'fileSizeError' | 'imageCorruptError' | 'resolutionError' | 'animatedError'
 
 export class ApiError extends Error {
@@ -259,6 +259,7 @@ async function request<T>(
     if (message === 'No DAHAU recorders are configured for batch capture.') code = 'batchNoRecorders'
     if (message === 'No supported recorders are configured for batch capture.') code = 'batchNoRecorders'
     if (message === 'No recorders match the selected brand for batch capture.') code = 'batchNoRecorders'
+    if (message === 'No eligible channels are available for limited capture.') code = 'batchNoCaptureChannels'
     if (message === 'This brand has no capture in progress.') code = 'batchStopConflict'
     if (message === 'A unique current recorder configuration is required to exclude this channel.') code = 'batchExclusionAmbiguous'
     if (url.startsWith('/api/review-schedules')) {
@@ -390,9 +391,10 @@ export async function captureCameraSnapshot(shop_code: string, region: string, c
   return image
 }
 
-export function startSnapshotBatch(recheckSkipped = false, brand: CameraBrandFilter = '') {
+export function startSnapshotBatch(recheckSkipped = false, brand: CameraBrandFilter = '', captureLimit?: number) {
   const params = new URLSearchParams({ recheck_skipped: String(recheckSkipped) })
   if (brand) params.set('brand', brand)
+  if (captureLimit !== undefined) params.set('capture_limit', String(captureLimit))
   return request(`/api/snapshot-batches?${params}`, isSnapshotBatch, {
     method: 'POST', headers: { 'X-Requested-With': 'XMLHttpRequest' },
   })

@@ -408,13 +408,16 @@ router = APIRouter(prefix="/api/snapshot-batches", tags=["snapshot batches"],
 
 @router.post("", response_model=BatchRun, status_code=202)
 def start_batch(background: BackgroundTasks, recheck_skipped: bool = False,
-                brand: Literal["DAHAU", "HIKVISION"] | None = None) -> BatchRun:
+                brand: Literal["DAHAU", "HIKVISION"] | None = None,
+                capture_limit: Annotated[int | None, Query(ge=1, le=2147483647)] = None) -> BatchRun:
     settings = RecorderSettings()
     password = settings.dahau_password.get_secret_value()
     hikvision_password = settings.hikvision_password.get_secret_value()
     if not password.strip() and not hikvision_password.strip():
         raise HTTPException(503, "Manual snapshot capture is not configured.")
-    auto_analyze = AnalysisQueue(settings.snapshot_dir).auto_analyze()
+    if capture_limit is not None:
+        require_vision()
+    auto_analyze = capture_limit is not None or AnalysisQueue(settings.snapshot_dir).auto_analyze()
     connection = _acquire_lock()
     if connection is None:
         raise HTTPException(409, "A manual snapshot batch is already running.")
@@ -423,9 +426,13 @@ def start_batch(background: BackgroundTasks, recheck_skipped: bool = False,
         report, recorders = _plan_batch(
             password, settings.snapshot_dir, recheck_skipped, hikvision_password, brand_filter=brand,
         )
-        report.auto_analyze = auto_analyze
         if not report.items:
             raise HTTPException(422, "No recorders match the selected brand for batch capture.")
+        if capture_limit is not None:
+            report.items = [item for item in report.items if item.status == "pending"][:capture_limit]
+            if not report.items:
+                raise HTTPException(422, "No eligible channels are available for limited capture.")
+        report.auto_analyze = auto_analyze
         _write_report(settings.snapshot_dir, report)
         background.add_task(_capture_batch, settings.snapshot_dir, report, recorders, connection)
         return report.summary()

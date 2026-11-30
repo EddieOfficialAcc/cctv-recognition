@@ -87,6 +87,7 @@ export function InspectionReports({ onSelect, onSchedules, initialBatch, initial
   const [stopError, setStopError] = useState<Error | null>(null)
   const [confirmBatch, setConfirmBatch] = useState(false)
   const [captureBrand, setCaptureBrand] = useState<CameraBrandFilter>('')
+  const [captureLimit, setCaptureLimit] = useState('')
   const [recheckSkipped, setRecheckSkipped] = useState(false)
   const [exclusionBusy, setExclusionBusy] = useState<string | null>(null)
   const [exclusionError, setExclusionError] = useState<Error | null>(null)
@@ -139,8 +140,9 @@ export function InspectionReports({ onSelect, onSchedules, initialBatch, initial
   async function captureAll() {
     setConfirmBatch(false); setStarting(true); setStartError(null)
     try {
-      const batch = await startSnapshotBatch(recheckSkipped, captureBrand)
+      const batch = await startSnapshotBatch(recheckSkipped, captureBrand, captureLimit ? Number(captureLimit) : undefined)
       setRecheckSkipped(false)
+      setCaptureLimit('')
       setManual(true); setRuns([batch]); setSelected(batch.id); setItems(null); setPage(1); setTab('capture')
       setError(null); setRefresh(value => value + 1)
     } catch (cause) {
@@ -302,7 +304,7 @@ export function InspectionReports({ onSelect, onSchedules, initialBatch, initial
     </div>
     {viewReport && <SnapshotBatchReportDialog key={viewReport} id={viewReport} onClose={() => setViewReport(null)} />}
     {confirmBatch && <Dialog className="capture-confirmation" title={t('batchCaptureAll')} subtitle={t('batchConfirm')} onClose={() => setConfirmBatch(false)}>
-      <div className="dialog-body" id="dialog-description">
+      <form className="dialog-body" id="dialog-description" onSubmit={event => { event.preventDefault(); void captureAll() }}>
         <label>{t('batchBrand')}<select value={captureBrand} onChange={event => {
           const value = event.target.value
           if (value === '' || value === 'DAHAU' || value === 'HIKVISION') setCaptureBrand(value)
@@ -311,12 +313,16 @@ export function InspectionReports({ onSelect, onSchedules, initialBatch, initial
           <option value="DAHAU">Dahua</option>
           <option value="HIKVISION">Hikvision</option>
         </select></label>
+        <label>{t('batchCaptureLimit')}<input type="number" min="1" max="2147483647" step="1"
+          value={captureLimit} onChange={event => setCaptureLimit(event.target.value)} aria-describedby="capture-limit-hint" /></label>
+        <p id="capture-limit-hint">{t('batchCaptureLimitHint')}</p>
+        {captureLimit && <p>{t('aiConsent')}</p>}
         <p>{t('batchArchiveHint')}</p>
         <p>{t('batchSkipHint')}</p>
         <label className="report-option"><input type="checkbox" checked={recheckSkipped} onChange={event => setRecheckSkipped(event.target.checked)} />
           {t('batchRecheckSkipped')}</label>
-        <button className="button primary" onClick={() => { void captureAll() }}>{t('manualCaptureStart')}</button>
-      </div>
+        <button className="button primary" type="submit">{t('manualCaptureStart')}</button>
+      </form>
     </Dialog>}
     {preview && <Dialog title={t('snapshotPreview')} subtitle={preview.name} onClose={() => setPreview(null)}>
       <div className="dialog-body" id="dialog-description">

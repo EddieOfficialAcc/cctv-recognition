@@ -162,9 +162,9 @@ test('AI review progress, localization, queue API contracts and strict response 
     const summary = { total: 20, queued: 10, analyzing: 2, completed: 6, failed: 2, stopped: 0, flagged: 3,
       worker_online: false, auto_analyze: false, stop_requested: false }
     for (const [language, heading, auto] of [
-      ['en', 'Snapshot AI review', 'Automatically analyze all snapshots in future manual batches'],
-      ['zh-Hant', '快照 AI 審查', '自動分析日後手動批次的所有快照'],
-      ['zh-Hans', '快照 AI 审查', '自动分析以后手动批次的所有快照'],
+      ['en', 'Snapshot AI review', 'Automatically analyze all snapshots in future unlimited manual batches'],
+      ['zh-Hant', '快照 AI 審查', '自動分析日後不限數量的手動批次的所有快照'],
+      ['zh-Hans', '快照 AI 审查', '自动分析以后不限数量的手动批次的所有快照'],
     ]) {
       globalThis.localStorage = { getItem: () => language }
       function Provider({ children }) {
@@ -398,6 +398,9 @@ test('inspection reports exposes bulk capture and run selection in all locales',
     assert.deepEqual(JSON.parse(calls[3].options.body), { skip: true })
     await api.stopSnapshotBatchBrand('test-batch', 'HIKVISION')
     assert.equal(calls[4].url, '/api/snapshot-batches/test-batch/stop/HIKVISION')
+    await api.startSnapshotBatch(false, 'DAHAU', 25)
+    assert.equal(calls[5].url, '/api/snapshot-batches?recheck_skipped=false&brand=DAHAU&capture_limit=25')
+    assert.equal(calls[5].options.headers['X-Requested-With'], 'XMLHttpRequest')
     const report = {
       id: 'test-batch', status: 'completed', started_at: '2026-11-26T06:00:00Z', finished_at: null, items: [],
     }
@@ -407,9 +410,9 @@ test('inspection reports exposes bulk capture and run selection in all locales',
     }
     const signal = new AbortController().signal
     assert.deepEqual(await api.fetchSnapshotBatchReport('test-batch', signal), report)
-    assert.equal(calls[5].url, '/api/snapshot-batches/test-batch/report')
-    assert.equal(calls[5].options.signal, signal)
-    assert.equal(calls[5].options.cache, 'no-store')
+    assert.equal(calls[6].url, '/api/snapshot-batches/test-batch/report')
+    assert.equal(calls[6].options.signal, signal)
+    assert.equal(calls[6].options.cache, 'no-store')
     globalThis.fetch = async () => Response.json({ ...report, id: 'wrong-batch' })
     await assert.rejects(api.fetchSnapshotBatchReport('test-batch', signal), { code: 'responseError' })
     globalThis.fetch = async () => Response.json({ ...report, items: [{ id: 'incomplete-channel' }] })
@@ -422,6 +425,8 @@ test('inspection reports exposes bulk capture and run selection in all locales',
     await assert.rejects(api.startSnapshotBatch(false), { code: 'batchNoRecorders' })
     globalThis.fetch = async () => Response.json({ detail: 'No recorders match the selected brand for batch capture.' }, { status: 422 })
     await assert.rejects(api.startSnapshotBatch(false, 'HIKVISION'), { code: 'batchNoRecorders' })
+    globalThis.fetch = async () => Response.json({ detail: 'No eligible channels are available for limited capture.' }, { status: 422 })
+    await assert.rejects(api.startSnapshotBatch(false, '', 1), { code: 'batchNoCaptureChannels' })
     globalThis.fetch = async () => Response.json({ ...started, brand_progress: [{ ...started.brand_progress[0], saved: '1' }] })
     await assert.rejects(api.startSnapshotBatch(false), { code: 'responseError' })
   } finally {

@@ -20,6 +20,7 @@ from app.main import app
 from app.recorder import Recorder, RecorderAuthenticationError, RecorderChannelNotFoundError, RecorderError, RecorderSettings
 from app import scheduled_inspection as worker
 from app.snapshot_storage import SnapshotStorageError
+from app.snapshot_analysis import AnalysisQueue
 
 
 class SnapshotBatchesTest(unittest.TestCase):
@@ -78,6 +79,62 @@ class SnapshotBatchesTest(unittest.TestCase):
             self.assertEqual(snapshot.call_args_list, [call(1), call(2), call(3)] * 2)
         self.assertEqual(len(list(self.root.rglob("*.jpeg"))), 4)
         self.assertEqual(len(list(self.root.rglob("report.json"))), 2)
+
+    def test_limited_capture_queues_only_saved_selected_channels(self) -> None:
+        key = recorder_key("001", "Hong Kong", Recorder("192.0.2.1:81", "admin", "test-only").base)
+        ChannelExclusions(self.root).set_skipped(key, 1, True)
+        with TestClient(app) as client, patch("app.snapshot_batches.require_vision") as vision, patch(
+            "app.snapshot_batches.Recorder.snapshot", side_effect=[self.image, RecorderError("Failed")]
+        ) as snapshot:
+            response = client.post("/api/snapshot-batches?capture_limit=2")
+            self.assertEqual(response.status_code, 202)
+            self.assertEqual(response.json()["total"], 2)
+            batch_id = response.json()["id"]
+            report = client.get(f"/api/snapshot-batches/{batch_id}/report").json()
+            self.assertEqual([(item["channel"], item["status"]) for item in report["items"]],
+                             [(2, "completed"), (3, "failed")])
+            queued = AnalysisQueue(self.root).page(f"batch:{batch_id}")
+            self.assertEqual([str(item.id) for item in queued.items], [report["items"][0]["id"]])
+            self.assertEqual(snapshot.call_args_list, [call(2), call(3)])
+            vision.assert_called_once()
+
+    def test_limited_capture_validates_limit_and_vision_before_starting(self) -> None:
+        with TestClient(app) as client, patch("app.snapshot_batches.require_vision") as vision:
+            for value in ("0", "-1", "1.5", "2147483648"):
+                self.assertEqual(client.post(f"/api/snapshot-batches?capture_limit={value}").status_code, 422)
+            vision.assert_not_called()
+        with TestClient(app) as client, patch("app.snapshot_analysis_api.vision_configured", return_value=False):
+            response = client.post("/api/snapshot-batches?capture_limit=1")
+            self.assertEqual(response.status_code, 503)
+            self.assertEqual(response.json()["detail"], "Vision analysis is not configured.")
+        self._acquire_lock.assert_not_called()
+
+    def test_limit_above_available_rechecks_excluded_channels(self) -> None:
+        key = recorder_key("001", "Hong Kong", Recorder("192.0.2.1:81", "admin", "test-only").base)
+        ChannelExclusions(self.root).set_skipped(key, 1, True)
+        with TestClient(app) as client, patch("app.snapshot_batches.require_vision"), patch(
+            "app.snapshot_batches.Recorder.snapshot", return_value=self.image
+        ) as snapshot:
+            response = client.post("/api/snapshot-batches?capture_limit=99&recheck_skipped=true&brand=DAHAU")
+            self.assertEqual(response.status_code, 202)
+            self.assertEqual(response.json()["total"], 3)
+            report = client.get(f"/api/snapshot-batches/{response.json()['id']}/report").json()
+            self.assertEqual([item["channel"] for item in report["items"]], [1, 2, 3])
+            self.assertEqual(AnalysisQueue(self.root).page(f"batch:{response.json()['id']}").summary.total, 3)
+            self._eligible_recorders.assert_called_with(include_missing_addresses=True, brand="DAHAU")
+            self.assertEqual(snapshot.call_args_list, [call(1), call(2), call(3)])
+
+    def test_limited_capture_reports_no_eligible_channels(self) -> None:
+        key = recorder_key("001", "Hong Kong", Recorder("192.0.2.1:81", "admin", "test-only").base)
+        for channel in (1, 2, 3):
+            ChannelExclusions(self.root).set_skipped(key, channel, True)
+        with TestClient(app) as client, patch("app.snapshot_batches.require_vision"), patch(
+            "app.snapshot_batches.Recorder.snapshot"
+        ) as snapshot:
+            response = client.post("/api/snapshot-batches?capture_limit=1")
+            self.assertEqual(response.status_code, 422)
+            self.assertEqual(response.json()["detail"], "No eligible channels are available for limited capture.")
+            snapshot.assert_not_called()
 
     def test_progress_is_visible_while_capture_runs_and_total_is_stable(self) -> None:
         entered, release = Event(), Event()

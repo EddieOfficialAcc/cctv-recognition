@@ -20,9 +20,9 @@ describe automation readiness, not live camera health. Capture completion
 does not imply that AI review is complete.
 
 Use **Automatic AI checks** to manage schedules. In **Inspection center**,
-start a manual capture of all configured Dahua and Hikvision cameras or review capture and
-AI progress. Manual captures follow the separate automatic analysis setting
-for manual batches; starting a capture does not necessarily start AI review.
+start a manual capture of configured Dahua and Hikvision cameras or review capture and
+AI progress. An unlimited manual capture follows the separate automatic analysis setting;
+starting it does not necessarily start AI review.
 The center opens on AI review for capture batches, which include current
 scheduled checks; capture details and legacy daily runs remain available.
 Links from schedule history open capture progress.
@@ -79,13 +79,18 @@ further attempts on that recorder.
 Use **Inspection center** to start a batch or inspect its saved results. Manual
 batches default to both brands; the capture dialog can restrict a batch to
 Dahua or Hikvision. This selection does not change scheduled checks. Use
-**Automatic AI checks** to configure schedules in Hong Kong time. The web
+the optional maximum channel count to attempt the first eligible channels in shop-code
+order and automatically queue successfully saved images for AI review, regardless of the
+manual automatic-analysis setting. Excluded channels are omitted unless rechecked; failed
+captures are not replaced, so the number of saved images can be lower than requested.
+This limited capture requires configured vision credentials and does not change schedules.
+Use **Automatic AI checks** to configure schedules in Hong Kong time. The web
 backend must stay running; `SNAPSHOT_ANALYSIS_WORKER_ENABLED=false` disables
 both its AI worker and scheduler. Manual batches and scheduled checks save JPEGs
 and reports under `camera-snapshots/batches` (or
 `SCHEDULED_INSPECTION_SNAPSHOT_DIR`) on the backend host. Sharing a SQL Server
 database does not share these files between backend deployments. The automatic analysis setting controls
-AI review of future manual batches; scheduled reviews queue analysis. A
+AI review of future unlimited manual batches; limited captures and scheduled reviews queue analysis. A
 single-camera capture in **Camera configuration** is archived separately and
 can also be downloaded in the browser.
 
