@@ -16,3 +16,8 @@ __pycache__/
 # Local configuration
 .env
 .env.*
+
+# Local documentation builds. Report exports are working copies, not part of
+# the deployed application, so they stay out of the repository.
+/CCTV Recognition - Update and Redeploy Guide.pdf
+/CCTV Recognition - Update and Redeploy Guide.docx
