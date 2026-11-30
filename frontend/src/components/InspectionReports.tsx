@@ -203,6 +203,7 @@ export function InspectionReports({ onSelect, onSchedules, initialBatch, initial
         <button className="button secondary" onClick={onSchedules}><Icon name="clock" size={16} />{t('monitoringManageSchedules')}</button>
       </div>
     </section>
+    {starting && <p role="status">{t('batchStartingHint')}</p>}
     {startError && <div className="error-message inspection-start-error" role="alert">{errorMessage(startError)}</div>}
     <div className="inspection-results-heading"><h2>{t('inspectionResultsTitle')}</h2><p>{t('inspectionResultsHint')}</p>
       <p className="inspection-storage-reminder">{t('batchStorageReminder')}</p>

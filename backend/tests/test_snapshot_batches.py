@@ -98,6 +98,17 @@ class SnapshotBatchesTest(unittest.TestCase):
             self.assertEqual(snapshot.call_args_list, [call(2), call(3)])
             vision.assert_called_once()
 
+    def test_planning_does_not_initialize_recorder_http_clients(self) -> None:
+        self._eligible_recorders.return_value = [
+            ("001", "Hong Kong", "192.0.2.1:81", 3, "DAHAU", "admin", "test-only"),
+            ("002", "Hong Kong", "192.0.2.2:81", 2, "HIKVISION", "admin", "test-only"),
+        ]
+        with patch("app.recorder.build_opener") as build_opener:
+            report, recorders = batches._plan_batch("test-only", self.root)
+            self.assertEqual(len(report.items), 5)
+            self.assertEqual(len(recorders), 2)
+            build_opener.assert_not_called()
+
     def test_limited_capture_validates_limit_and_vision_before_starting(self) -> None:
         with TestClient(app) as client, patch("app.snapshot_batches.require_vision") as vision:
             for value in ("0", "-1", "1.5", "2147483648"):

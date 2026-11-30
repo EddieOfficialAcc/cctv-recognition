@@ -1,11 +1,12 @@
 """Read-only Dahua and Hikvision snapshot adapters."""
+from functools import cached_property
 import ipaddress
 from pathlib import Path
 import re
 from urllib.error import HTTPError, URLError
 from urllib.request import (
     HTTPDigestAuthHandler, HTTPPasswordMgrWithDefaultRealm, HTTPRedirectHandler,
-    ProxyHandler, build_opener,
+    OpenerDirector, ProxyHandler, build_opener,
 )
 
 from app.inspection import MAX_UPLOAD_BYTES
@@ -74,7 +75,12 @@ class Recorder:
         self.brand = brand.strip().upper()
         manager = HTTPPasswordMgrWithDefaultRealm()
         manager.add_password(None, self.base, username.strip(), password)
-        self.opener = build_opener(ProxyHandler({}), RejectRedirects(), HTTPDigestAuthHandler(manager))
+        self._password_manager = manager
+
+    @cached_property
+    def opener(self) -> OpenerDirector:
+        # build_opener loads Windows TLS certificates even for HTTP-only cameras.
+        return build_opener(ProxyHandler({}), RejectRedirects(), HTTPDigestAuthHandler(self._password_manager))
 
     def _get(self, path: str, limit: int) -> bytes:
         try:

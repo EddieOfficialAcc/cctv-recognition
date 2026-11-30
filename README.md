@@ -23,6 +23,10 @@ Use **Automatic AI checks** to manage schedules. In **Inspection center**,
 start a manual capture of configured Dahua and Hikvision cameras or review capture and
 AI progress. An unlimited manual capture follows the separate automatic analysis setting;
 starting it does not necessarily start AI review.
+After confirming a manual capture, the center shows a preparation status until
+the camera list and batch are ready, then opens capture progress. Recorder HTTP
+clients are initialized only when their first capture starts, not for the entire
+camera list before returning the batch.
 The center opens on a **Batch library**, combining manual captures and current
 scheduled checks, newest first. Filter by capture source, schedule, capture status
 and Hong Kong date range; each scheduled occurrence remains a separate batch.

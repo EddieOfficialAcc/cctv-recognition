@@ -59,6 +59,15 @@ class ScheduledInspectionTest(unittest.TestCase):
             call("http://192.0.2.2:81/cgi-bin/snapshot.cgi?channel=1", timeout=10),
         ])
 
+    def test_recorder_defers_http_setup_until_capture_and_reuses_it(self) -> None:
+        with patch("app.recorder.build_opener") as build_opener:
+            build_opener.return_value.open.return_value.__enter__.return_value.read.return_value = b"snapshot"
+            recorder = Recorder("192.0.2.1:81", "admin", "test-only")
+            build_opener.assert_not_called()
+            self.assertEqual(recorder.snapshot(1), b"snapshot")
+            self.assertEqual(recorder.snapshot(2), b"snapshot")
+            build_opener.assert_called_once()
+
     def test_hikvision_snapshot_uses_isapi_picture_endpoint(self) -> None:
         with patch("app.recorder.build_opener") as build_opener:
             opener = build_opener.return_value
