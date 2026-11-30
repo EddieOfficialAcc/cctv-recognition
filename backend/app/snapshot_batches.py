@@ -17,7 +17,7 @@ from uuid import UUID, uuid4
 import pyodbc
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from fastapi.responses import FileResponse, Response
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from app.auth import require_user
 from app.channel_exclusions import ChannelExclusions, exclusion_message, recorder_key
@@ -30,7 +30,7 @@ from app.recorder import (
 )
 from app.scheduled_inspection import HONG_KONG, _eligible_recorders, _utc_now
 from app.snapshot_storage import SnapshotStorageError, save_snapshot
-from app.snapshot_analysis import AnalysisPage, AnalysisQueue, QueueError
+from app.snapshot_analysis import AnalysisPage, AnalysisQueue, CaptureForAnalysis, QueueError
 from app.snapshot_analysis_api import require_vision
 
 logger = logging.getLogger(__name__)
@@ -456,7 +456,18 @@ def _enqueue_item(root: Path, report: BatchReport, item: Item) -> None:
 
 
 class AnalysisSelection(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     limit: Literal[20] | None = 20
+    item_ids: list[UUID] | None = Field(default=None, min_length=1)
+
+    @model_validator(mode="after")
+    def validate_selection(self):
+        if "item_ids" in self.model_fields_set:
+            if self.item_ids is None or "limit" in self.model_fields_set:
+                raise ValueError("Choose either snapshot IDs or a batch limit.")
+            if len(set(self.item_ids)) != len(self.item_ids):
+                raise ValueError("Snapshot IDs must be unique.")
+        return self
 
 
 @router.post("/{batch_id}/analysis", response_model=AnalysisPage, status_code=202)
@@ -467,13 +478,22 @@ def analyze_batch(batch_id: UUID, selection: AnalysisSelection) -> AnalysisPage:
     if report.status == "running":
         raise HTTPException(409, "Wait for capture to finish before starting a batch review.")
     items = [item for item in report.items if item.has_evidence]
-    if selection.limit:
+    if selection.item_ids is not None:
+        selected = set(selection.item_ids)
+        items = [item for item in items if item.id in selected]
+        if len(items) != len(selected):
+            raise HTTPException(422, "Each selected snapshot must belong to this batch and have saved evidence.")
+    elif selection.limit:
         items = items[:selection.limit]
     if not items:
         raise HTTPException(422, "This batch has no saved snapshots to analyze.")
-    for item in items:
-        _enqueue_item(root, report, item)
-    return AnalysisQueue(root).page(f"batch:{batch_id}")
+    queue = AnalysisQueue(root)
+    queue.enqueue_many(f"batch:{batch_id}", [
+        CaptureForAnalysis(item.id, _evidence_path(root, report, item), item.shop_code, item.region,
+                           item.channel, item.captured_at, report.recorder_keys.get(item.recorder_index))
+        for item in items
+    ])
+    return queue.page(f"batch:{batch_id}")
 
 
 @router.get("", response_model=list[BatchRun])

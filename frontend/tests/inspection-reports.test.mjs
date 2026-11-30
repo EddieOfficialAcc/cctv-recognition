@@ -9,7 +9,7 @@ test('report shop details use all configuration pages without guessing and link 
   const oldStorage = globalThis.localStorage
   const oldFetch = globalThis.fetch
   try {
-    const { fetchReportShops, matchesReportSearch, reportCameraName, resolveReportShops, shopKey } =
+    const { fetchReportShops, matchesReportSearch, matchesTargetSearch, reportCameraName, resolveReportShops, shopKey } =
       await server.ssrLoadModule('/src/reportShops.ts')
     const { ReportShopCell, ReportSnapshotLink } = await server.ssrLoadModule('/src/components/ReportShopDetails.tsx')
     const { LocaleContext, useLanguageState } = await server.ssrLoadModule('/src/localization.ts')
@@ -34,6 +34,19 @@ test('report shop details use all configuration pages without guessing and link 
     assert.equal(matchesReportSearch({ ...item, region: 'Macau' }, shops, 'central'), false)
     assert.equal(matchesReportSearch({ ...item, shop_code: '003' }, shops, 'One'), false)
     assert.equal(matchesReportSearch(item, shops, '   '), true)
+    const target = { ...item, camera_name: 'Entrance', recorder_index: 2 }
+    assert.equal(matchesTargetSearch(target, shops, '002'), true)
+    assert.equal(matchesTargetSearch(target, shops, 'cenTral'), true)
+    assert.equal(matchesTargetSearch(target, shops, 'entrance'), true)
+    assert.equal(matchesTargetSearch(target, shops, '1'), true)
+    assert.equal(matchesTargetSearch(target, shops, '2'), false)
+    assert.equal(matchesTargetSearch({ ...target, shop_code: '004' }, shops, '2'), false)
+    assert.equal(matchesTargetSearch({ ...target, shop_code: '004', channel: 12, camera_name: 'Channel 12' }, shops, '1'), false)
+    assert.equal(matchesTargetSearch(target, shops, 'recorder 2'), true)
+    assert.equal(matchesTargetSearch({ ...target, recorder_index: 20 }, shops, 'recorder 2'), false)
+    assert.equal(matchesTargetSearch(target, shops, '錄影機 2'), true)
+    assert.equal(matchesTargetSearch(target, shops, '录像机2'), true)
+    assert.equal(matchesTargetSearch(target, shops, 'missing'), false)
     assert.equal(reportCameraName(1, 'Channel 1'), 'Channel 1')
     assert.equal(reportCameraName(1, 'Channel 1 [recorder]'), 'Channel 1 [recorder]')
     assert.equal(reportCameraName(1, null), '1')
@@ -205,6 +218,9 @@ test('AI review progress, localization, queue API contracts and strict response 
     assert.equal(calls[5].url, '/api/snapshot-analysis/batch/batch/stop')
     assert.equal(calls[6].url, '/api/snapshot-analysis/batch/batch/resume')
     assert.equal(calls[5].options.headers['X-Requested-With'], 'XMLHttpRequest')
+    await api.startBatchAnalysis('batch', { item_ids: ['first', 'second'] })
+    assert.deepEqual(JSON.parse(calls[7].options.body), { item_ids: ['first', 'second'] })
+    assert.equal(calls[7].options.headers['X-Requested-With'], 'XMLHttpRequest')
     const completeReport = { ...body, total: 21, page_size: 21,
       items: Array.from({ length: 21 }, (_, index) => ({ ...body.items[0], id: String(index), channel: index + 1 })) }
     globalThis.fetch = async (url, options) => {

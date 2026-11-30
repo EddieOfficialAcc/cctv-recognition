@@ -89,6 +89,16 @@ AI review of future manual batches; scheduled reviews queue analysis. A
 single-camera capture in **Camera configuration** is archived separately and
 can also be downloaded in the browser.
 
+For a completed or interrupted capture batch, **Inspection center → Snapshot
+AI review → Select snapshots for AI review** searches its saved images by shop
+code, current shop name, camera name, channel, or batch recorder number. Select
+individual images or all matching images, then queue them for review; the
+cameras are not recaptured. Shop names come from current configuration, while
+camera names are those in the capture report (often a channel label). Already
+queued images are not analyzed again; use **Retry failed analyses** for failed
+jobs. The selection applies to one batch and does not change future schedules.
+Selected IDs are validated against that batch before any are queued.
+
 For a running batch, **Inspection center** can stop capture separately for each
 brand. The current capture and download finish; unstarted channels for that
 brand are marked stopped, while the other brand continues. The selected manual

@@ -13,6 +13,22 @@ export function matchesReportSearch(item: { shop_code: string; region: string; c
   return Boolean(name?.includes(query))
 }
 
+export function matchesTargetSearch(item: { shop_code: string; region: string; channel: number; camera_name: string; recorder_index?: number },
+  shops: Map<string, ShopDetails>, search: string) {
+  const query = search.trim().toLocaleLowerCase()
+  if (!query) return true
+  const name = shops.get(shopKey(item.shop_code, item.region))?.name?.toLocaleLowerCase()
+  const numeric = /^\d+$/.test(query)
+  const shop = item.shop_code.toLocaleLowerCase()
+  if (numeric) return shop === query || (item.channel > 0 && String(item.channel) === query)
+  const recorderQuery = query.replace(/\s+/g, '')
+  return shop.includes(query) || Boolean(name?.includes(query)) ||
+    item.camera_name.toLocaleLowerCase().includes(query) ||
+    (item.recorder_index !== undefined &&
+      [`recorder${item.recorder_index}`, `录像机${item.recorder_index}`, `錄影機${item.recorder_index}`]
+        .some(value => /\d/.test(recorderQuery) ? value === recorderQuery : value.includes(recorderQuery)))
+}
+
 export function reportCameraName(channel: number, cameraName: string | null | undefined) {
   return cameraName?.trim() || (channel > 0 ? String(channel) : '—')
 }

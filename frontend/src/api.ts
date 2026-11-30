@@ -112,6 +112,7 @@ export interface InspectionRun {
 
 export interface InspectionItem {
   id: string
+  recorder_index?: number
   shop_code: string
   channel: number
   camera_name: string
@@ -214,7 +215,9 @@ function isSnapshotBatch(value: unknown): value is InspectionRun & { id: string 
 function isInspectionItem(value: unknown): value is InspectionItem {
   return isObject(value) && ['id', 'shop_code', 'camera_name', 'region', 'status', 'coverage_method', 'message']
     .every(key => typeof value[key] === 'string') &&
-    typeof value.channel === 'number' && (value.captured_at === null || typeof value.captured_at === 'string') &&
+    typeof value.channel === 'number' && (value.recorder_index === undefined ||
+      (typeof value.recorder_index === 'number' && Number.isInteger(value.recorder_index) && value.recorder_index > 0)) &&
+    (value.captured_at === null || typeof value.captured_at === 'string') &&
     typeof value.has_evidence === 'boolean' && typeof value.has_record === 'boolean' &&
     ['excluded', 'can_exclude'].every(key => value[key] === undefined || typeof value[key] === 'boolean')
 }
@@ -576,10 +579,10 @@ export function fetchAnalysisReport(id: string, manual: boolean, signal: AbortSi
   { signal, cache: 'no-store' })
 }
 
-export function startBatchAnalysis(id: string, limit: 20 | null) {
+export function startBatchAnalysis(id: string, selection: 20 | null | { item_ids: string[] }) {
   return request(`/api/snapshot-batches/${encodeURIComponent(id)}/analysis`, isAnalysisPage, {
     method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
-    body: JSON.stringify({ limit }),
+    body: JSON.stringify(selection !== null && typeof selection === 'object' ? selection : { limit: selection }),
   })
 }
 

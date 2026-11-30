@@ -9,6 +9,7 @@ import { Dialog } from './Dialog'
 import { Icon } from './Icon'
 import { matchesReportSearch, reportCameraName, useReportShops } from '../reportShops'
 import { ReportShopCell, ReportShopNotice, ReportSnapshotLink } from './ReportShopDetails'
+import { TargetedAnalysisDialog } from './TargetedAnalysisDialog'
 
 export function AnalysisProgress({ summary, saved }: { summary: AnalysisPage['summary']; saved: number }) {
   const { t } = useLocale()
@@ -48,6 +49,7 @@ export function SnapshotAnalysis({ run, manual, onSelect }: {
   const [autoSaved, setAutoSaved] = useState(false)
   const [refresh, setRefresh] = useState(0)
   const [confirm, setConfirm] = useState(false)
+  const [targeted, setTargeted] = useState(false)
   const [limit, setLimit] = useState<20 | null>(20)
   const [view, setView] = useState(false)
   const shopDetails = useReportShops(view)
@@ -167,6 +169,9 @@ export function SnapshotAnalysis({ run, manual, onSelect }: {
           {manual && <button className={`button ${data?.summary.total ? 'secondary' : 'primary'}`}
             disabled={busy || !settings?.configured || captureRunning || !run.saved || data?.summary.stop_requested}
             onClick={() => { setLimit(20); setConfirm(true) }}>{t('aiAnalyzeBatch')}</button>}
+          {manual && <button className="button secondary"
+            disabled={busy || !settings?.configured || captureRunning || !run.saved || data?.summary.stop_requested}
+            onClick={() => setTargeted(true)}>{t('aiTargeted')}</button>}
           {data && (data.summary.stop_requested || data.summary.queued > 0 || data.summary.analyzing > 0 || captureRunning) &&
             <button className="button secondary" disabled={busy || (data.summary.stop_requested && !settings?.configured)}
               onClick={() => { void mutate(() => setAnalysisStopped(id, manual, !data.summary.stop_requested)) }}>
@@ -212,6 +217,9 @@ export function SnapshotAnalysis({ run, manual, onSelect }: {
         }}>{t('aiStart')}</button>
       </div>
     </Dialog>}
+    {targeted && <TargetedAnalysisDialog id={id} onClose={() => setTargeted(false)} onQueued={() => {
+      setTargeted(false); setRefresh(value => value + 1)
+    }} />}
     {view && <Dialog wide title={t('aiResults')} subtitle={id} onClose={() => {
       setView(false); setSearch(''); setPage(1); setReviewError(null)
     }}>

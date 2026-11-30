@@ -584,6 +584,58 @@ class SnapshotAnalysisTest(unittest.TestCase):
             snapshot.assert_not_called()
         self.analyze_screenshot.assert_not_called()
 
+    def test_api_selects_only_requested_saved_snapshots_without_recapture(self):
+        report = self.api_setup(26)
+        endpoint = f"/api/snapshot-batches/{report.id}/analysis"
+        selected = [str(report.items[1].id), str(report.items[24].id)]
+        with TestClient(app) as client, patch("app.snapshot_batches.Recorder.snapshot") as snapshot:
+            for _ in range(2):
+                response = client.post(endpoint, json={"item_ids": selected})
+                self.assertEqual(response.status_code, 202)
+                self.assertEqual(response.json()["summary"]["total"], 2)
+            items = client.get(f"/api/snapshot-analysis/batch/{report.id}/report").json()["items"]
+            self.assertEqual({item["id"] for item in items}, set(selected))
+            snapshot.assert_not_called()
+
+    def test_api_rejects_invalid_selection_without_queuing_any_snapshots(self):
+        report = self.api_setup(3)
+        report.items[1].has_evidence = False
+        batches._write_report(self.root, report)
+        endpoint = f"/api/snapshot-batches/{report.id}/analysis"
+        valid = str(report.items[0].id)
+        for body in (
+            {"item_ids": []},
+            {"item_ids": [valid, str(uuid4())]},
+            {"item_ids": [valid, str(report.items[1].id)]},
+            {"item_ids": [valid, valid]},
+            {"item_ids": [valid], "limit": 20},
+        ):
+            with self.subTest(body=body), TestClient(app) as client:
+                self.assertEqual(client.post(endpoint, json=body).status_code, 422)
+                self.assertEqual(self.queue.page(f"batch:{report.id}").summary.total, 0)
+
+    def test_api_selected_missing_file_does_not_partially_enqueue(self):
+        report = self.api_setup(2)
+        batches._evidence_path(self.root, report, report.items[1]).unlink()
+        endpoint = f"/api/snapshot-batches/{report.id}/analysis"
+        with TestClient(app) as client:
+            response = client.post(endpoint, json={"item_ids": [str(item.id) for item in report.items]})
+            self.assertEqual(response.status_code, 503)
+        self.assertEqual(self.queue.page(f"batch:{report.id}").summary.total, 0)
+
+    def test_api_selection_rolls_back_if_later_queued_snapshot_changed(self):
+        report = self.api_setup(2)
+        endpoint = f"/api/snapshot-batches/{report.id}/analysis"
+        first, second = report.items
+        with TestClient(app) as client:
+            response = client.post(endpoint, json={"item_ids": [str(second.id)]})
+            self.assertEqual(response.status_code, 202)
+            batches._evidence_path(self.root, report, second).write_bytes(self.image + b"changed")
+            response = client.post(endpoint, json={"item_ids": [str(first.id), str(second.id)]})
+            self.assertEqual(response.status_code, 503)
+            items = client.get(f"/api/snapshot-analysis/batch/{report.id}/report").json()["items"]
+        self.assertEqual([item["id"] for item in items], [str(second.id)])
+
     def test_stop_and_resume_preserves_inflight_and_future_jobs_for_one_source(self):
         report = self.api_setup(1)
         self.source = f"batch:{report.id}"

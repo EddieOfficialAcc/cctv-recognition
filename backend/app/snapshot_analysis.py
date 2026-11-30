@@ -7,6 +7,7 @@ Completed items are never resubmitted; cached model results survive SQL retries.
 """
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
 import logging
@@ -59,6 +60,18 @@ class AnalysisInput(BaseModel):
     camera_name: str | None = None
     path: str
     digest: str
+
+
+@dataclass(frozen=True)
+class CaptureForAnalysis:
+    id: UUID
+    path: Path
+    shop_code: str
+    region: str
+    channel: int
+    captured_at: datetime | None
+    recorder_key: str | None = None
+    camera_name: str | None = None
 
 
 class AnalysisItem(BaseModel):
@@ -257,28 +270,37 @@ class AnalysisQueue:
     def enqueue(self, source: str, item_id: UUID, path: Path, shop: str, region: str,
                 channel: int, captured_at: datetime | None, *, recorder_key: str | None = None,
                 camera_name: str | None = None) -> None:
-        try:
-            relative = path.resolve().relative_to(self.root.resolve()).as_posix()
-            content = _read_image(self.root, relative)
-        except (OSError, ValueError):
-            raise QueueError("Saved snapshot is missing or outside the archive.") from None
-        entry = AnalysisInput(
-            id=item_id, shop_code=shop, region=region, channel=channel, captured_at=captured_at,
-            recorder_key=recorder_key, camera_name=camera_name, path=relative,
-            digest=hashlib.sha256(content).hexdigest(),
-        )
+        self.enqueue_many(source, [CaptureForAnalysis(
+            item_id, path, shop, region, channel, captured_at, recorder_key, camera_name,
+        )])
+
+    def enqueue_many(self, source: str, captures: list[CaptureForAnalysis]) -> None:
+        entries = []
+        for capture in captures:
+            try:
+                relative = capture.path.resolve().relative_to(self.root.resolve()).as_posix()
+                content = _read_image(self.root, relative)
+            except (OSError, ValueError):
+                raise QueueError("Saved snapshot is missing or outside the archive.") from None
+            entries.append(AnalysisInput.model_validate({
+                "id": capture.id, "shop_code": capture.shop_code, "region": capture.region,
+                "channel": capture.channel, "captured_at": capture.captured_at,
+                "recorder_key": capture.recorder_key, "camera_name": capture.camera_name, "path": relative,
+                "digest": hashlib.sha256(content).hexdigest(),
+            }))
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
-            old = db.execute("SELECT source, input FROM jobs WHERE id=?", (str(item_id),)).fetchone()
-            if old is not None:
-                previous = AnalysisInput.model_validate_json(old["input"])
-                if old["source"] != source or previous.digest != entry.digest:
-                    raise QueueError("An already queued snapshot changed. Capture a new batch instead.")
-                return
             stopped = db.execute("SELECT 1 FROM stopped_sources WHERE source=?", (source,)).fetchone()
-            db.execute("INSERT INTO jobs(id, source, input, status, created, generation) VALUES(?,?,?,?,?,?)",
-                       (str(item_id), source, entry.model_dump_json(), "stopped" if stopped else "queued",
-                        time.time(), uuid4().hex))
+            for entry in entries:
+                old = db.execute("SELECT source, input FROM jobs WHERE id=?", (str(entry.id),)).fetchone()
+                if old is not None:
+                    previous = AnalysisInput.model_validate_json(old["input"])
+                    if old["source"] != source or previous.digest != entry.digest:
+                        raise QueueError("An already queued snapshot changed. Capture a new batch instead.")
+                    continue
+                db.execute("INSERT INTO jobs(id, source, input, status, created, generation) VALUES(?,?,?,?,?,?)",
+                           (str(entry.id), source, entry.model_dump_json(), "stopped" if stopped else "queued",
+                            time.time(), uuid4().hex))
 
     def delete_records(self, record_id: UUID | None = None) -> int:
         with self.connection() as db:
