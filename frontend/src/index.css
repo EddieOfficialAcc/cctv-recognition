@@ -350,7 +350,8 @@ tbody tr:last-child td { border-bottom: 0; }
 .spinner { display: inline-block; width: 16px; height: 16px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin .75s linear infinite; }
 .spinner.large { width: 30px; height: 30px; color: #559f96; margin-bottom: 20px; }
 @keyframes spin { to { transform: rotate(360deg); } }
-.dialog { border: 1px solid #e1e7ee; border-radius: 14px; padding: 0; width: min(590px, calc(100vw - 32px)); max-height: calc(100dvh - 40px); background: white; color: #283c54; box-shadow: 0 24px 90px #0b203440; margin: auto; overflow-y: auto; }
+html:has(dialog:modal) { overflow: hidden; }
+.dialog { border: 1px solid #e1e7ee; border-radius: 14px; padding: 0; width: min(590px, calc(100vw - 32px)); max-height: calc(100dvh - 40px); background: white; color: #283c54; box-shadow: 0 24px 90px #0b203440; margin: auto; overflow-y: auto; overscroll-behavior: contain; }
 .dialog.dialog-wide { width: min(1120px, calc(100vw - 32px)); }
 .dialog::backdrop { background: #10203680; backdrop-filter: blur(3px); }
 .dialog-header { display: flex; align-items: center; justify-content: space-between; padding: 24px 26px; border-bottom: 1px solid #e8edf2; background: white; position: sticky; top: 0; z-index: 1; }
@@ -430,8 +431,6 @@ dd { margin: 7px 0 0; font-size: 12px; color: #546d83; }
 .review-form label { margin-bottom: 16px; }
 textarea { resize: vertical; min-height: 85px; }
 .review-form .button { margin-top: 14px; }
-.baseline-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px; }
-.baseline-actions .button { margin-top: 0; white-space: normal; }
 .success-message { display: flex; align-items: center; gap: 7px; color: #2b9278; font-size: 11px; margin-top: 12px; }
 .record-id { font-size: 9px; color: #a0adbb; margin-top: 25px; padding-top: 15px; border-top: 1px solid #e9edf2; }
 .record-id span { display: block; font-family: monospace; margin-top: 5px; overflow-wrap: anywhere; }

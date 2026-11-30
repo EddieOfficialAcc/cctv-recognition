@@ -51,8 +51,8 @@ shop-name searches use the current shop details.
 **Recognition records** provides searchable findings, evidence and operator
 review with notes. Individual records or all records can be
 permanently deleted after confirmation; delete all ignores active filters.
-Deletion also removes stored recognition evidence, checks, reviews, approved
-baselines and corresponding AI results and comparison evidence. Delete all also
+Deletion also removes stored recognition evidence, checks, reviews, corresponding
+AI results and comparison evidence. Delete all also
 clears queued, in-progress, failed and previously orphaned AI results, even if
 no recognition records remain; in-flight model requests cannot be recalled,
 but their results are discarded. Delete all also removes all capture batches
@@ -63,7 +63,7 @@ captures can create new results. The SQL
 database and the archive queue are separate stores; if a deletion is interrupted
 or reports a storage error, retry it. Delete all can also clear orphaned results
 when no recognition records remain. One vision API request analyzes the
-screenshot and optional burst frames and approved baseline. Automation is
+screenshot and optional burst frames. Automation is
 opt-in and is never enabled by visiting the overview. Recorder behavior must
 be verified before enabling capture. The health endpoint checks the API
 process, not any camera or database.
@@ -288,13 +288,17 @@ or account recovery. Restrict access to trusted users and networks.
 This idempotent setup creates `dbo.recognition_records` (camera/shop metadata,
 upload and optional capture times, overall result, review status/note/time,
 analyzer version, and JPEG evidence), `dbo.recognition_checks` (one row per
-signal, timestamp, and scene check), `dbo.recognition_burst_frames` (additional
-burst evidence and duration), and `dbo.recognition_baselines` (baseline
-approvals). It does not replace existing tables. Re-run the schema setup after
-upgrading an existing deployment to add the burst and baseline tables.
+signal, timestamp, and scene check), and `dbo.recognition_burst_frames`
+(additional burst evidence and duration). It does not replace existing tables.
+The application no longer creates or uses camera-baseline approvals. An
+existing `dbo.recognition_baselines` table is left untouched; matching legacy
+rows are removed when their recognition record is deleted.
+Re-run the schema setup after upgrading an existing deployment to add the burst table.
 Runtime operations require SELECT, INSERT, UPDATE and DELETE permissions on these
-tables, not schema administration permissions. Evidence and all three check
-results are inserted in one transaction; a failed save never returns success.
+tables, not schema administration permissions. If a legacy baseline table
+exists, record deletion also requires DELETE permission on that table.
+Evidence and all three check results are inserted in one transaction; a failed
+save never returns success.
 
 Schedule camera captures or start a capture from the inspection center, then
 run AI review to create recognition records. Record and capture times are stored
@@ -356,20 +360,6 @@ and viewpoint comparison cannot pass without the appropriate reference.
 Automated checks use a previous snapshot; without it, the scene check is
 not assessed. Previously saved burst frames remain reviewable in the record drawer.
 
-### Baseline approval
-
-In a record's review drawer, use **Load current baseline** to see the latest
-approved reference for that camera. To approve the record's first image as a
-new reference, choose **Approve this screenshot as baseline** and confirm.
-Each approval is appended to the database; it references the original evidence
-rather than replacing it. The current reference is the most recently approved
-one for the exact region, shop code and camera name, including letter case.
-It is not necessarily an image from yesterday.
-
-Approval is not attributed to an authenticated user and the UI has no approval
-history view. Access must be restricted to trusted operators. Current checks
-do not use approved baselines as their previous comparison.
-
 Automated recognition records instead compare the most recent earlier saved
 capture for the same recorder and channel, including capture-only batches.
 There is no maximum age. The review drawer shows the current
@@ -426,10 +416,6 @@ API endpoints:
 - `GET /api/recognitions/{id}/burst`: frame count and supplied burst duration.
 - `GET /api/recognitions/{id}/burst/{index}`: additional JPEG frame, numbered
   from 1 after the primary evidence frame.
-- `GET /api/recognitions/{id}/baseline`: latest baseline for the same camera;
-  returns HTTP 404 when none exists.
-- `POST /api/recognitions/{id}/baseline`: append an approval for that record's
-  primary evidence as the camera baseline.
 - `PATCH /api/recognitions/{id}/review`: review status and optional note.
 
 Missing schema/configuration and database errors produce HTTP 503 and an

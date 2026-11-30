@@ -120,7 +120,7 @@ cannot identify the camera overlay reliably, use state ambiguous and a null read
 If one camera overlay is reliably identified and its entire date and time are unambiguously readable,
 normalize them to YYYY-MM-DD HH:MM:SS, without guessing missing digits or ambiguous date order.
 Otherwise use state missing, unreadable or
-ambiguous as appropriate and a null reading. Do not use timestamps from the baseline or other frames.
+ambiguous as appropriate and a null reading. Do not use timestamps from other images.
 Compare the visible timestamp with actual_capture_time supplied by the application, using Hong Kong
 time (UTC+08:00) for both. Compare the entire date and time, including differences across midnight.
 Use comparison within when the absolute difference is below allowed_drift_seconds, and outside when above.
@@ -146,10 +146,10 @@ def _request(settings: VisionSettings, content: list[dict], rules: RuleValues | 
     if daily:
         prompt += (
             "\nFor this automated capture, compare the current screenshot with the image labeled "
-            "'Previous snapshot', not an approved baseline. Focus on substantial changes in fixed "
+            "'Previous snapshot'. Focus on substantial changes in fixed "
             "features suggesting camera movement; do not treat people, moving objects, or lighting alone "
             "as camera movement. If the previous snapshot is absent or insufficient, scene is not_assessed. "
-            "This requirement takes precedence over any baseline wording in the scene criteria."
+            "This requirement takes precedence over the scene criteria."
         )
     try:
         endpoint = urlsplit(settings.endpoint)
@@ -252,7 +252,7 @@ def _timestamp_check(evidence: TimestampEvidence, captured_at: datetime | None, 
 
 
 def analyze(
-    image: bytes, frames: list[bytes], baseline: bytes | None, captured_at: datetime | None,
+    image: bytes, frames: list[bytes], captured_at: datetime | None,
     burst_duration_seconds: float | None, *, previous_capture: bytes | None = None, daily: bool = False,
 ) -> list[RecognitionCheck]:
     try:
@@ -277,8 +277,6 @@ def analyze(
         })},
         {"type": "text", "text": "Current screenshot:"}, _image_part(image),
     ]
-    if baseline is not None:
-        content.extend([{"type": "text", "text": "Approved baseline:"}, _image_part(baseline)])
     if previous_capture is not None:
         content.extend([{"type": "text", "text": "Previous snapshot:"}, _image_part(previous_capture)])
     if frames:
@@ -293,14 +291,9 @@ def analyze(
         raise AnalysisError("Vision timestamp comparison requires an actual capture time.")
     signal = _visual_check("signal", result.signal)
     scene = _visual_check("scene", result.scene)
-    if daily and previous_capture is None:
+    if previous_capture is None and (daily or scene.status == "pass"):
         scene = RecognitionCheck(
             category="scene", status="not_assessed",
             explanation="Previous snapshot unavailable. Camera movement was not assessed.",
-        )
-    elif not daily and baseline is None and scene.status == "pass":
-        scene = RecognitionCheck(
-            category="scene", status="not_assessed",
-            explanation="Scene comparison requires an approved baseline. Camera movement was not assessed.",
         )
     return [signal, _timestamp_check(result.timestamp, captured_at, rules.timestamp_drift_seconds), scene]

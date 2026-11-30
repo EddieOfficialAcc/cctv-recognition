@@ -6,7 +6,7 @@ import pyodbc
 
 from app.database import DatabaseSettings, connect
 from app.recognition_models import (
-    Baseline, RecognitionCheck, RecognitionPage, RecognitionRecord, RecognitionSummary, ReviewUpdate,
+    RecognitionCheck, RecognitionPage, RecognitionRecord, RecognitionSummary, ReviewUpdate,
 )
 
 COLUMNS = (
@@ -146,13 +146,17 @@ def get_record(record_id: UUID) -> RecognitionRecord | None:
 
 def delete_records(record_id: UUID | None = None) -> int:
     where = " WHERE id = ?" if record_id is not None else ""
-    baseline_where = " WHERE record_id = ?" if record_id is not None else ""
+    legacy_baseline_where = " WHERE record_id = ?" if record_id is not None else ""
     parameters = (str(record_id),) if record_id is not None else ()
     with closing(connect(DatabaseSettings())) as connection:
         connection.autocommit = False
         try:
             with closing(connection.cursor()) as cursor:
-                cursor.execute("DELETE FROM dbo.recognition_baselines" + baseline_where, *parameters)
+                cursor.execute(
+                    "IF OBJECT_ID(N'dbo.recognition_baselines', N'U') IS NOT NULL "
+                    "DELETE FROM dbo.recognition_baselines" + legacy_baseline_where,
+                    *parameters,
+                )
                 row = cursor.execute(
                     "SET NOCOUNT ON; DECLARE @deleted TABLE (id UNIQUEIDENTIFIER); "
                     "DELETE FROM dbo.recognition_records OUTPUT deleted.id INTO @deleted" + where + "; "
@@ -195,37 +199,6 @@ def get_burst_frame(record_id: UUID, frame_index: int) -> bytes | None:
                 str(record_id), frame_index,
             ).fetchone()
             return bytes(row[0]) if row else None
-
-
-def approve_baseline(record_id: UUID) -> Baseline | None:
-    approved_at = datetime.now(timezone.utc)
-    with closing(connect(DatabaseSettings())) as connection:
-        with closing(connection.cursor()) as cursor:
-            row = cursor.execute(
-                "INSERT INTO dbo.recognition_baselines "
-                "(record_id, region, shop_code, camera_name, approved_at) "
-                "OUTPUT inserted.record_id, inserted.approved_at "
-                "SELECT id, region, shop_code, camera_name, ? "
-                "FROM dbo.recognition_records WHERE id = ?",
-                approved_at.replace(tzinfo=None), str(record_id),
-            ).fetchone()
-            return Baseline(record_id=row[0], approved_at=row[1].replace(tzinfo=timezone.utc)) if row else None
-
-
-def get_baseline(record_id: UUID) -> Baseline | None:
-    with closing(connect(DatabaseSettings())) as connection:
-        with closing(connection.cursor()) as cursor:
-            row = cursor.execute(
-                "SELECT TOP 1 b.record_id, b.approved_at "
-                "FROM dbo.recognition_records r "
-                "JOIN dbo.recognition_baselines b ON "
-                "b.region COLLATE Latin1_General_100_BIN2 = r.region COLLATE Latin1_General_100_BIN2 "
-                "AND b.shop_code COLLATE Latin1_General_100_BIN2 = r.shop_code COLLATE Latin1_General_100_BIN2 "
-                "AND b.camera_name COLLATE Latin1_General_100_BIN2 = r.camera_name COLLATE Latin1_General_100_BIN2 "
-                "WHERE r.id = ? AND r.shop_code <> '' AND r.camera_name <> '' ORDER BY b.id DESC",
-                str(record_id),
-            ).fetchone()
-            return Baseline(record_id=row[0], approved_at=row[1].replace(tzinfo=timezone.utc)) if row else None
 
 
 def update_review(record_id: UUID, update: ReviewUpdate) -> RecognitionRecord | None:

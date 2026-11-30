@@ -11,7 +11,7 @@ from pydantic import ValidationError
 from app.auth import require_user
 from app import recognition_repository as repository
 from app.recognition_models import (
-    Baseline, RecognitionPage, RecognitionRecord, Region, ReviewStatus, ReviewUpdate,
+    RecognitionPage, RecognitionRecord, Region, ReviewStatus, ReviewUpdate,
 )
 from app.recorder import RecorderSettings
 from app.snapshot_analysis import AnalysisQueue, QueueError
@@ -121,27 +121,6 @@ def recognition_burst_frame(record_id: UUID, frame_index: Annotated[int, Path(ge
         content=evidence, media_type="image/jpeg",
         headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
     )
-
-
-@router.get("/{record_id}/baseline", response_model=Baseline)
-def recognition_baseline(record_id: UUID) -> Baseline:
-    baseline = repository.get_baseline(record_id)
-    if baseline is None:
-        raise HTTPException(404, "Approved baseline not found.")
-    return baseline
-
-
-@router.post("/{record_id}/baseline", response_model=Baseline, status_code=201)
-def approve_recognition_baseline(record_id: UUID) -> Baseline:
-    record = repository.get_record(record_id)
-    if record is None:
-        raise HTTPException(404, "Recognition record not found.")
-    if not record.shop_code.strip() or not record.camera_name.strip():
-        raise HTTPException(422, "Shop code and camera name are required for a camera baseline.")
-    baseline = repository.approve_baseline(record_id)
-    if baseline is None:
-        raise HTTPException(404, "Recognition record not found.")
-    return baseline
 
 
 @router.patch("/{record_id}/review", response_model=RecognitionRecord)

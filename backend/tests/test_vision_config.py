@@ -60,7 +60,7 @@ class VisionConfigTest(unittest.TestCase):
             response = factory.return_value.getresponse.return_value
             response.status = 200
             response.read.return_value = json.dumps({"choices": [{"message": {"content": json.dumps(payload)}}]}).encode()
-            analyze(b"image", [], None, None, None)
+            analyze(b"image", [], None, None)
             factory.assert_called_once_with("new.example", None, timeout=90)
             kwargs = factory.return_value.request.call_args.kwargs
             self.assertEqual(json.loads(kwargs["body"])["model"], "updated-model")
@@ -112,7 +112,7 @@ class VisionConfigTest(unittest.TestCase):
                         response.read.return_value = json.dumps({
                             "choices": [{"message": {"content": json.dumps(payload)}}],
                         }).encode()
-                        analyze(b"image", [], None, None, None)
+                        analyze(b"image", [], None, None)
                         request = factory.return_value.request.call_args.kwargs
                         self.assertEqual(json.loads(request["body"])["model"], model)
                         self.assertEqual(request["headers"]["Authorization"], "Bearer environment-key")

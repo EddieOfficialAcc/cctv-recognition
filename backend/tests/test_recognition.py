@@ -12,7 +12,7 @@ from app.inspection import InvalidScreenshot, MAX_UPLOAD_BYTES, analyze_screensh
 from app.main import app
 from app.auth import require_user
 from app import recognition_repository as repository
-from app.recognition_models import Baseline, RecognitionCheck, RecognitionRecord
+from app.recognition_models import RecognitionCheck, RecognitionRecord
 
 
 def screenshot(color="black", textured=False, format="PNG") -> bytes:
@@ -46,10 +46,10 @@ def checks(signal="flagged"):
 class ScreenshotTest(unittest.TestCase):
     def test_screenshot_is_converted_and_sent_once(self) -> None:
         with patch("app.inspection.analyze", return_value=checks()) as analyze:
-            analysis = analyze_screenshot(screenshot(), baseline=b"baseline")
+            analysis = analyze_screenshot(screenshot())
         self.assertEqual(analysis.analyzer_version, "vision-llm-v2")
         self.assertEqual(analyze.call_count, 1)
-        self.assertEqual(analyze.call_args.args[2], b"baseline")
+        self.assertEqual(analyze.call_args.args, (analysis.evidence, [], None, None))
         with Image.open(BytesIO(analysis.evidence)) as evidence:
             self.assertEqual(evidence.format, "JPEG")
             self.assertEqual(evidence.size, (160, 90))
@@ -155,38 +155,10 @@ class RecognitionApiTest(unittest.TestCase):
             self.assertEqual(response.status_code, 503)
             self.assertNotIn("private", response.text)
 
-    def test_baseline_approval_and_lookup_use_saved_record_evidence(self) -> None:
+    def test_baseline_endpoints_are_removed(self) -> None:
         record_id = uuid4()
-        baseline = Baseline(record_id=record_id, approved_at=datetime.now(timezone.utc))
-        with patch("app.recognition.repository.get_record", return_value=make_record()), \
-             patch("app.recognition.repository.approve_baseline", return_value=baseline) as approve:
-            response = self.client.post(f"/api/recognitions/{record_id}/baseline")
-        self.assertEqual(response.status_code, 201)
-        self.assertEqual(response.json()["record_id"], str(record_id))
-        approve.assert_called_once_with(record_id)
-        with patch("app.recognition.repository.get_baseline", return_value=baseline):
-            self.assertEqual(self.client.get(f"/api/recognitions/{record_id}/baseline").json(), response.json())
-        with patch("app.recognition.repository.get_baseline", return_value=None):
-            self.assertEqual(self.client.get(f"/api/recognitions/{record_id}/baseline").status_code, 404)
-        with patch("app.recognition.repository.get_record", return_value=None), \
-             patch("app.recognition.repository.approve_baseline", return_value=None) as approve:
-            self.assertEqual(self.client.post(f"/api/recognitions/{record_id}/baseline").status_code, 404)
-            approve.assert_not_called()
-
-    def test_baseline_approval_requires_complete_camera_metadata(self) -> None:
-        for metadata in [
-            {"shop_code": "", "camera_name": ""},
-            {"shop_code": "", "camera_name": "CH01"},
-            {"shop_code": "SHOP", "camera_name": " "},
-        ]:
-            record = make_record().model_copy(update=metadata)
-            with self.subTest(metadata=metadata), \
-                 patch("app.recognition.repository.get_record", return_value=record), \
-                 patch("app.recognition.repository.approve_baseline") as approve:
-                response = self.client.post(f"/api/recognitions/{record.id}/baseline")
-                self.assertEqual(response.status_code, 422)
-                self.assertIn("required for a camera baseline", response.json()["detail"])
-                approve.assert_not_called()
+        self.assertEqual(self.client.get(f"/api/recognitions/{record_id}/baseline").status_code, 404)
+        self.assertEqual(self.client.post(f"/api/recognitions/{record_id}/baseline").status_code, 404)
 
     def test_review_returns_saved_operator_decision_without_changing_checks(self) -> None:
         record = make_record()
@@ -217,15 +189,16 @@ class RecognitionRepositoryTest(unittest.TestCase):
                      patch("app.recognition_repository.connect", return_value=connection):
                     count = repository.delete_records(record_id)
                 self.assertEqual(count, 1 if record_id else 3)
-                baseline, records = cursor.execute.call_args_list
-                self.assertIn("DELETE FROM dbo.recognition_baselines", baseline.args[0])
+                legacy_baseline, records = cursor.execute.call_args_list
+                self.assertIn("IF OBJECT_ID(N'dbo.recognition_baselines', N'U') IS NOT NULL", legacy_baseline.args[0])
+                self.assertIn("DELETE FROM dbo.recognition_baselines", legacy_baseline.args[0])
                 self.assertIn("DELETE FROM dbo.recognition_records", records.args[0])
-                self.assertEqual(baseline.args[1:], (str(record_id),) if record_id else ())
+                self.assertEqual(legacy_baseline.args[1:], (str(record_id),) if record_id else ())
                 self.assertEqual(records.args[1:], (str(record_id),) if record_id else ())
                 self.assertEqual("WHERE id = ?" in records.args[0], record_id is not None)
                 connection.commit.assert_called_once()
 
-    def test_delete_failure_rolls_back_baseline_removal(self) -> None:
+    def test_delete_failure_rolls_back_legacy_baseline_cleanup(self) -> None:
         connection = MagicMock()
         connection.cursor.return_value.execute.side_effect = [None, pyodbc.Error("delete failed")]
         with patch("app.recognition_repository.DatabaseSettings"), \
@@ -234,28 +207,6 @@ class RecognitionRepositoryTest(unittest.TestCase):
                 repository.delete_records(uuid4())
         connection.rollback.assert_called_once()
         connection.commit.assert_not_called()
-
-    def test_baseline_approval_uses_record_metadata_and_lookup_is_camera_scoped(self) -> None:
-        connection = MagicMock()
-        cursor = connection.cursor.return_value
-        record_id = uuid4()
-        approved_at = datetime(2026, 11, 24, 2, 30)
-        cursor.execute.return_value = cursor
-        cursor.fetchone.return_value = (str(record_id), approved_at)
-        with patch("app.recognition_repository.DatabaseSettings"):
-            with patch("app.recognition_repository.connect", return_value=connection):
-                approved = repository.approve_baseline(record_id)
-                found = repository.get_baseline(record_id)
-        self.assertEqual(approved, found)
-        self.assertEqual(found.approved_at.tzinfo, timezone.utc)
-        insert = cursor.execute.call_args_list[0]
-        self.assertIn("SELECT id, region, shop_code, camera_name", insert.args[0])
-        self.assertEqual(insert.args[2], str(record_id))
-        query = cursor.execute.call_args_list[1]
-        self.assertIn("r.shop_code <> '' AND r.camera_name <> ''", query.args[0])
-        for field in ("region", "shop_code", "camera_name"):
-            self.assertIn(f"b.{field}", query.args[0])
-        self.assertEqual(query.args[1], str(record_id))
 
     def test_save_is_atomic_and_rolls_back_partial_checks(self) -> None:
         for fail in (False, True):

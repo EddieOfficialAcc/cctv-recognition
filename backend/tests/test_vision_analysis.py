@@ -49,7 +49,7 @@ class VisionAnalysisTest(unittest.TestCase):
             response.status = 200
             response.read.return_value = json.dumps(body).encode()
             captured = datetime.fromisoformat("2026-11-24T10:30:00+08:00")
-            checks = analyze(b"current", [], None, captured, None)
+            checks = analyze(b"current", [], captured, None)
             request = json.loads(factory.return_value.request.call_args.kwargs["body"])
         prompt = request["messages"][0]["content"]
         self.assertIn(values["signal_instructions"], prompt)
@@ -71,7 +71,7 @@ class VisionAnalysisTest(unittest.TestCase):
             response = factory.return_value.getresponse.return_value
             response.status = 200
             response.read.return_value = json.dumps(body).encode()
-            later = analyze(b"current", [], None, captured, None)
+            later = analyze(b"current", [], captured, None)
             request = json.loads(factory.return_value.request.call_args.kwargs["body"])
         self.assertEqual(json.loads(request["messages"][1]["content"][0]["text"])["allowed_drift_seconds"], 60)
         self.assertEqual(later[1].status, "flagged")
@@ -82,7 +82,7 @@ class VisionAnalysisTest(unittest.TestCase):
         with patch("app.vision_analysis.load_checking_rules", side_effect=RulesStorageError("Unavailable")):
             with patch("app.vision_analysis.HTTPSConnection") as factory:
                 with self.assertRaisesRegex(AnalysisError, "Checking rules storage unavailable"):
-                    analyze(b"current", [], None, None, None)
+                    analyze(b"current", [], None, None)
                 factory.assert_not_called()
 
     def test_transient_statuses_preserve_safe_retry_after_without_provider_body(self):
@@ -110,7 +110,9 @@ class VisionAnalysisTest(unittest.TestCase):
             response.status = 200
             response.read.return_value = json.dumps(body).encode()
             captured = datetime.fromisoformat("2026-11-24T10:30:00+08:00")
-            checks = analyze(b"current", [b"frame1", b"frame2"], b"baseline", captured, 2.0)
+            checks = analyze(
+                b"current", [b"frame1", b"frame2"], captured, 2.0, previous_capture=b"reference",
+            )
         connection = factory.return_value
         connection.request.assert_called_once()
         self.assertEqual(connection.request.call_args.args[:2], ("POST", "/openai/v1/chat/completions"))
@@ -127,7 +129,7 @@ class VisionAnalysisTest(unittest.TestCase):
         urls = [part["image_url"]["url"] for part in content if part["type"] == "image_url"]
         self.assertEqual(urls, [
             "data:image/jpeg;base64,Y3VycmVudA==",
-            "data:image/jpeg;base64,YmFzZWxpbmU=",
+            "data:image/jpeg;base64,cmVmZXJlbmNl",
             "data:image/jpeg;base64,ZnJhbWUx",
             "data:image/jpeg;base64,ZnJhbWUy",
         ])
@@ -135,13 +137,13 @@ class VisionAnalysisTest(unittest.TestCase):
         self.assertEqual([check.status for check in checks], ["pass", "pass", "pass"])
         connection.close.assert_called_once()
 
-    def test_missing_baseline_and_capture_time_do_not_pass(self):
+    def test_missing_comparison_and_capture_time_do_not_pass(self):
         body = {"choices": [{"message": {"content": json.dumps(model_result("not_assessed"))}}]}
         with patch("app.vision_analysis.HTTPSConnection") as factory:
             response = factory.return_value.getresponse.return_value
             response.status = 200
             response.read.return_value = json.dumps(body).encode()
-            checks = analyze(b"image", [], None, None, None)
+            checks = analyze(b"image", [], None, None)
         self.assertEqual([check.status for check in checks], ["pass", "not_assessed", "not_assessed"])
         request = json.loads(factory.return_value.request.call_args.kwargs["body"])
         self.assertIsNone(json.loads(request["messages"][1]["content"][0]["text"])["actual_capture_time"])
@@ -153,13 +155,13 @@ class VisionAnalysisTest(unittest.TestCase):
             response = factory.return_value.getresponse.return_value
             response.status = 200
             response.read.return_value = json.dumps(body).encode()
-            checks = analyze(b"current", [], None, captured, None, previous_capture=b"yesterday", daily=True)
+            checks = analyze(b"current", [], captured, None, previous_capture=b"yesterday", daily=True)
             request = json.loads(factory.return_value.request.call_args.kwargs["body"])
         self.assertEqual(checks[2].status, "pass")
         self.assertIn("Previous snapshot", request["messages"][0]["content"])
         self.assertIn("upper-right corner of the current screenshot first", request["messages"][0]["content"])
         self.assertIn("inspect the other corners of the current screenshot", request["messages"][0]["content"])
-        self.assertIn("Do not use timestamps from the baseline or other frames", request["messages"][0]["content"])
+        self.assertIn("Do not use timestamps from other images", request["messages"][0]["content"])
         self.assertIn("Previous snapshot:", [part.get("text") for part in request["messages"][1]["content"]])
         self.assertIn("data:image/jpeg;base64,eWVzdGVyZGF5", [
             part["image_url"]["url"] for part in request["messages"][1]["content"] if part["type"] == "image_url"
@@ -170,7 +172,7 @@ class VisionAnalysisTest(unittest.TestCase):
             response = factory.return_value.getresponse.return_value
             response.status = 200
             response.read.return_value = json.dumps(body).encode()
-            checks = analyze(b"current", [], None, captured, None, daily=True)
+            checks = analyze(b"current", [], captured, None, daily=True)
         self.assertEqual(checks[2].status, "not_assessed")
         self.assertIn("Previous snapshot unavailable", checks[2].explanation)
 
@@ -192,7 +194,7 @@ class VisionAnalysisTest(unittest.TestCase):
     def test_naive_capture_time_is_rejected_without_using_the_server_clock(self):
         with patch("app.vision_analysis.HTTPSConnection") as factory:
             with self.assertRaisesRegex(AnalysisError, "timezone"):
-                analyze(b"current", [], None, datetime(2026, 11, 24, 10, 30), None)
+                analyze(b"current", [], datetime(2026, 11, 24, 10, 30), None)
             factory.assert_not_called()
 
     def test_comparison_uses_hong_kong_date_and_full_difference_across_midnight(self):
@@ -204,7 +206,7 @@ class VisionAnalysisTest(unittest.TestCase):
             response.status = 200
             response.read.return_value = json.dumps(body).encode()
             captured = datetime.fromisoformat("2026-11-23T16:04:00+00:00")
-            checks = analyze(b"current", [], None, captured, None)
+            checks = analyze(b"current", [], captured, None)
             request = json.loads(factory.return_value.request.call_args.kwargs["body"])
         reference = json.loads(request["messages"][1]["content"][0]["text"])
         self.assertEqual(reference["actual_capture_time"], "2026-11-24T00:04:00+08:00")
@@ -221,7 +223,7 @@ class VisionAnalysisTest(unittest.TestCase):
             response.status = 200
             response.read.return_value = json.dumps(body).encode()
             with self.assertRaisesRegex(AnalysisError, "actual capture time"):
-                analyze(b"current", [], None, None, None)
+                analyze(b"current", [], None, None)
 
     def test_timestamp_drift_and_uncertainty(self):
         captured = datetime(2026, 11, 24, 2, 30, tzinfo=timezone.utc)
@@ -295,12 +297,12 @@ class VisionAnalysisTest(unittest.TestCase):
         with patch.dict(os.environ, {"VISION_API_KEY": ""}):
             with patch("app.vision_analysis.HTTPSConnection") as factory:
                 with self.assertRaises(AnalysisError):
-                    analyze(b"image", [], None, None, None)
+                    analyze(b"image", [], None, None)
             factory.assert_not_called()
         with patch("app.vision_analysis.HTTPSConnection") as factory:
             factory.return_value.request.side_effect = TimeoutError()
             with self.assertRaises(AnalysisError):
-                analyze(b"image", [], None, None, None)
+                analyze(b"image", [], None, None)
             factory.return_value.close.assert_called_once()
 
 

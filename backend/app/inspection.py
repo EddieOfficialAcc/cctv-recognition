@@ -59,7 +59,7 @@ def prepare_screenshot(content: bytes) -> bytes:
 
 
 def analyze_screenshot(
-    content: bytes, captured_at: datetime | None = None, baseline: bytes | None = None,
+    content: bytes, captured_at: datetime | None = None,
     *, previous_capture: bytes | None = None, daily: bool = False,
 ) -> ScreenshotAnalysis:
     image = _decode_screenshot(content)
@@ -67,6 +67,7 @@ def analyze_screenshot(
     return ScreenshotAnalysis(
         evidence=evidence, width=image.width, height=image.height,
         analyzer_version="vision-llm-daily-v1" if daily else ANALYZER_VERSION,
-        checks=(analyze(evidence, [], baseline, captured_at, None, previous_capture=previous_capture, daily=True)
-                if daily else analyze(evidence, [], baseline, captured_at, None)),
+        checks=analyze(
+            evidence, [], captured_at, None, previous_capture=previous_capture, daily=daily,
+        ),
     )

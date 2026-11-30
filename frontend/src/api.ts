@@ -42,11 +42,6 @@ export interface RecognitionRecord {
   checks: RecognitionCheck[]
 }
 
-export interface Baseline {
-  record_id: string
-  approved_at: string
-}
-
 export interface Comparison {
   captured_at: string
 }
@@ -684,18 +679,6 @@ export function fetchBurstInfo(id: string, signal: AbortSignal) {
     isObject(value) && typeof value.frame_count === 'number' && Number.isInteger(value.frame_count) &&
     value.frame_count >= 6 && value.frame_count <= 10 && typeof value.duration_seconds === 'number' &&
     value.duration_seconds >= 1.5 && value.duration_seconds <= 2, { signal })
-}
-
-function isBaseline(value: unknown): value is Baseline {
-  return isObject(value) && typeof value.record_id === 'string' && typeof value.approved_at === 'string'
-}
-
-export function fetchBaseline(id: string) {
-  return request(`/api/recognitions/${id}/baseline`, isBaseline)
-}
-
-export function approveBaseline(id: string) {
-  return request(`/api/recognitions/${id}/baseline`, isBaseline, { method: 'POST', headers: { 'X-Requested-With': 'XMLHttpRequest' } })
 }
 
 export async function authRequest(path: 'login' | 'session' | 'logout', body?: { username: string; password: string; remember_me?: boolean }, signal?: AbortSignal) {

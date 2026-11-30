@@ -152,7 +152,7 @@ export function CheckingRules() {
               {draft ? <label>{t('rulesSceneCriteria')}<textarea required maxLength={1500} rows={5} value={draft.scene_instructions}
                 onChange={event => setDraft({ ...draft, scene_instructions: event.target.value })} /></label>
                 : <div className="rule-criteria">{values.scene_instructions}</div>}
-              <p className="field-hint">{t('rulesBaselineSafety')}</p>
+              <p className="field-hint">{t('rulesComparisonSafety')}</p>
             </div>
           </section>
           {draft && <div className="rules-save-bar">

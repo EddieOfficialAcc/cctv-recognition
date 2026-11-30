@@ -14,6 +14,7 @@ class SchemaTest(unittest.TestCase):
             with patch("app.schema.connect", return_value=connection):
                 apply_schema()
         expected = (Path(__file__).resolve().parents[1] / "app" / "schema.sql").read_text(encoding="utf-8")
+        self.assertNotIn("recognition_baselines", expected)
         connection.cursor.return_value.execute.assert_called_once_with(expected)
         connection.commit.assert_called_once()
         connection.rollback.assert_not_called()

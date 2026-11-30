@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import {
-  ApiError, approveBaseline, categoryTitleKeys, checkKeys, fetchBaseline, fetchBurstInfo, outcomeKeys, regionKeys, reviewKeys, saveReview,
-  type Baseline, type RecognitionRecord, type ReviewStatus,
+  categoryTitleKeys, checkKeys, fetchBurstInfo, outcomeKeys, regionKeys, reviewKeys, saveReview,
+  type RecognitionRecord, type ReviewStatus,
 } from '../api'
 import { Dialog } from './Dialog'
 import { DailyComparison } from './DailyComparison'
@@ -43,12 +43,6 @@ export function RecordDrawer({ record, shopDetails, onClose, onSaved }: {
   const [burst, setBurst] = useState<{ frame_count: number; duration_seconds: number } | null>(null)
   const [burstError, setBurstError] = useState<Error | null>(null)
   const [frameIndex, setFrameIndex] = useState(0)
-  const [baseline, setBaseline] = useState<Baseline | null>(null)
-  const [baselineLoaded, setBaselineLoaded] = useState(false)
-  const [baselineBusy, setBaselineBusy] = useState(false)
-  const [baselineError, setBaselineError] = useState<Error | null>(null)
-  const [confirmBaseline, setConfirmBaseline] = useState(false)
-  const hasCameraMetadata = Boolean(record.shop_code.trim() && record.camera_name.trim())
   const isDaily = record.analyzer_version === 'vision-llm-daily-v1'
   const generated = generatedCamera(record)
   const camera = cameraLabel(record, t)
@@ -67,7 +61,7 @@ export function RecordDrawer({ record, shopDetails, onClose, onSaved }: {
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (busy || baselineBusy) return
+    if (busy) return
     setBusy(true); setError(null); setSaved(false)
     try {
       onSaved(await saveReview(record.id, status, note))
@@ -78,35 +72,8 @@ export function RecordDrawer({ record, shopDetails, onClose, onSaved }: {
     } finally { setBusy(false) }
   }
 
-  async function loadBaseline() {
-    setBaselineBusy(true); setBaselineError(null)
-    try {
-      setBaseline(await fetchBaseline(record.id))
-      setBaselineLoaded(true)
-    } catch (cause) {
-      if (cause instanceof ApiError && cause.code === 'notFoundError') {
-        setBaseline(null); setBaselineLoaded(true)
-      } else {
-        console.error('Baseline could not be loaded:', cause)
-        setBaselineError(cause instanceof Error ? cause : new Error(String(cause)))
-      }
-    } finally { setBaselineBusy(false) }
-  }
-
-  async function setCurrentBaseline() {
-    setBaselineBusy(true); setBaselineError(null)
-    try {
-      setBaseline(await approveBaseline(record.id))
-      setBaselineLoaded(true)
-      setConfirmBaseline(false)
-    } catch (cause) {
-      console.error('Baseline approval failed:', cause)
-      setBaselineError(cause instanceof Error ? cause : new Error(String(cause)))
-    } finally { setBaselineBusy(false) }
-  }
-
   return <Dialog title={camera} subtitle={`${shop} / ${record.shop_code || t('notProvided')} / ${t(regionKeys[record.region])}`}
-    drawer onClose={onClose} busy={busy || baselineBusy}>
+    drawer onClose={onClose} busy={busy}>
     <div className="dialog-body drawer-body">
       <div className="record-heading">
         <span className={`badge ${record.outcome}`}>{t(outcomeKeys[record.outcome])}</span>
@@ -160,37 +127,9 @@ export function RecordDrawer({ record, shopDetails, onClose, onSaved }: {
         </section>
       })}</div>
       <p className="analyzer-label">{t('analyzerDisclaimer', { version: record.analyzer_version })}</p>
-      <div className="review-form">
-        <div className="section-heading"><h3>{t('baselineTitle')}</h3></div>
-        <p className="field-hint">{t(isDaily ? 'dailyBaselineHint' : 'baselineHint')}</p>
-        {!hasCameraMetadata && <p className="field-hint">{t('baselineMetadataRequired')}</p>}
-        <div className="baseline-actions">
-          <button type="button" className="button secondary" disabled={!hasCameraMetadata || busy || baselineBusy} onClick={loadBaseline}>
-            {t('baselineLoad')}
-          </button>
-          {!confirmBaseline && <button type="button" className="button secondary" disabled={!hasCameraMetadata || busy || baselineBusy}
-            onClick={() => setConfirmBaseline(true)}>{t('baselineApprove')}</button>}
-        </div>
-        {baselineLoaded && !baseline && <p className="field-hint">{t('baselineNone')}</p>}
-        {baseline && <>
-          <p className="field-hint">{t('baselineApprovedAt', { date: formatDate(baseline.approved_at) })}</p>
-          <EvidenceImage key={baseline.record_id} id={baseline.record_id} alt={t('baselineEvidenceAlt')} />
-        </>}
-        {baselineError && <div className="error-message" role="alert">{errorMessage(baselineError)}</div>}
-        {confirmBaseline &&
-          <div>
-            <p className="field-hint">{t('baselineConfirmHint')}</p>
-            <div className="baseline-actions">
-              <button type="button" className="button primary" disabled={busy || baselineBusy}
-                onClick={setCurrentBaseline}>{t('baselineConfirm')}</button>
-              <button type="button" className="button secondary" disabled={baselineBusy}
-                onClick={() => setConfirmBaseline(false)}>{t('cancel')}</button>
-            </div>
-          </div>}
-      </div>
       <form className="review-form" onSubmit={submit}>
         <div className="section-heading"><h3>{t('operatorReview')}</h3><Icon name="shield" size={18} /></div>
-        <fieldset disabled={busy || baselineBusy}>
+        <fieldset disabled={busy}>
           <label>{t('reviewStatus')}
             <select value={status} onChange={event => {
               const value = event.target.value
@@ -211,7 +150,7 @@ export function RecordDrawer({ record, shopDetails, onClose, onSaved }: {
         {record.reviewed_at && <p className="field-hint">{t('lastReviewed', { date: formatDate(record.reviewed_at) })}</p>}
         {error && <div className="error-message" role="alert">{errorMessage(error)}</div>}
         {saved && <p className="success-message" role="status"><Icon name="check" size={16} /> {t('reviewSaved')}</p>}
-        <button className="button primary" type="submit" disabled={busy || baselineBusy}>
+        <button className="button primary" type="submit" disabled={busy}>
           {busy ? <span className="spinner" /> : <Icon name="check" size={17} />}
           {t(busy ? 'savingReview' : 'saveReview')}
         </button>

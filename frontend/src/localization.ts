@@ -60,7 +60,7 @@ export function useLanguageState() {
     if (['vision-llm-v1', 'vision-llm-burst-v1', 'vision-llm-v2', 'vision-llm-burst-v2', 'vision-llm-daily-v1'].includes(record.analyzer_version)) {
       if (check.category === 'signal' || check.category === 'scene') {
         if (check.explanation === 'Scene comparison requires an approved baseline. Camera movement was not assessed.') {
-          return t('visionBaselineRequired')
+          return t('visionPreviousCaptureUnavailable')
         }
         if (check.explanation === 'Previous-day snapshot unavailable. Camera movement was not assessed.') {
           return t('visionPreviousDayUnavailable')
