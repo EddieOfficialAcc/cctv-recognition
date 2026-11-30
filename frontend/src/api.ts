@@ -5,7 +5,7 @@ export type ReviewStatus = 'new' | 'acknowledged' | 'false_positive'
 export type Outcome = 'flagged' | 'needs_review'
 export type Region = 'Hong Kong' | 'Macau'
 
-export type ErrorCode = 'rulesConflictError' | 'rulesValidationError' | 'rulesStorageError' | 'scheduleConflictError' | 'scheduleValidationError' | 'aiConfigurationError' | 'aiStorageError' | 'batchStorageError' | 'batchExclusionAmbiguous' | 'batchAlreadyRunning' | 'batchNoRecorders' | 'batchNoCaptureChannels' | 'batchStopConflict' | 'snapshotConfigurationError' | 'requestError' | 'storageError' | 'analysisError' | 'validationError' | 'notFoundError' |
+export type ErrorCode = 'visionConflict' | 'rulesConflictError' | 'rulesValidationError' | 'rulesStorageError' | 'scheduleConflictError' | 'scheduleValidationError' | 'aiConfigurationError' | 'aiStorageError' | 'batchStorageError' | 'batchExclusionAmbiguous' | 'batchAlreadyRunning' | 'batchNoRecorders' | 'batchNoCaptureChannels' | 'batchStopConflict' | 'snapshotConfigurationError' | 'requestError' | 'storageError' | 'analysisError' | 'validationError' | 'notFoundError' |
   'responseError' | 'fileTypeError' | 'fileSizeError' | 'imageCorruptError' | 'resolutionError' | 'animatedError'
 
 export class ApiError extends Error {
@@ -271,6 +271,7 @@ async function request<T>(
       if (response.status === 422) code = 'rulesValidationError'
       if (response.status === 503) code = 'rulesStorageError'
     }
+    if (url === '/api/vision-config' && response.status === 409) code = 'visionConflict'
     if (response.status === 422) {
       if (message.includes('supported') && code === 'validationError') code = 'fileTypeError'
       else if (message.includes('10 MB')) code = 'fileSizeError'
@@ -338,6 +339,29 @@ export function saveCheckingRules(values: RuleValues, revision: number) {
   return request('/api/checking-rules', isRulesPage, {
     method: 'PUT', headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
     body: JSON.stringify({ ...values, revision }),
+  })
+}
+
+export interface VisionConfig {
+  endpoint: string
+  deployment: string
+  configured: boolean
+  revision: number
+}
+
+function isVisionConfig(value: unknown): value is VisionConfig {
+  return isObject(value) && typeof value.endpoint === 'string' && typeof value.deployment === 'string' &&
+    typeof value.configured === 'boolean' && Number.isInteger(value.revision) && Number(value.revision) >= 0
+}
+
+export function fetchVisionConfig(signal: AbortSignal) {
+  return request('/api/vision-config', isVisionConfig, { signal, cache: 'no-store' })
+}
+
+export function saveVisionConfig(values: { endpoint: string; deployment: string; api_key: string | null; revision: number }) {
+  return request('/api/vision-config', isVisionConfig, {
+    method: 'PUT', headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+    body: JSON.stringify(values),
   })
 }
 

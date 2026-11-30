@@ -197,11 +197,25 @@ Keep the SSH terminal open; enter its password interactively. Inside Docker,
 
 ## Screenshot recognition & records
 
-Configure `VISION_API_KEY` in `backend\.env` with a rotated key. Set
-`VISION_ENDPOINT` and `VISION_DEPLOYMENT` there as needed. The backend uses the
-OpenAI-compatible chat completions API and requires the deployment to support
-image inputs and JSON responses. Never put the key in frontend code or commit it
-to Git.
+Use **LLM API settings** below **Automatic AI checks** to configure the shared
+HTTPS endpoint, model or deployment, and API key. The backend uses the
+OpenAI-compatible chat completions API and requires image inputs and JSON
+responses. Choose `gpt-6.2-sol`, `gpt-6-luna`, or enter another model or
+deployment name. Availability and compatibility depend on the configured
+provider. Changes apply to new analyses, not requests already in progress.
+The key is never returned to the browser. Changing the endpoint requires a new
+key, to prevent forwarding the previous key to another service.
+
+The settings and any key entered in the UI are stored unencrypted in
+`vision-config.sqlite3` under `SCHEDULED_INSPECTION_SNAPSHOT_DIR` on the backend
+host. Restrict access to that directory, its backups, and the backend account;
+on Windows ensure its inherited ACL permits only trusted administrators and
+the service account. All authenticated users can change these shared settings.
+Multiple backend deployments need the same protected, persistent directory to
+share settings. Environment variables `VISION_API_KEY`, `VISION_ENDPOINT`, and
+`VISION_DEPLOYMENT` in `backend\.env` remain the initial defaults; a saved UI
+configuration takes precedence, with the environment key used if no key was
+saved. Never commit keys to Git.
 
 Each upload sends the image, any additional burst frames, and the matching
 approved baseline (if present) to the configured vision service. Confirm your

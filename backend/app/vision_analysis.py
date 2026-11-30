@@ -14,6 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError, m
 
 from app.checking_rules import CheckingRuleDefaults, RuleValues, RulesStorageError, load_checking_rules
 from app.recognition_models import RecognitionCheck
+from app.vision_config import VisionConfigError, vision_store
 
 logger = logging.getLogger(__name__)
 HONG_KONG = timezone(timedelta(hours=8))
@@ -45,7 +46,17 @@ def _retry_after(value: str | None) -> float | None:
 class VisionSettings(CheckingRuleDefaults):
     endpoint: str = "https://dify-ai-llm.services.ai.azure.com/openai/v1"
     deployment: str = Field(default="gpt-6.2-sol", min_length=1)
-    api_key: SecretStr = Field(min_length=1)
+    api_key: SecretStr = SecretStr("")
+
+
+def load_vision_settings() -> VisionSettings:
+    defaults = VisionSettings()
+    saved = vision_store().get()
+    if saved is not None:
+        return VisionSettings(endpoint=saved.endpoint, deployment=saved.deployment,
+                              api_key=saved.api_key if saved.api_key is not None else defaults.api_key,
+                              drift_seconds=defaults.drift_seconds)
+    return defaults
 
 
 class LocalizedExplanation(BaseModel):
@@ -245,8 +256,10 @@ def analyze(
     burst_duration_seconds: float | None, *, previous_capture: bytes | None = None, daily: bool = False,
 ) -> list[RecognitionCheck]:
     try:
-        settings = VisionSettings()
-    except ValidationError as error:
+        settings = load_vision_settings()
+        if not settings.api_key.get_secret_value().strip():
+            raise AnalysisError("Vision analysis is not configured.")
+    except (ValidationError, VisionConfigError) as error:
         logger.error("Vision analysis configuration is invalid (%s).", type(error).__name__)
         raise AnalysisError("Vision analysis is not configured.") from None
     try:

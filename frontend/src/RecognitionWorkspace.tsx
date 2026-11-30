@@ -13,6 +13,7 @@ import { SnapshotWorker } from './components/SnapshotWorker'
 import { UploadDialog } from './components/UploadDialog'
 import { MonitoringOverview } from './components/MonitoringOverview'
 import { CheckingRules } from './components/CheckingRules'
+import { VisionConfiguration } from './components/VisionConfiguration'
 import { Brand } from './components/Brand'
 import { useLocale } from './localization'
 import { isLanguage } from './messages'
@@ -20,7 +21,7 @@ import { isLanguage } from './messages'
 const viewLabels = {
   overview: 'monitoringOverview', rules: 'checkingRules',
   records: 'recognitionRecords', configuration: 'cameraConfiguration',
-  reports: 'inspectionReports', worker: 'snapshotWorker',
+  reports: 'inspectionReports', worker: 'snapshotWorker', vision: 'visionSettings',
 } as const
 
 export function RecognitionWorkspace({ apiStatus, onLogout }: { apiStatus: string; onLogout: () => void }) {
@@ -162,7 +163,7 @@ export function RecognitionWorkspace({ apiStatus, onLogout }: { apiStatus: strin
       <nav aria-label={t('mainNavigation')}>
         {([
           ['overview', 'grid'], ['reports', 'file'], ['records', 'shield'],
-          ['rules', 'sliders'], ['configuration', 'camera'], ['worker', 'clock'],
+          ['rules', 'sliders'], ['configuration', 'camera'], ['worker', 'clock'], ['vision', 'sliders'],
         ] as const).map(([item, icon]) => <a key={item} className={`nav-item${view === item ? ' active' : ''}`} href="#main-content"
           aria-current={view === item ? 'page' : undefined} title={t(viewLabels[item])}
           onClick={() => {
@@ -220,6 +221,7 @@ export function RecognitionWorkspace({ apiStatus, onLogout }: { apiStatus: strin
           onManualCapture={() => openReports(undefined, 'capture')}
           onCameras={() => setView('configuration')} onRecords={() => setView('records')} /> :
           view === 'rules' ? <CheckingRules /> :
+          view === 'vision' ? <VisionConfiguration /> :
           view === 'configuration' ? <CameraConfiguration /> : view === 'reports' ? <InspectionReports onSelect={setSelected} onSchedules={() => setView('worker')} initialBatch={reportBatch} initialTab={reportTab} /> :
           view === 'worker' ? <SnapshotWorker onOpenReports={batch => openReports(batch, 'capture')} /> : <>
         <div className="page-heading">

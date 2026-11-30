@@ -9,14 +9,17 @@ from pydantic import BaseModel, Field, ValidationError
 from app.auth import require_user
 from app.recorder import RecorderSettings
 from app.snapshot_analysis import AnalysisPage, AnalysisQueue, AnalysisStatus, QueueError, QueueSettings
-from app.vision_analysis import VisionSettings
+from app.vision_analysis import load_vision_settings
+from app.vision_config import VisionConfigError
 
 logger = logging.getLogger(__name__)
 
 
 def vision_configured() -> bool:
     try:
-        return bool(VisionSettings().api_key.get_secret_value().strip())
+        return bool(load_vision_settings().api_key.get_secret_value().strip())
+    except VisionConfigError:
+        raise HTTPException(503, "Vision configuration storage unavailable.") from None
     except ValidationError:
         return False
 
