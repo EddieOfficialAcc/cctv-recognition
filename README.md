@@ -79,7 +79,8 @@ Dahua or Hikvision. This selection does not change scheduled checks. Use
 backend must stay running; `SNAPSHOT_ANALYSIS_WORKER_ENABLED=false` disables
 both its AI worker and scheduler. Manual batches and scheduled checks save JPEGs
 and reports under `camera-snapshots/batches` (or
-`SCHEDULED_INSPECTION_SNAPSHOT_DIR`). The automatic analysis setting controls
+`SCHEDULED_INSPECTION_SNAPSHOT_DIR`) on the backend host. Sharing a SQL Server
+database does not share these files between backend deployments. The automatic analysis setting controls
 AI review of future manual batches; scheduled reviews queue analysis. A
 single-camera capture in **Camera configuration** is archived separately and
 can also be downloaded in the browser.

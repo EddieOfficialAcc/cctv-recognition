@@ -265,6 +265,13 @@ test('inspection reports exposes bulk capture and run selection in all locales',
       assert.ok(defaultView.includes(capture), 'manual capture is available on the default view')
       assert.ok(defaultView.includes(schedule))
       assert.ok(defaultView.includes(results))
+      const storageReminders = {
+        en: 'Sharing a database does not share these files.',
+        'zh-Hant': '共用資料庫不會共用這些檔案。',
+        'zh-Hans': '共享数据库不会共享这些文件。',
+      }
+      assert.match(defaultView, /<p class="inspection-storage-reminder">[^<]*camera-snapshots\/batches/)
+      assert.ok(defaultView.includes(storageReminders[language]))
       assert.match(defaultView, /Dahua/)
       assert.match(defaultView, /Hikvision/)
       const progress = renderToStaticMarkup(React.createElement(Provider, null,

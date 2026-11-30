@@ -207,6 +207,7 @@ h1 { font-size: 29px; font-weight: 650; color: #172b43; letter-spacing: -.8px; l
 .inspection-action .button { margin-top: auto; }
 .inspection-start-error { margin-bottom: 20px; }
 .inspection-results-heading { margin-bottom: 10px; }
+.inspection-results-heading .inspection-storage-reminder { font-size: 12px; }
 .report-tabs { display: flex; gap: 24px; border-bottom: 1px solid #dfe6ee; margin-bottom: 20px; }
 .report-tabs [role="tab"] { padding: 12px 2px; margin-bottom: -1px; border-bottom: 2px solid transparent; background: none; font-size: 13px; font-weight: 600; color: #65758a; }
 .report-tabs [aria-selected="true"] { border-color: #a71f36; color: #a71f36; }

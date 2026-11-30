@@ -199,7 +199,9 @@ export function InspectionReports({ onSelect, onSchedules, initialBatch, initial
       </div>
     </section>
     {startError && <div className="error-message inspection-start-error" role="alert">{errorMessage(startError)}</div>}
-    <div className="inspection-results-heading"><h2>{t('inspectionResultsTitle')}</h2><p>{t('inspectionResultsHint')}</p></div>
+    <div className="inspection-results-heading"><h2>{t('inspectionResultsTitle')}</h2><p>{t('inspectionResultsHint')}</p>
+      <p className="inspection-storage-reminder">{t('batchStorageReminder')}</p>
+    </div>
     <div className="report-tabs" role="tablist" aria-label={t('reportViews')}>
       {(['capture', 'analysis'] as const).map(value => <button key={value} type="button" role="tab"
         id={`inspection-tab-${value}`} aria-controls={`inspection-panel-${value}`}
