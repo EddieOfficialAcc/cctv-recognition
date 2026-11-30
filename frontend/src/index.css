@@ -288,7 +288,7 @@ select { padding-right: 28px; cursor: pointer; }
 .report-filters label:last-child { flex: 1; min-width: 220px; }
 .text-button { border: none; background: none; color: #a11b32; font-size: 11px; padding: 8px; }
 .table-container { overflow-x: auto; min-height: 290px; }
-.recognition-table { position: relative; max-height: min(60vh, 640px); overflow: auto; }
+.recognition-table { position: relative; max-height: 60dvh; overflow: auto; }
 .recognition-table th { position: sticky; top: 0; z-index: 1; background: #f8fafc; }
 @media (min-width: 951px) and (min-height: 800px) {
   .records-workspace { height: 100dvh; display: flex; flex-direction: column; }
@@ -303,7 +303,7 @@ select { padding-right: 28px; cursor: pointer; }
   .records-main .workspace-footer { margin-top: 12px; }
   .recognition-panel { flex: 1 0 0; min-height: min-content; display: flex; flex-direction: column; }
   .recognition-panel > :not(.recognition-table) { flex-shrink: 0; }
-  .recognition-table { flex: 1 1 0; min-height: 120px; max-height: none; }
+  .recognition-table { flex: 1 1 0; min-height: max(290px, 60dvh); max-height: none; }
 }
 table { width: 100%; border-collapse: collapse; text-align: left; white-space: nowrap; }
 thead { background: #f8fafc; }
