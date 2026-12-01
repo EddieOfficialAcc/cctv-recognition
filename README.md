@@ -261,8 +261,32 @@ has INSERT permission on `dbo.auth_users`):
 Enter and confirm a password of 12–256 characters at the prompts. Usernames are
 case-insensitive and allow ASCII letters, numbers, `.`, `_` and `-` (1–64
 characters). The command stores a salted scrypt hash, not the password. There
-is no self-service registration or password reset. To disable an account, set
-`is_active` to `0`; its existing sessions will immediately stop working.
+is no self-service registration or password reset. New accounts are standard
+users by default.
+
+#### User management and roles
+
+Before deploying this update, re-run `python -m app.schema` from `backend/`
+using the schema-administration database login. No new tables are needed:
+the additive migration adds `is_superuser BIT NOT NULL DEFAULT 0` to
+`dbo.auth_users`. On this first migration only, the existing `admin` account
+is promoted to superuser; subsequent schema runs preserve role changes.
+For a fresh installation, create `admin` using the command above and have a
+database administrator explicitly grant the initial role:
+
+```sql
+UPDATE dbo.auth_users SET is_superuser = 1 WHERE username = 'admin' AND is_active = 1;
+```
+
+Superusers see **User management** directly below **LLM API settings**.
+They can grant/revoke superuser status and enable/disable other existing
+accounts. Standard users retain access to all pre-existing business workflows;
+this is account-level role management, not per-module permissions.
+All management APIs enforce authorization on the server. Users cannot change
+their own permissions, preventing accidental removal of the last administrator.
+Role/status changes revoke the affected account's sessions, so it must sign in
+again; disabled accounts cannot sign in. Account creation still uses the CLI.
+The top bar displays the current session's username beside Sign out.
 
 Login creates an eight-hour server-side session with an HttpOnly, SameSite=Strict
 browser-session cookie by default (browsers with session restore may retain it).
@@ -282,7 +306,7 @@ Five failed attempts lock an account for
 `dbo.auth_users`, and SELECT, INSERT and DELETE on `dbo.auth_sessions`.
 Account creation additionally needs INSERT on `dbo.auth_users`. Keep schema
 administration privileges separate from the runtime account. The application
-does not provide roles, MFA, audit attribution, distributed IP rate limiting,
+does not provide per-module permissions, MFA, audit attribution, distributed IP rate limiting,
 or account recovery. Restrict access to trusted users and networks.
 
 This idempotent setup creates `dbo.recognition_records` (camera/shop metadata,

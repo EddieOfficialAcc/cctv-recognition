@@ -5,7 +5,7 @@ export type ReviewStatus = 'new' | 'acknowledged' | 'false_positive'
 export type Outcome = 'flagged' | 'needs_review'
 export type Region = 'Hong Kong' | 'Macau'
 
-export type ErrorCode = 'visionConflict' | 'rulesConflictError' | 'rulesValidationError' | 'rulesStorageError' | 'scheduleConflictError' | 'scheduleValidationError' | 'aiConfigurationError' | 'aiStorageError' | 'batchStorageError' | 'batchExclusionAmbiguous' | 'batchAlreadyRunning' | 'batchNoRecorders' | 'batchNoCaptureChannels' | 'batchStopConflict' | 'snapshotConfigurationError' | 'requestError' | 'storageError' | 'analysisError' | 'validationError' | 'notFoundError' |
+export type ErrorCode = 'usersForbidden' | 'usersSelfChange' | 'visionConflict' | 'rulesConflictError' | 'rulesValidationError' | 'rulesStorageError' | 'scheduleConflictError' | 'scheduleValidationError' | 'aiConfigurationError' | 'aiStorageError' | 'batchStorageError' | 'batchExclusionAmbiguous' | 'batchAlreadyRunning' | 'batchNoRecorders' | 'batchNoCaptureChannels' | 'batchStopConflict' | 'snapshotConfigurationError' | 'requestError' | 'storageError' | 'analysisError' | 'validationError' | 'notFoundError' |
   'responseError' | 'fileTypeError' | 'fileSizeError' | 'imageCorruptError' | 'resolutionError' | 'animatedError' | 'deleteCaptureActive'
 
 export class ApiError extends Error {
@@ -247,6 +247,10 @@ async function request<T>(
       response.status === 413 ? 'fileSizeError' :
       response.status === 422 ? 'validationError' : 'requestError'
     if (message === 'Manual snapshot capture is not configured.') code = 'snapshotConfigurationError'
+    if (url.startsWith('/api/users')) {
+      if (response.status === 403) code = 'usersForbidden'
+      if (response.status === 409) code = 'usersSelfChange'
+    }
     if (message === 'Vision analysis is not configured.') code = 'aiConfigurationError'
     if (message === 'AI review storage or configuration unavailable.') code = 'aiStorageError'
     if (message === 'Snapshot batch storage unavailable.') code = 'batchStorageError'
@@ -681,7 +685,42 @@ export function fetchBurstInfo(id: string, signal: AbortSignal) {
     value.duration_seconds >= 1.5 && value.duration_seconds <= 2, { signal })
 }
 
-export async function authRequest(path: 'login' | 'session' | 'logout', body?: { username: string; password: string; remember_me?: boolean }, signal?: AbortSignal) {
+export interface SessionUser {
+  username: string
+  is_superuser: boolean
+}
+
+export interface UserAccount extends SessionUser {
+  id: string
+  is_active: boolean
+}
+
+function isSessionUser(value: unknown): value is SessionUser {
+  return isObject(value) && typeof value.username === 'string' && typeof value.is_superuser === 'boolean'
+}
+
+function isUserAccount(value: unknown): value is UserAccount {
+  return isSessionUser(value) && 'id' in value && typeof value.id === 'string' &&
+    'is_active' in value && typeof value.is_active === 'boolean'
+}
+
+export function fetchUsers(signal: AbortSignal) {
+  return request('/api/users', (value): value is UserAccount[] =>
+    Array.isArray(value) && value.every(isUserAccount), { signal, cache: 'no-store' })
+}
+
+export function saveUserPermissions(user: UserAccount) {
+  return request(`/api/users/${encodeURIComponent(user.id)}`, isUserAccount, {
+    method: 'PUT', headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+    body: JSON.stringify({ is_active: user.is_active, is_superuser: user.is_superuser }),
+  })
+}
+
+type LoginBody = { username: string; password: string; remember_me?: boolean }
+
+export function authRequest(path: 'session', body?: undefined, signal?: AbortSignal): Promise<SessionUser>
+export function authRequest(path: 'login' | 'logout', body?: LoginBody, signal?: AbortSignal): Promise<void>
+export async function authRequest(path: 'login' | 'session' | 'logout', body?: LoginBody, signal?: AbortSignal): Promise<SessionUser | void> {
   const response = await fetch(`/api/auth/${path}`, {
     method: path === 'session' ? 'GET' : 'POST',
     headers: path === 'session' ? undefined : { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
@@ -692,6 +731,10 @@ export async function authRequest(path: 'login' | 'session' | 'logout', body?: {
   const value: unknown = await response.json()
   if (!isObject(value) || (path === 'logout' ? value.status !== 'ok' : typeof value.username !== 'string')) {
     throw new AuthError(0)
+  }
+  if (path === 'session') {
+    if (!isSessionUser(value)) throw new AuthError(0)
+    return value
   }
 }
 

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import {
   authRequest, categoryKeys, checkKeys, deleteRecords, fetchRecords, outcomeKeys, regionKeys, reviewKeys,
-  type RecognitionPage, type RecognitionRecord,
+  type RecognitionPage, type RecognitionRecord, type SessionUser,
 } from './api'
 import { EvidenceImage } from './components/EvidenceImage'
 import { Dialog } from './components/Dialog'
@@ -13,6 +13,7 @@ import { SnapshotWorker } from './components/SnapshotWorker'
 import { MonitoringOverview } from './components/MonitoringOverview'
 import { CheckingRules } from './components/CheckingRules'
 import { VisionConfiguration } from './components/VisionConfiguration'
+import { UserManagement } from './components/UserManagement'
 import { Brand } from './components/Brand'
 import { useLocale } from './localization'
 import { isLanguage } from './messages'
@@ -23,10 +24,10 @@ import { cameraLabel } from './recordCamera'
 const viewLabels = {
   overview: 'monitoringOverview', rules: 'checkingRules',
   records: 'recognitionRecords', configuration: 'cameraConfiguration',
-  reports: 'inspectionReports', worker: 'snapshotWorker', vision: 'visionSettings',
+  reports: 'inspectionReports', worker: 'snapshotWorker', vision: 'visionSettings', users: 'userManagement',
 } as const
 
-export function RecognitionWorkspace({ apiStatus, onLogout }: { apiStatus: string; onLogout: () => void }) {
+export function RecognitionWorkspace({ apiStatus, user, onLogout }: { apiStatus: string; user: SessionUser; onLogout: () => void }) {
   const { language, setLanguage, storageError, t, formatDate, errorMessage, checkExplanation } = useLocale()
   const [data, setData] = useState<RecognitionPage | null>(null)
   const [loading, setLoading] = useState(true)
@@ -158,8 +159,8 @@ export function RecognitionWorkspace({ apiStatus, onLogout }: { apiStatus: strin
       <nav aria-label={t('mainNavigation')}>
         {([
           ['overview', 'grid'], ['reports', 'file'], ['records', 'shield'],
-          ['rules', 'sliders'], ['configuration', 'camera'], ['worker', 'clock'], ['vision', 'sliders'],
-        ] as const).map(([item, icon]) => <a key={item} className={`nav-item${view === item ? ' active' : ''}`} href="#main-content"
+          ['rules', 'sliders'], ['configuration', 'camera'], ['worker', 'clock'], ['vision', 'sliders'], ['users', 'shield'],
+        ] as const).filter(([item]) => item !== 'users' || user.is_superuser).map(([item, icon]) => <a key={item} className={`nav-item${view === item ? ' active' : ''}`} href="#main-content"
           aria-current={view === item ? 'page' : undefined} title={t(viewLabels[item])}
           onClick={() => {
             if (item === 'reports') { setReportBatch(undefined); setReportTab('snapshots') }
@@ -185,6 +186,9 @@ export function RecognitionWorkspace({ apiStatus, onLogout }: { apiStatus: strin
           <div className="breadcrumb"><span>{t('operations')}</span><Icon name="chevron" size={14} /><strong>{t(viewLabels[view])}</strong></div>
         </div>
         <div className="topbar-actions">
+        <span className="signed-in-user" title={t('signedInAs', { username: user.username })}>
+          <Icon name="shield" size={16} /><span>{user.username}</span>
+        </span>
         <button className="text-button" onClick={() => {
           setLogoutError(false)
           void authRequest('logout').then(onLogout).catch(error => {
@@ -217,6 +221,7 @@ export function RecognitionWorkspace({ apiStatus, onLogout }: { apiStatus: strin
           onCameras={() => setView('configuration')} onRecords={() => setView('records')} /> :
           view === 'rules' ? <CheckingRules /> :
           view === 'vision' ? <VisionConfiguration /> :
+          view === 'users' && user.is_superuser ? <UserManagement currentUsername={user.username} /> :
           view === 'configuration' ? <CameraConfiguration /> : view === 'reports' ? <InspectionReports onSelect={setSelected} onSchedules={() => setView('worker')} initialBatch={reportBatch} initialTab={reportTab} /> :
           view === 'worker' ? <SnapshotWorker onOpenReports={batch => openReports(batch, 'capture')} /> : <>
         <div className="page-heading">

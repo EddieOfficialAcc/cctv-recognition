@@ -1,11 +1,11 @@
 import { useState } from 'react'
-import { authRequest, AuthError } from '../api'
+import { authRequest, AuthError, type SessionUser } from '../api'
 import { useLocale } from '../localization'
 import { isLanguage } from '../messages'
 import { Icon } from './Icon'
 import { Brand } from './Brand'
 
-export function LoginScreen({ onLogin, sessionError }: { onLogin: () => void; sessionError: boolean }) {
+export function LoginScreen({ onLogin, sessionError }: { onLogin: (user: SessionUser) => void; sessionError: boolean }) {
   const { language, setLanguage, storageError, t } = useLocale()
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
@@ -40,8 +40,8 @@ export function LoginScreen({ onLogin, sessionError }: { onLogin: () => void; se
         <form className="login-form" onSubmit={event => {
           event.preventDefault()
           setPending(true); setError(null); setInitialError(false)
-          void authRequest('login', { username, password, remember_me: rememberMe }).then(() => {
-            setPassword(''); onLogin()
+          void authRequest('login', { username, password, remember_me: rememberMe }).then(() => authRequest('session')).then(profile => {
+            setPassword(''); onLogin(profile)
           }).catch(cause => {
             if (!(cause instanceof AuthError && cause.status === 401)) console.error('Login request failed:', cause)
             setError(cause instanceof AuthError && cause.status === 401 ? 'invalid' : 'unavailable')

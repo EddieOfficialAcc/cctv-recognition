@@ -87,6 +87,9 @@ class AuthApiTest(unittest.TestCase):
         self.client = TestClient(app)
         self.addCleanup(self.client.close)
         self.headers = {"X-Requested-With": "XMLHttpRequest"}
+        settings = patch("app.auth.AuthSettings", return_value=SimpleNamespace(cookie_secure=True))
+        settings.start()
+        self.addCleanup(settings.stop)
 
     def test_recognition_and_evidence_require_session(self):
         self.assertEqual(self.client.get("/api/recognitions").status_code, 401)
@@ -98,6 +101,7 @@ class AuthApiTest(unittest.TestCase):
     def test_login_session_and_logout(self):
         with patch("app.auth.authenticate", return_value="secret-token"), \
              patch("app.auth.session_user", return_value="operator"), \
+             patch("app.auth.user_profile", return_value=auth.SessionUser(username="operator", is_superuser=False)), \
              patch("app.auth.delete_session") as delete:
             login = self.client.post("/api/auth/login", headers=self.headers, json={"username": "Operator", "password": "password"})
             self.assertEqual(login.status_code, 200)
@@ -105,7 +109,7 @@ class AuthApiTest(unittest.TestCase):
             self.assertIn("SameSite=strict", login.headers["set-cookie"])
             self.assertIn("Secure", login.headers["set-cookie"])
             self.client.cookies.set(auth.COOKIE_NAME, "secret-token")
-            self.assertEqual(self.client.get("/api/auth/session").json(), {"username": "operator"})
+            self.assertEqual(self.client.get("/api/auth/session").json(), {"username": "operator", "is_superuser": False})
             self.assertEqual(self.client.post("/api/auth/logout").status_code, 403)
             self.assertEqual(self.client.post("/api/auth/logout", headers=self.headers).status_code, 200)
             delete.assert_called_once_with("secret-token")
@@ -156,7 +160,8 @@ class AuthApiTest(unittest.TestCase):
     def test_cross_site_write_is_rejected_even_with_session(self):
         self.client.cookies.set(auth.COOKIE_NAME, "secret-token")
         with patch("app.auth.session_user", return_value="operator") as session_user:
-            response = self.client.post("/api/recognitions", data={})
+            response = self.client.put("/api/users/00000000-0000-0000-0000-000000000001",
+                                       json={"is_active": True, "is_superuser": False})
         self.assertEqual(response.status_code, 403)
         session_user.assert_not_called()
 
@@ -164,7 +169,7 @@ class AuthApiTest(unittest.TestCase):
         sessions = {}
         user = SimpleNamespace(
             id="user-id", password_hash=auth.hash_password("correct password"),
-            username="operator", is_active=True, failed_attempts=0, locked_until=None,
+            username="operator", is_superuser=False, is_active=True, failed_attempts=0, locked_until=None,
         )
         connection = MagicMock()
         cursor = connection.cursor.return_value
@@ -192,7 +197,7 @@ class AuthApiTest(unittest.TestCase):
             )
             self.assertEqual(login.status_code, 200)
             self.assertIn("Max-Age=2592000", login.headers["set-cookie"])
-            self.assertEqual(self.client.get("/api/auth/session").json(), {"username": "operator"})
+            self.assertEqual(self.client.get("/api/auth/session").json(), {"username": "operator", "is_superuser": False})
             evidence_path = "/api/recognitions/00000000-0000-0000-0000-000000000001/evidence"
             self.assertEqual(self.client.get(evidence_path).content, b"image")
             self.assertEqual(self.client.post("/api/auth/logout", headers=self.headers).status_code, 200)

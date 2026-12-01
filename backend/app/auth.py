@@ -174,6 +174,34 @@ class LoginRequest(BaseModel):
     remember_me: bool = Field(default=False, strict=True)
 
 
+class SessionUser(BaseModel):
+    username: str
+    is_superuser: bool
+
+
+def user_profile(username: str) -> SessionUser:
+    try:
+        with closing(connect(DatabaseSettings())) as connection:
+            with closing(connection.cursor()) as cursor:
+                row = cursor.execute(
+                    "SELECT username, is_superuser FROM dbo.auth_users WHERE username = ? AND is_active = 1",
+                    username,
+                ).fetchone()
+    except (pyodbc.Error, ValidationError) as error:
+        logger.error("User profile lookup failed (%s).", type(error).__name__)
+        raise HTTPException(503, "Authentication storage unavailable.") from None
+    if row is None:
+        raise HTTPException(401, "Authentication required.")
+    return SessionUser(username=str(row.username), is_superuser=bool(row.is_superuser))
+
+
+def require_superuser(username: str = Depends(require_user)) -> SessionUser:
+    user = user_profile(username)
+    if not user.is_superuser:
+        raise HTTPException(403, "Superuser access required.")
+    return user
+
+
 router = APIRouter(prefix="/api/auth", tags=["authentication"])
 
 
@@ -198,9 +226,9 @@ def login(body: LoginRequest, request: Request, response: Response) -> dict[str,
 
 
 @router.get("/session")
-def session(response: Response, username: str = Depends(require_user)) -> dict[str, str]:
+def session(response: Response, username: str = Depends(require_user)) -> SessionUser:
     response.headers["Cache-Control"] = "no-store"
-    return {"username": username}
+    return user_profile(username)
 
 
 @router.post("/logout")

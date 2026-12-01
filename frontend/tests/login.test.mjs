@@ -48,6 +48,10 @@ test('login API sends the selected remember-me value and keeps authentication er
       }
       await authRequest('login', { username: 'operator', password: 'test-password', remember_me })
     }
+    globalThis.fetch = async () => Response.json({ username: 'operator', is_superuser: false })
+    assert.deepEqual(await authRequest('session'), { username: 'operator', is_superuser: false })
+    globalThis.fetch = async () => Response.json({ username: 'operator' })
+    await assert.rejects(authRequest('session'), error => error instanceof AuthError && error.status === 0)
     globalThis.fetch = async () => new Response(null, { status: 401 })
     await assert.rejects(authRequest('login', { username: 'operator', password: 'wrong', remember_me: true }),
       error => error instanceof AuthError && error.status === 401)

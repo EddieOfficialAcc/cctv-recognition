@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { LoginScreen } from './components/LoginScreen'
-import { authRequest, AuthError } from './api'
+import { authRequest, AuthError, type SessionUser } from './api'
 import { useLocale } from './localization'
 import { translate } from './messages'
 import { RecognitionWorkspace } from './RecognitionWorkspace'
@@ -11,6 +11,7 @@ function App() {
   const [apiStatus, setApiStatus] = useState<ApiStatus>('checking')
   const [authState, setAuthState] = useState<'checking' | 'login' | 'workspace'>('checking')
   const [sessionError, setSessionError] = useState(false)
+  const [user, setUser] = useState<SessionUser | null>(null)
   const { language } = useLocale()
 
   useEffect(() => {
@@ -19,7 +20,9 @@ function App() {
 
   useEffect(() => {
     const controller = new AbortController()
-    void authRequest('session', undefined, controller.signal).then(() => setAuthState('workspace')).catch(error => {
+    void authRequest('session', undefined, controller.signal).then(profile => {
+      setUser(profile); setAuthState('workspace')
+    }).catch(error => {
       if (controller.signal.aborted) return
       if (!(error instanceof AuthError && error.status === 401)) {
         console.error('Session check failed:', error)
@@ -31,7 +34,7 @@ function App() {
   }, [])
 
   useEffect(() => {
-    function expired() { setAuthState('login') }
+    function expired() { setUser(null); setAuthState('login') }
     window.addEventListener('cctv-session-expired', expired)
     return () => window.removeEventListener('cctv-session-expired', expired)
   }, [])
@@ -66,9 +69,9 @@ function App() {
   }, [])
 
   if (authState === 'checking') return <main className="login-loading" role="status">{translate(language, 'loginChecking')}</main>
-  return authState === 'workspace'
-    ? <RecognitionWorkspace apiStatus={apiStatus} onLogout={() => setAuthState('login')} />
-    : <LoginScreen sessionError={sessionError} onLogin={() => { setSessionError(false); setAuthState('workspace') }} />
+  return authState === 'workspace' && user
+    ? <RecognitionWorkspace apiStatus={apiStatus} user={user} onLogout={() => { setUser(null); setAuthState('login') }} />
+    : <LoginScreen sessionError={sessionError} onLogin={profile => { setUser(profile); setSessionError(false); setAuthState('workspace') }} />
 }
 
 export default App

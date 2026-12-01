@@ -515,6 +515,10 @@ textarea { resize: vertical; min-height: 85px; }
   .snapshot-report-metadata p:first-child { grid-column: auto; }
 }
 .sidebar-hidden .workspace { margin-left: 0; }
+.signed-in-user { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 12px; }
+.signed-in-user > span { max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.user-table { min-height: 0; }
+.user-table table { min-width: 560px; }
 .stat-detail, .cell-subtitle, .camera-cell > div:last-child > span, .table-footer,
 .workspace-footer, .empty-state p, .muted, .field-hint, .optional, .analyzer-label,
 .record-id, .evidence-caption { color: #65758a; }

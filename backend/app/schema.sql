@@ -12,6 +12,13 @@ BEGIN
         created_at DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME()
     );
 END;
+IF COL_LENGTH(N'dbo.auth_users', N'is_superuser') IS NULL
+BEGIN
+    ALTER TABLE dbo.auth_users ADD is_superuser BIT NOT NULL
+        CONSTRAINT DF_auth_users_is_superuser DEFAULT 0 WITH VALUES;
+    -- Bootstrap only during the first role migration; never undo later role changes.
+    EXEC(N'UPDATE dbo.auth_users SET is_superuser = 1 WHERE username = ''admin'';');
+END;
 IF OBJECT_ID(N'dbo.auth_sessions', N'U') IS NULL
 BEGIN
     CREATE TABLE dbo.auth_sessions (
