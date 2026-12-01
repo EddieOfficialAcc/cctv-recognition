@@ -11,7 +11,7 @@ from pydantic import ValidationError
 from app.auth import require_user
 from app import recognition_repository as repository
 from app.recognition_models import (
-    RecognitionPage, RecognitionRecord, Region, ReviewStatus, ReviewUpdate,
+    RecognitionPage, RecognitionRecord, Region, ReviewHistoryPage, ReviewStatus, ReviewUpdate,
 )
 from app.recorder import RecorderSettings
 from app.snapshot_analysis import AnalysisQueue, QueueError
@@ -123,9 +123,24 @@ def recognition_burst_frame(record_id: UUID, frame_index: Annotated[int, Path(ge
     )
 
 
+@router.get("/{record_id}/review-history", response_model=ReviewHistoryPage)
+def recognition_review_history(
+    record_id: UUID, response: Response,
+    page: Annotated[int, Query(ge=1)] = 1,
+    page_size: Annotated[int, Query(ge=1, le=100)] = 20,
+) -> ReviewHistoryPage:
+    response.headers["Cache-Control"] = "no-store"
+    history = repository.list_review_history(record_id, page, page_size)
+    if history is None:
+        raise HTTPException(404, "Recognition record not found.")
+    return history
+
+
 @router.patch("/{record_id}/review", response_model=RecognitionRecord)
-def recognition_review(record_id: UUID, update: ReviewUpdate) -> RecognitionRecord:
-    record = repository.update_review(record_id, update)
+def recognition_review(
+    record_id: UUID, update: ReviewUpdate, username: str = Depends(require_user),
+) -> RecognitionRecord:
+    record = repository.update_review(record_id, update, username)
     if record is None:
         raise HTTPException(404, "Recognition record not found.")
     return record

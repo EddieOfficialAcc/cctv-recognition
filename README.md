@@ -306,7 +306,7 @@ Five failed attempts lock an account for
 `dbo.auth_users`, and SELECT, INSERT and DELETE on `dbo.auth_sessions`.
 Account creation additionally needs INSERT on `dbo.auth_users`. Keep schema
 administration privileges separate from the runtime account. The application
-does not provide per-module permissions, MFA, audit attribution, distributed IP rate limiting,
+does not provide per-module permissions, MFA, system-wide audit logging, distributed IP rate limiting,
 or account recovery. Restrict access to trusted users and networks.
 
 This idempotent setup creates `dbo.recognition_records` (camera/shop metadata,
@@ -323,6 +323,34 @@ tables, not schema administration permissions. If a legacy baseline table
 exists, record deletion also requires DELETE permission on that table.
 Evidence and all three check results are inserted in one transaction; a failed
 save never returns success.
+
+#### Traceable operator reviews
+
+Before deploying the review-attribution update, re-run `python -m app.schema`
+from `backend/` with the schema-administration database login. This adds nullable
+`reviewed_by` to `dbo.recognition_records` and creates
+`dbo.recognition_review_history`. The runtime database login needs SELECT and
+INSERT on the new history table, in addition to its existing recognition-table
+permissions.
+
+Each successful operator-review save records the authenticated session's
+username, server-side UTC save time, selected status and note. The latest
+reviewer is returned with the record and displayed in the record list/detail.
+The history is displayed newest first in the detail drawer, 20 entries per page,
+with times shown in Hong Kong time. Clients cannot supply a reviewer or save
+time. Both the latest review and its history entry are written in one
+transaction; a history-write failure rolls back the review.
+
+Every save appends an entry, including note edits and resets to Unreviewed.
+Resets keep the existing behavior of clearing `reviewed_at`, but their actor and
+save time remain in history. Existing reviews retain their status, note and
+time; their reviewer remains unknown and no fabricated history is backfilled.
+Usernames are stored as historical snapshots, so disabling or removing an
+account does not erase its attribution.
+
+History has no edit/delete API, but deleting a recognition record also deletes
+its history through the foreign-key cascade. This is per-record traceability,
+not an independently retained or tamper-proof compliance audit log.
 
 Schedule camera captures or start a capture from the inspection center, then
 run AI review to create recognition records. Record and capture times are stored

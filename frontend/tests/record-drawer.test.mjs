@@ -19,7 +19,7 @@ test('record drawer localizes new timestamp details and preserves old explanatio
         id: '00000000-0000-0000-0000-000000000001', camera_name: 'CH01', shop_code: 'SHOP',
         region: 'Hong Kong', filename: 'camera.jpg', width: 100, height: 100,
         uploaded_at: '2026-11-24T02:30:00Z', captured_at: '2026-11-24T02:30:00Z',
-        outcome: 'flagged', review_status: 'new', review_note: '', reviewed_at: null,
+        outcome: 'flagged', review_status: 'new', review_note: '', reviewed_at: null, reviewed_by: null,
       }
       function render(analyzer_version, explanation, metadata = {}) {
         const record = { ...base, ...metadata, analyzer_version, checks: [{ category: 'timestamp', status: 'flagged', explanation }] }
@@ -58,6 +58,16 @@ test('record drawer localizes new timestamp details and preserves old explanatio
       const old = render('vision-llm-v1', 'Camera timestamp differs from the supplied capture time by approximately 300 seconds.')
       assert.match(old, /攝影機時間與提供的擷取時間相差約 300 秒/)
       assert.doesNotMatch(old, /AI 讀數/)
+      const attributed = render('vision-llm-v1', 'signal', {
+        review_status: 'acknowledged', reviewed_by: 'admin', reviewed_at: '2026-12-01T01:00:00Z',
+      })
+      assert.match(attributed, /最後儲存者：admin/)
+      assert.match(attributed, /覆核歷史/)
+      const legacy = render('vision-llm-v1', 'signal', {
+        review_status: 'acknowledged', reviewed_at: '2026-12-01T01:00:00Z',
+      })
+      assert.match(legacy, /未記錄覆核者（舊有覆核）/)
+      assert.doesNotMatch(legacy, /最後儲存者：admin/)
       const daily = render('vision-llm-daily-v1', JSON.stringify({
         state: 'readable', reading: '2026-11-24 10:25:00',
         difference_seconds: -300, threshold_seconds: 180, reason: 'outside',
@@ -179,6 +189,99 @@ test('only recognized automatic camera identifiers are separated from the displa
     }
     assert.equal(cameraLabel({ ...record, camera_name: '' }, t), 'Not provided')
   } finally {
+    await server.close()
+  }
+})
+
+test('review saves leave identity to the server and validate paginated history', async () => {
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom' })
+  const oldFetch = globalThis.fetch
+  try {
+    const api = await server.ssrLoadModule('/src/api.ts')
+    const record = {
+      id: 'record-id', shop_code: 'SHOP', camera_name: 'CH01', region: 'Hong Kong', filename: 'camera.jpg',
+      uploaded_at: '2026-12-01T01:00:00Z', captured_at: null, width: 100, height: 100,
+      outcome: 'flagged', review_status: 'acknowledged', review_note: 'Checked',
+      reviewed_at: '2026-12-01T01:01:00Z', reviewed_by: 'operator', analyzer_version: 'vision-llm-v1',
+      checks: ['signal', 'timestamp', 'scene'].map(category => ({ category, status: 'flagged', explanation: 'test' })),
+    }
+    globalThis.fetch = async (url, options) => {
+      assert.equal(url, '/api/recognitions/record-id/review')
+      assert.equal(options.method, 'PATCH')
+      assert.equal(options.headers['X-Requested-With'], 'XMLHttpRequest')
+      assert.deepEqual(JSON.parse(options.body), { status: 'acknowledged', note: 'Checked' })
+      return Response.json(record)
+    }
+    assert.equal((await api.saveReview('record-id', 'acknowledged', 'Checked')).reviewed_by, 'operator')
+    const entry = {
+      id: 'event-id', reviewed_by: 'operator', saved_at: '2026-12-01T01:01:00Z',
+      review_status: 'acknowledged', review_note: 'Checked',
+    }
+    const history = { entries: [entry], page: 2, page_size: 20, total: 21 }
+    const signal = new AbortController().signal
+    globalThis.fetch = async (url, options) => {
+      assert.equal(url, '/api/recognitions/record%2F1/review-history?page=2&page_size=20')
+      assert.equal(options.signal, signal)
+      assert.equal(options.cache, 'no-store')
+      return Response.json(history)
+    }
+    assert.deepEqual(await api.fetchReviewHistory('record/1', 2, signal), history)
+    for (const invalid of [
+      { ...entry, reviewed_by: null }, { ...entry, saved_at: 'bad-date' },
+      { ...entry, review_status: 'not-a-status' },
+    ]) {
+      globalThis.fetch = async () => Response.json({ ...history, entries: [invalid] })
+      await assert.rejects(api.fetchReviewHistory('id', 1, signal), { code: 'responseError' })
+    }
+    globalThis.fetch = async () => Response.json({ detail: 'Storage unavailable' }, { status: 503 })
+    await assert.rejects(api.fetchReviewHistory('id', 1, signal), { code: 'storageError' })
+  } finally {
+    globalThis.fetch = oldFetch
+    await server.close()
+  }
+})
+
+test('review history preserves user text, displays Hong Kong times and localizes history states', async () => {
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom' })
+  const oldStorage = globalThis.localStorage
+  try {
+    const { ReviewHistoryView } = await server.ssrLoadModule('/src/components/ReviewHistory.tsx')
+    const { LocaleContext, useLanguageState } = await server.ssrLoadModule('/src/localization.ts')
+    for (const [language, heading, reset, empty, error] of [
+      ['en', 'Review history', 'Unreviewed', 'No tracked review changes yet.', 'Could not load review history'],
+      ['zh-Hant', '覆核歷史', '尚未覆核', '尚無已追蹤的覆核變更。', '無法載入覆核歷史'],
+      ['zh-Hans', '复核历史', '尚未复核', '暂无已追踪的复核变更。', '无法加载复核历史'],
+    ]) {
+      globalThis.localStorage = { getItem: () => language }
+      function Provider({ children }) {
+        return React.createElement(LocaleContext.Provider, { value: useLanguageState() }, children)
+      }
+      function render(state) {
+        return renderToStaticMarkup(React.createElement(Provider, null,
+          React.createElement(ReviewHistoryView, { state, onRetry() {}, onPage() {} })))
+      }
+      const history = {
+        entries: [{
+          id: 'event', reviewed_by: 'operator.name', saved_at: '2026-12-01T01:02:03Z',
+          review_status: 'new', review_note: 'Original note <script>alert(1)</script>\n原始备注',
+        }],
+        total: 21, page: 1, page_size: 20,
+      }
+      const html = render({ status: 'available', history })
+      assert.ok(html.includes(heading))
+      assert.ok(html.includes(reset))
+      assert.match(html, /operator\.name/)
+      assert.match(html, /09:02:03/)
+      assert.match(html, /dateTime="2026-12-01T01:02:03Z"/)
+      assert.ok(html.includes('Original note &lt;script&gt;alert(1)&lt;/script&gt;\n原始备注'))
+      assert.doesNotMatch(html, /<script>/)
+      assert.ok(render({ status: 'available', history: { ...history, entries: [], total: 0 } }).includes(empty))
+      assert.ok(render({ status: 'error' }).includes(error))
+      assert.match(render({ status: 'loading' }), /role="status"/)
+    }
+  } finally {
+    if (oldStorage === undefined) delete globalThis.localStorage
+    else globalThis.localStorage = oldStorage
     await server.close()
   }
 })

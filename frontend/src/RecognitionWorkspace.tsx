@@ -296,7 +296,8 @@ export function RecognitionWorkspace({ apiStatus, user, onLogout }: { apiStatus:
                         <span className="sr-only">: {t(checkKeys[check.status])}</span>
                       </span>)}</div></td>
                     <td><span className={`badge ${record.outcome}`}>{t(outcomeKeys[record.outcome])}</span></td>
-                    <td><span className={`review-status review-${record.review_status}`}><span />{t(reviewKeys[record.review_status])}</span></td>
+                    <td><span className={`review-status review-${record.review_status}`}><span />{t(reviewKeys[record.review_status])}</span>
+                      {record.reviewed_by && <span className="cell-subtitle">{t('reviewSavedBy', { username: record.reviewed_by })}</span>}</td>
                     <td><div className="record-actions"><button className="row-action" aria-label={t('reviewRecord', { shop: record.shop_code || t('notProvided'), camera })} onClick={() => setSelected(record)}>
                       {t('review')}<Icon name="chevron" size={15} /></button>
                       <button className="row-action" aria-label={t('deleteRecordLabel', { shop: record.shop_code || t('notProvided'), camera })}

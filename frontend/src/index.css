@@ -431,6 +431,11 @@ dd { margin: 7px 0 0; font-size: 12px; color: #546d83; }
 .review-form label { margin-bottom: 16px; }
 textarea { resize: vertical; min-height: 85px; }
 .review-form .button { margin-top: 14px; }
+.review-history-list { list-style: none; padding: 0; margin: 16px 0; }
+.review-history-list > li { padding: 14px 0; border-bottom: 1px solid #e9edf2; }
+.review-history-heading { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+.review-history-heading > strong { min-width: 0; overflow-wrap: anywhere; }
+.review-history-note { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; line-height: 1.7; }
 .success-message { display: flex; align-items: center; gap: 7px; color: #2b9278; font-size: 11px; margin-top: 12px; }
 .record-id { font-size: 9px; color: #a0adbb; margin-top: 25px; padding-top: 15px; border-top: 1px solid #e9edf2; }
 .record-id span { display: block; font-family: monospace; margin-top: 5px; overflow-wrap: anywhere; }

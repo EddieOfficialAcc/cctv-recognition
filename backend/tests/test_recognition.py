@@ -12,7 +12,7 @@ from app.inspection import InvalidScreenshot, MAX_UPLOAD_BYTES, analyze_screensh
 from app.main import app
 from app.auth import require_user
 from app import recognition_repository as repository
-from app.recognition_models import RecognitionCheck, RecognitionRecord
+from app.recognition_models import RecognitionCheck, RecognitionRecord, ReviewHistoryEntry, ReviewHistoryPage, ReviewUpdate
 
 
 def screenshot(color="black", textured=False, format="PNG") -> bytes:
@@ -130,6 +130,7 @@ class RecognitionApiTest(unittest.TestCase):
                 f"/api/recognitions/{record_id}/review", json={"status": "acknowledged", "note": "checked"},
             ).status_code, 404)
             self.assertEqual(update.call_args.args[1].note, "checked")
+            self.assertEqual(update.call_args.args[2], "test-user")
             for body in ({"status": "healthy"}, {"status": "new", "note": "x" * 1001}):
                 self.assertEqual(self.client.patch(f"/api/recognitions/{record_id}/review", json=body).status_code, 422)
 
@@ -164,9 +165,9 @@ class RecognitionApiTest(unittest.TestCase):
         record = make_record()
         updated = record.model_copy(update={
             "review_status": "false_positive", "review_note": "Unlit store, feed working.",
-            "reviewed_at": datetime.now(timezone.utc),
+            "reviewed_at": datetime.now(timezone.utc), "reviewed_by": "test-user",
         })
-        with patch("app.recognition.repository.update_review", return_value=updated):
+        with patch("app.recognition.repository.update_review", return_value=updated) as update:
             response = self.client.patch(
                 f"/api/recognitions/{record.id}/review",
                 json={"status": "false_positive", "note": "Unlit store, feed working."},
@@ -175,6 +176,46 @@ class RecognitionApiTest(unittest.TestCase):
         self.assertEqual(response.json()["review_status"], "false_positive")
         self.assertEqual(response.json()["checks"], [c.model_dump() for c in record.checks])
         self.assertEqual(response.json()["outcome"], "flagged")
+        self.assertEqual(response.json()["reviewed_by"], "test-user")
+        self.assertEqual(update.call_args.args[2], "test-user")
+
+    def test_client_cannot_choose_reviewer_or_review_time(self) -> None:
+        record_id = uuid4()
+        with patch("app.recognition.repository.update_review") as update:
+            for field, value in [("reviewed_by", "admin"), ("saved_at", "2026-01-01T00:00:00Z"),
+                                 ("username", "admin")]:
+                with self.subTest(field=field):
+                    response = self.client.patch(f"/api/recognitions/{record_id}/review",
+                                                 json={"status": "acknowledged", field: value})
+                    self.assertEqual(response.status_code, 422)
+            update.assert_not_called()
+
+    def test_review_history_is_paginated_authenticated_and_not_cached(self) -> None:
+        record_id = uuid4()
+        history = ReviewHistoryPage(entries=[
+            ReviewHistoryEntry(id=uuid4(), reviewed_by="admin", saved_at=datetime.now(timezone.utc),
+                               review_status="acknowledged", review_note="Checked"),
+        ], total=21, page=2, page_size=20)
+        with patch("app.recognition.repository.list_review_history", return_value=history) as listing:
+            response = self.client.get(f"/api/recognitions/{record_id}/review-history?page=2")
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json(), history.model_dump(mode="json"))
+            self.assertEqual(response.headers["cache-control"], "no-store")
+            listing.assert_called_once_with(record_id, 2, 20)
+            for query in ("page=0", "page_size=101"):
+                self.assertEqual(self.client.get(f"/api/recognitions/{record_id}/review-history?{query}").status_code, 422)
+        with patch("app.recognition.repository.list_review_history", return_value=None):
+            self.assertEqual(self.client.get(f"/api/recognitions/{record_id}/review-history").status_code, 404)
+        with patch("app.recognition.repository.list_review_history", side_effect=pyodbc.Error("private details")):
+            response = self.client.get(f"/api/recognitions/{record_id}/review-history")
+            self.assertEqual(response.status_code, 503)
+            self.assertNotIn("private details", response.text)
+        app.dependency_overrides.pop(require_user)
+        self.assertEqual(self.client.get(f"/api/recognitions/{record_id}/review-history").status_code, 401)
+        self.assertEqual(self.client.patch(
+            f"/api/recognitions/{record_id}/review", json={"status": "acknowledged"},
+            headers={"X-Requested-With": "XMLHttpRequest"},
+        ).status_code, 401)
 
 
 class RecognitionRepositoryTest(unittest.TestCase):
@@ -226,7 +267,7 @@ class RecognitionRepositoryTest(unittest.TestCase):
                         else:
                             repository.save_record(record, b"evidence")
                             self.assertEqual(cursor.execute.call_count, 4)
-                            self.assertEqual(len(cursor.execute.call_args_list[0].args), 16)
+                            self.assertEqual(len(cursor.execute.call_args_list[0].args), 17)
                             connection.commit.assert_called_once()
                 self.assertFalse(connection.autocommit)
                 cursor.close.assert_called_once()
@@ -253,17 +294,89 @@ class RecognitionRepositoryTest(unittest.TestCase):
         self.assertNotIn(search, query.args[0])
         self.assertEqual(query.args[1:], (search, search, search, "flagged", "new", "Hong Kong", 20, 20))
 
-    def test_review_changes_only_operator_fields(self) -> None:
-        from app.recognition_models import ReviewUpdate
+    def test_review_and_history_are_saved_atomically_including_resets(self) -> None:
+        for status in ("acknowledged", "new"):
+            with self.subTest(status=status):
+                connection = MagicMock()
+                cursor = connection.cursor.return_value
+                cursor.execute.return_value = cursor
+                record = make_record().model_copy(update={
+                    "review_status": status, "review_note": "verified", "reviewed_by": "test-user",
+                })
+                cursor.fetchone.return_value = (str(record.id),)
+                cursor.fetchall.side_effect = [
+                    [tuple(getattr(record, name) for name in repository.FIELD_NAMES)],
+                    [(str(record.id), c.category, c.status, c.explanation) for c in record.checks],
+                ]
+                with patch("app.recognition_repository.DatabaseSettings"), \
+                     patch("app.recognition_repository.connect", return_value=connection):
+                    result = repository.update_review(
+                        record.id, ReviewUpdate(status=status, note=" verified "), "test-user",
+                    )
+                self.assertEqual(result, record)
+                lock, query, history, _, _ = cursor.execute.call_args_list
+                self.assertIn("UPDLOCK", lock.args[0])
+                self.assertNotIn("outcome =", query.args[0])
+                self.assertNotIn("recognition_checks", query.args[0])
+                self.assertEqual(query.args[1:3], (status, "verified"))
+                self.assertEqual(query.args[4:], ("test-user", str(record.id)))
+                self.assertIn("INSERT INTO dbo.recognition_review_history", history.args[0])
+                self.assertEqual(history.args[2:4], (str(record.id), "test-user"))
+                self.assertIsInstance(history.args[4], datetime)
+                self.assertEqual(history.args[5:], (status, "verified"))
+                self.assertEqual(query.args[3], history.args[4] if status != "new" else None)
+                self.assertFalse(connection.autocommit)
+                connection.commit.assert_called_once()
+                connection.rollback.assert_not_called()
 
+    def test_missing_record_or_history_failure_never_commits_partial_review(self) -> None:
+        for missing in (True, False):
+            with self.subTest(missing=missing):
+                connection = MagicMock()
+                cursor = connection.cursor.return_value
+                cursor.execute.return_value = cursor
+                cursor.fetchone.return_value = None if missing else (str(uuid4()),)
+                if not missing:
+                    cursor.execute.side_effect = [cursor, cursor, pyodbc.Error("history insert failed")]
+                with patch("app.recognition_repository.DatabaseSettings"), \
+                     patch("app.recognition_repository.connect", return_value=connection):
+                    if missing:
+                        self.assertIsNone(repository.update_review(uuid4(), ReviewUpdate(status="new"), "admin"))
+                        self.assertEqual(cursor.execute.call_count, 1)
+                    else:
+                        with self.assertRaises(pyodbc.Error):
+                            repository.update_review(uuid4(), ReviewUpdate(status="acknowledged"), "admin")
+                connection.rollback.assert_called_once()
+                connection.commit.assert_not_called()
+
+    def test_history_binds_record_and_pagination_and_returns_utc_events(self) -> None:
         connection = MagicMock()
-        record = make_record()
-        with patch("app.recognition_repository.DatabaseSettings"):
-            with patch("app.recognition_repository.connect", return_value=connection):
-                with patch("app.recognition_repository.get_record", return_value=record):
-                    repository.update_review(record.id, ReviewUpdate(status="acknowledged", note=" verified "))
-        query = connection.cursor.return_value.execute.call_args
-        self.assertNotIn("outcome =", query.args[0])
-        self.assertNotIn("recognition_checks", query.args[0])
-        self.assertEqual(query.args[1:3], ("acknowledged", "verified"))
-        self.assertIsInstance(query.args[3], datetime)
+        cursor = connection.cursor.return_value
+        cursor.execute.return_value = cursor
+        record_id, event_id = uuid4(), uuid4()
+        saved_at = datetime(2026, 12, 1, 1, 30)
+        cursor.fetchone.side_effect = [(str(record_id),), (21,)]
+        cursor.fetchall.return_value = [(str(event_id), "operator", saved_at, "new", "Reset for another check")]
+        with patch("app.recognition_repository.DatabaseSettings"), \
+             patch("app.recognition_repository.connect", return_value=connection):
+            history = repository.list_review_history(record_id, 2, 20)
+        self.assertEqual((history.page, history.page_size, history.total), (2, 20, 21))
+        self.assertEqual(history.entries[0].reviewed_by, "operator")
+        self.assertEqual(history.entries[0].saved_at, saved_at.replace(tzinfo=timezone.utc))
+        query = cursor.execute.call_args
+        self.assertIn("ORDER BY saved_at DESC, id DESC", query.args[0])
+        self.assertEqual(query.args[1:], (str(record_id), 20, 20))
+
+    def test_legacy_record_has_no_invented_reviewer_or_history(self) -> None:
+        record = make_record().model_copy(update={"review_status": "acknowledged", "reviewed_at": datetime.now(timezone.utc)})
+        self.assertIsNone(record.reviewed_by)
+        connection = MagicMock()
+        cursor = connection.cursor.return_value
+        cursor.execute.return_value = cursor
+        cursor.fetchone.side_effect = [(str(record.id),), (0,)]
+        cursor.fetchall.return_value = []
+        with patch("app.recognition_repository.DatabaseSettings"), \
+             patch("app.recognition_repository.connect", return_value=connection):
+            history = repository.list_review_history(record.id, 1, 20)
+        self.assertEqual(history.entries, [])
+        self.assertEqual(history.total, 0)

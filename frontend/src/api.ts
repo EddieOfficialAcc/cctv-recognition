@@ -38,12 +38,28 @@ export interface RecognitionRecord {
   review_status: ReviewStatus
   review_note: string
   reviewed_at: string | null
+  reviewed_by: string | null
   analyzer_version: string
   checks: RecognitionCheck[]
 }
 
 export interface Comparison {
   captured_at: string
+}
+
+export interface ReviewHistoryEntry {
+  id: string
+  reviewed_by: string
+  saved_at: string
+  review_status: ReviewStatus
+  review_note: string
+}
+
+export interface ReviewHistoryPage {
+  entries: ReviewHistoryEntry[]
+  total: number
+  page: number
+  page_size: number
 }
 
 export interface RecognitionPage {
@@ -158,6 +174,7 @@ function isRecord(value: unknown): value is RecognitionRecord {
     (value.review_status === 'new' || value.review_status === 'acknowledged' || value.review_status === 'false_positive') &&
     (value.captured_at === null || typeof value.captured_at === 'string') &&
     (value.reviewed_at === null || typeof value.reviewed_at === 'string') &&
+    (value.reviewed_by === null || typeof value.reviewed_by === 'string') &&
     typeof value.width === 'number' && typeof value.height === 'number' &&
     Array.isArray(value.checks) && value.checks.length === 3 &&
     ['signal', 'timestamp', 'scene'].every(category =>
@@ -658,6 +675,21 @@ export function saveReview(id: string, status: ReviewStatus, note: string) {
     method: 'PATCH', headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
     body: JSON.stringify({ status, note }),
   })
+}
+
+export function fetchReviewHistory(id: string, page: number, signal: AbortSignal) {
+  const params = new URLSearchParams({ page: String(page), page_size: '20' })
+  return request(`/api/recognitions/${encodeURIComponent(id)}/review-history?${params}`,
+    (value): value is ReviewHistoryPage => isObject(value) &&
+      Number.isInteger(value.total) && typeof value.total === 'number' && value.total >= 0 &&
+      Number.isInteger(value.page) && typeof value.page === 'number' && value.page >= 1 &&
+      Number.isInteger(value.page_size) && typeof value.page_size === 'number' && value.page_size >= 1 &&
+      Array.isArray(value.entries) && value.entries.every(entry =>
+        isObject(entry) && typeof entry.id === 'string' && typeof entry.reviewed_by === 'string' &&
+        typeof entry.saved_at === 'string' && Number.isFinite(Date.parse(entry.saved_at)) &&
+        (entry.review_status === 'new' || entry.review_status === 'acknowledged' || entry.review_status === 'false_positive') &&
+        typeof entry.review_note === 'string'),
+    { signal, cache: 'no-store' })
 }
 
 export function evidenceUrl(id: string) {

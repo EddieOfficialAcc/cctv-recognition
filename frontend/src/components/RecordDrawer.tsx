@@ -13,6 +13,7 @@ import type { MessageKey } from '../messages'
 import { shopKey, type useReportShops } from '../reportShops'
 import { cameraLabel, generatedCamera } from '../recordCamera'
 import { ReportShopNotice } from './ReportShopDetails'
+import { ReviewHistory } from './ReviewHistory'
 
 const checkIcons = { signal: 'camera', timestamp: 'clock', scene: 'image' } as const
 const timestampStates: Record<TimestampDetails['state'], MessageKey> = {
@@ -40,6 +41,7 @@ export function RecordDrawer({ record, shopDetails, onClose, onSaved }: {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<Error | null>(null)
   const [saved, setSaved] = useState(false)
+  const [reviewRevision, setReviewRevision] = useState(0)
   const [burst, setBurst] = useState<{ frame_count: number; duration_seconds: number } | null>(null)
   const [burstError, setBurstError] = useState<Error | null>(null)
   const [frameIndex, setFrameIndex] = useState(0)
@@ -65,6 +67,7 @@ export function RecordDrawer({ record, shopDetails, onClose, onSaved }: {
     setBusy(true); setError(null); setSaved(false)
     try {
       onSaved(await saveReview(record.id, status, note))
+      setReviewRevision(value => value + 1)
       setSaved(true)
     } catch (cause) {
       console.error('Review save failed:', cause)
@@ -147,6 +150,9 @@ export function RecordDrawer({ record, shopDetails, onClose, onSaved }: {
           </label>
         </fieldset>
         <p className="field-hint">{t('reviewHint')}</p>
+        <p className="field-hint">{t('reviewAttributionHint')}</p>
+        {record.reviewed_by ? <p className="field-hint">{t('reviewSavedBy', { username: record.reviewed_by })}</p> :
+          record.reviewed_at && <p className="field-hint">{t('reviewReviewerUnknown')}</p>}
         {record.reviewed_at && <p className="field-hint">{t('lastReviewed', { date: formatDate(record.reviewed_at) })}</p>}
         {error && <div className="error-message" role="alert">{errorMessage(error)}</div>}
         {saved && <p className="success-message" role="status"><Icon name="check" size={16} /> {t('reviewSaved')}</p>}
@@ -155,6 +161,7 @@ export function RecordDrawer({ record, shopDetails, onClose, onSaved }: {
           {t(busy ? 'savingReview' : 'saveReview')}
         </button>
       </form>
+      <ReviewHistory key={`${record.id}-${reviewRevision}`} recordId={record.id} />
       {generated && <details className="record-id"><summary>{t('technicalCameraIdentifier')}</summary><span>{generated.identifier}</span></details>}
       <div className="record-id">{t('recordId')} <span>{record.id}</span></div>
     </div>

@@ -2,7 +2,7 @@ from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 CheckStatus = Literal["pass", "flagged", "not_assessed"]
 ReviewStatus = Literal["new", "acknowledged", "false_positive"]
@@ -29,6 +29,7 @@ class RecognitionRecord(BaseModel):
     review_status: ReviewStatus
     review_note: str
     reviewed_at: datetime | None
+    reviewed_by: str | None = None
     analyzer_version: str
     checks: list[RecognitionCheck]
 
@@ -49,5 +50,21 @@ class RecognitionPage(BaseModel):
 
 
 class ReviewUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     status: ReviewStatus
     note: str = Field(default="", max_length=1000)
+
+
+class ReviewHistoryEntry(BaseModel):
+    id: UUID
+    reviewed_by: str
+    saved_at: datetime
+    review_status: ReviewStatus
+    review_note: str
+
+
+class ReviewHistoryPage(BaseModel):
+    entries: list[ReviewHistoryEntry]
+    total: int
+    page: int
+    page_size: int

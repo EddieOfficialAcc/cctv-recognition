@@ -60,6 +60,25 @@ BEGIN
     CREATE INDEX IX_recognition_review
         ON dbo.recognition_records (review_status, outcome);
 END;
+IF COL_LENGTH(N'dbo.recognition_records', N'reviewed_by') IS NULL
+BEGIN
+    ALTER TABLE dbo.recognition_records ADD reviewed_by VARCHAR(64) NULL;
+END;
+IF OBJECT_ID(N'dbo.recognition_review_history', N'U') IS NULL
+BEGIN
+    CREATE TABLE dbo.recognition_review_history (
+        id UNIQUEIDENTIFIER NOT NULL PRIMARY KEY,
+        record_id UNIQUEIDENTIFIER NOT NULL
+            REFERENCES dbo.recognition_records(id) ON DELETE CASCADE,
+        reviewed_by VARCHAR(64) NOT NULL,
+        saved_at DATETIME2 NOT NULL,
+        review_status VARCHAR(20) NOT NULL
+            CHECK (review_status IN ('new', 'acknowledged', 'false_positive')),
+        review_note NVARCHAR(1000) NOT NULL
+    );
+    CREATE INDEX IX_recognition_review_history_record
+        ON dbo.recognition_review_history (record_id, saved_at DESC, id DESC);
+END;
 IF OBJECT_ID(N'dbo.recognition_burst_frames', N'U') IS NULL
 BEGIN
     CREATE TABLE dbo.recognition_burst_frames (
