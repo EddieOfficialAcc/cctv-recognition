@@ -10,13 +10,13 @@ function readPreference(): { language: Language; storageError: boolean } {
     const saved = localStorage.getItem(STORAGE_KEY)
     if (saved !== null && !isLanguage(saved)) {
       console.warn('Unsupported stored interface language:', saved)
-      return { language: 'en', storageError: true }
+      return { language: 'zh-Hant', storageError: true }
     }
-    return { language: saved ?? 'en', storageError: false }
+    return { language: saved ?? 'zh-Hant', storageError: false }
   } catch (error) {
     if (!(error instanceof DOMException)) throw error
     console.error('Language preference could not be restored:', error)
-    return { language: 'en', storageError: true }
+    return { language: 'zh-Hant', storageError: true }
   }
 }
 

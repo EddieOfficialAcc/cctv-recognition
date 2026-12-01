@@ -160,7 +160,7 @@ export function RecognitionWorkspace({ apiStatus, user, onLogout }: { apiStatus:
         {([
           ['overview', 'grid'], ['reports', 'file'], ['records', 'shield'],
           ['rules', 'sliders'], ['configuration', 'camera'], ['worker', 'clock'], ['vision', 'sliders'], ['users', 'shield'],
-        ] as const).filter(([item]) => item !== 'users' || user.is_superuser).map(([item, icon]) => <a key={item} className={`nav-item${view === item ? ' active' : ''}`} href="#main-content"
+        ] as const).filter(([item]) => (item !== 'users' && item !== 'vision') || user.is_superuser).map(([item, icon]) => <a key={item} className={`nav-item${view === item ? ' active' : ''}`} href="#main-content"
           aria-current={view === item ? 'page' : undefined} title={t(viewLabels[item])}
           onClick={() => {
             if (item === 'reports') { setReportBatch(undefined); setReportTab('snapshots') }
@@ -220,7 +220,7 @@ export function RecognitionWorkspace({ apiStatus, user, onLogout }: { apiStatus:
           onManualCapture={() => openReports(undefined, 'capture')}
           onCameras={() => setView('configuration')} onRecords={() => setView('records')} /> :
           view === 'rules' ? <CheckingRules /> :
-          view === 'vision' ? <VisionConfiguration /> :
+          view === 'vision' && user.is_superuser ? <VisionConfiguration /> :
           view === 'users' && user.is_superuser ? <UserManagement currentUsername={user.username} /> :
           view === 'configuration' ? <CameraConfiguration /> : view === 'reports' ? <InspectionReports onSelect={setSelected} onSchedules={() => setView('worker')} initialBatch={reportBatch} initialTab={reportTab} /> :
           view === 'worker' ? <SnapshotWorker onOpenReports={batch => openReports(batch, 'capture')} /> : <>
