@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import {
-  comparisonEvidenceUrl, fetchComparisonBoard, fetchRecord,
+  checkKeys, comparisonEvidenceUrl, fetchComparisonBoard, fetchRecord,
   type ComparisonBoard as Board, type ComparisonBoardItem,
 } from '../api'
 import { useLocale } from '../localization'
@@ -13,7 +13,7 @@ export function ComparisonBoard({ onOpenReports, onOpenRecord }: {
   onOpenReports: (batchId?: string) => void
   onOpenRecord: (id: string) => void
 }) {
-  const { t, errorMessage } = useLocale()
+  const { t, formatDate, errorMessage } = useLocale()
   const shopDetails = useReportShops(true)
   const [board, setBoard] = useState<Board | null>(null)
   const [error, setError] = useState<Error | null>(null)
@@ -79,6 +79,15 @@ export function ComparisonBoard({ onOpenReports, onOpenRecord }: {
         <h2>{t('comparisonNoBatch')}</h2><p>{t('comparisonNoBatchHint')}</p>
         <button className="button primary" onClick={() => onOpenReports(undefined)}>{t('comparisonStartCapture')}</button></div> :
         <>
+          <div className="compare-batch-summary">
+            <div>
+              <span>{t('comparisonLatest')}</span>
+              <strong>{board.batch.started_at ? formatDate(board.batch.started_at, true) : t('notProvided')}</strong>
+            </div>
+            <div><span>{t('comparisonFilterAll')}</span><strong>{board.counts.total}</strong></div>
+            <div><span>{t('issuesFlagged')}</span><strong>{board.counts.flagged}</strong></div>
+            <div><span>{t('comparisonFilterChanged')}</span><strong>{board.counts.not_assessed + board.counts.no_baseline}</strong></div>
+          </div>
           <div className="compare-filters">
             {(['changed', 'flagged', 'all'] as const).map(value => <button key={value}
               className={`button ${filter === value ? 'primary' : 'secondary'} compact`}
@@ -98,10 +107,14 @@ export function ComparisonBoard({ onOpenReports, onOpenRecord }: {
               return <article className="compare-card" key={item.id}>
                 <header className="compare-meta">
                   <div><strong>{shop || item.shop_code}</strong><span>{item.shop_code} / {item.channel}</span></div>
-                  <span className={`badge ${item.outcome === 'flagged' ? 'flagged' : 'needs_review'}`}>{t(item.outcome === 'flagged' ? 'issuesFlagged' : 'recognitionResults')}</span>
+                  <span className={`badge ${item.outcome === 'flagged' ? 'flagged' : 'needs_review'}`}>
+                    {t(item.outcome === 'flagged' ? 'issuesFlagged' : 'comparisonFilterChanged')}
+                  </span>
                 </header>
-                <p className="muted">{item.camera_name}</p>
-                {days !== null && <p className="muted">{t('comparisonGap', { days })}</p>}
+                <p className="compare-camera-name" title={item.camera_name}>
+                  {item.camera_name.replace(/\s*\[[^\]]+\]\s*$/, '')}
+                </p>
+                {days !== null && <p className="compare-gap">{t('comparisonGap', { days })}</p>}
                 <div className="compare-pair">
                   <figure className="compare-figure"><figcaption>{t('comparisonPreviousCapture')}</figcaption>
                     {item.has_previous ? <EvidenceImage src={comparisonEvidenceUrl(item.id)} alt={t('comparisonPreviousCapture')} thumbnail /> :
@@ -115,7 +128,7 @@ export function ComparisonBoard({ onOpenReports, onOpenRecord }: {
                     const status = item[category]
                     const key = category === 'signal' ? 'comparisonBadgeSignal' :
                       category === 'scene' ? 'comparisonBadgeScene' : 'comparisonBadgeTimestamp'
-                    return <span key={category} className={`mini-check check-${status}`}><strong>{t(key)}</strong>: {status}</span>
+                    return <span key={category} className={`mini-check check-${status}`}><strong>{t(key)}</strong><span>{t(checkKeys[status])}</span></span>
                   })}
                 </div>
                 <button className="row-action" onClick={() => void openRecord(item.id)}>{t('comparisonOpenRecord')}<Icon name="chevron" size={14} /></button>
