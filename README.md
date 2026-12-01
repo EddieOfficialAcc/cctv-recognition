@@ -19,6 +19,25 @@ Kong time), and recent capture batches every ten seconds. These indicators
 describe automation readiness, not live camera health. Capture completion
 does not imply that AI review is complete.
 
+The system also provides a weekly Monday 09:30 Hong Kong comparison board.
+The overview shows the latest inspection and changed, not-assessed, and
+no-baseline counts. Open **Comparison board** for server-filtered and paginated
+side-by-side previous/current evidence. The board is read-only and does not
+start capture or analysis. The `counts` counters are independent: a flagged
+camera can also be missing a baseline or need scene assessment.
+
+When `AUTO_INSPECTION_ENABLED=true`, the backend seeds exactly one managed
+weekly schedule for Monday 09:30 Hong Kong time. The compose backend sets this
+variable to `"true"`; local processes must set it in the process environment,
+not in `backend/.env`. Invalid cron settings are logged and the seed marker is
+not written, allowing the environment to be corrected later. If a managed
+schedule is deleted, it is not recreated automatically; use
+**Restore default policy** or `POST /api/review-schedules/default-policy`.
+The restored schedule is paused if recorder or vision credentials are missing.
+The scheduler performs one catch-up run within about 60 seconds if no success
+has occurred for 7 days 12 hours or when starting after never establishing a
+baseline, with at most one catch-up attempt per 24 hours.
+
 Use **Automatic AI checks** to manage schedules. In **Inspection center**,
 start a manual capture of configured Dahua and Hikvision cameras or review capture and
 AI progress. An unlimited manual capture follows the separate automatic analysis setting;
@@ -159,6 +178,7 @@ Start the backend from the project root:
 ```powershell
 python -m venv backend\.venv
 backend\.venv\Scripts\python -m pip install -r backend\requirements-dev.txt
+$env:AUTO_INSPECTION_ENABLED = "true"
 Set-Location backend
 .\.venv\Scripts\python -m uvicorn app.main:app --reload
 ```
@@ -202,6 +222,9 @@ The check runs only `SELECT DB_NAME()` and verifies the selected database.
 `GET /api/health/database` returns `{"status":"ok","database":"cctv_recognition"}`
 when connected and HTTP 503 when configuration or connectivity fails.
 `GET /api/health` remains an independent API liveness check.
+`GET /api/comparison-board` provides the read-only latest or requested batch
+comparison board; `POST /api/review-schedules/default-policy` restores the
+managed weekly policy idempotently.
 
 Encryption is always enabled. `DB_TRUST_SERVER_CERTIFICATE=true` can be used
 for a development server with a self-signed certificate, matching a database

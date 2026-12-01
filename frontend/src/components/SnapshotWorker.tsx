@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import {
-  deleteReviewSchedule, fetchReviewSchedules, inspectionStatusKeys, previewReviewSchedule, saveReviewSchedule,
+  deleteReviewSchedule, fetchReviewSchedules, inspectionStatusKeys, previewReviewSchedule,
+  restoreDefaultSchedule, saveReviewSchedule,
   type ReviewSchedule, type ReviewScheduleInput, type ReviewSchedulePage,
 } from '../api'
 import { useLocale } from '../localization'
@@ -68,6 +69,7 @@ export function SnapshotWorker({ onOpenReports }: { onOpenReports: (batchId?: st
   const [busy, setBusy] = useState(false)
   const [saved, setSaved] = useState(false)
   const [removing, setRemoving] = useState<ReviewSchedule | null>(null)
+  const [restoring, setRestoring] = useState(false)
   const expression = draft ? scheduleExpression(timing, draft.cron) : ''
   const timingValid = (timing.frequency !== 'weekly' || timing.weekdays.length > 0) &&
     (timing.frequency !== 'yearly' || timing.months.length > 0)
@@ -138,7 +140,11 @@ export function SnapshotWorker({ onOpenReports }: { onOpenReports: (batchId?: st
     </div>
     <section className="records-panel" aria-labelledby="schedule-heading">
       <div className="panel-heading"><h2 id="schedule-heading">{t('scheduleHeading')}</h2>
-        <button className="button primary" disabled={busy || draft !== null} onClick={() => edit()}>{t('scheduleAdd')}</button></div>
+        <div className="configuration-actions">
+          {data && data.schedules.every(schedule => !schedule.managed) &&
+            <button className="button secondary" disabled={busy || draft !== null} onClick={() => setRestoring(true)}>{t('scheduleRestoreDefault')}</button>}
+          <button className="button primary" disabled={busy || draft !== null} onClick={() => edit()}>{t('scheduleAdd')}</button>
+        </div></div>
       <div className="worker-panel-body">
         <p className="field-hint">{t('scheduleTimezone')}</p>
         {error && <p className="error-message" role="alert">{errorMessage(error)}</p>}
@@ -148,7 +154,7 @@ export function SnapshotWorker({ onOpenReports }: { onOpenReports: (batchId?: st
             {t(data.scheduler_online ? 'scheduleOnline' : 'scheduleOffline')}</p>
           {!data.schedules.length && <p>{t('scheduleEmpty')}</p>}
           <div className="schedule-list">{data.schedules.map(schedule => <article className="schedule-card" key={schedule.id}>
-            <div><h3>{schedule.name}</h3><span className="count-badge">{t(schedule.enabled ? 'aiAutoOn' : 'aiAutoOff')}</span></div>
+            <div><h3>{schedule.name}</h3>{schedule.managed && <span className="count-badge">{t('scheduleManaged')}</span>}<span className="count-badge">{t(schedule.enabled ? 'aiAutoOn' : 'aiAutoOff')}</span></div>
             <code>{schedule.cron}</code>
             <p>{t('scheduleNext')}: {schedule.next_run ? formatDate(schedule.next_run) : t('schedulePaused')}</p>
             <p className="muted">{t(schedule.skip_holidays ? 'scheduleSkipHolidays' : 'scheduleIncludeHolidays')}</p>
@@ -240,6 +246,13 @@ export function SnapshotWorker({ onOpenReports }: { onOpenReports: (batchId?: st
         <button className="button primary" disabled={busy} onClick={() => {
           void act(async () => { await deleteReviewSchedule(removing); setRemoving(null); setSaved(true); setRefresh(value => value + 1) })
         }}>{t('scheduleDelete')}</button></div>
+    </Dialog>}
+    {restoring && <Dialog title={t('scheduleRestoreDefault')} subtitle={t('scheduleManaged')} onClose={() => { if (!busy) setRestoring(false) }}>
+      <div className="dialog-body" id="dialog-description"><p>{t('scheduleRestoreHint')}</p>
+        {actionError && <p className="error-message" role="alert">{errorMessage(actionError)}</p>}
+        <button className="button primary" disabled={busy} onClick={() => {
+          void act(async () => { await restoreDefaultSchedule(); setRestoring(false); setSaved(true); setRefresh(value => value + 1) })
+        }}>{t('scheduleRestoreDefault')}</button></div>
     </Dialog>}
   </>
 }

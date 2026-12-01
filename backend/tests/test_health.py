@@ -1,4 +1,5 @@
 import unittest
+import os
 from unittest.mock import patch
 
 import pyodbc
@@ -8,6 +9,7 @@ from fastapi.testclient import TestClient
 from app.main import app
 
 
+@patch.dict(os.environ, {"SNAPSHOT_ANALYSIS_WORKER_ENABLED": "false"})
 class HealthTest(unittest.TestCase):
     def test_health(self) -> None:
         with TestClient(app) as client:

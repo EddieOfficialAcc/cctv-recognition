@@ -21,6 +21,7 @@ from app.review_schedule_api import router as review_schedule_router
 from app.checking_rules_api import router as checking_rules_router
 from app.vision_config_api import router as vision_config_router
 from app.user_management import router as user_management_router
+from app.comparison_board import router as comparison_board_router
 
 logger = logging.getLogger(__name__)
 
@@ -66,6 +67,7 @@ app.include_router(review_schedule_router)
 app.include_router(checking_rules_router)
 app.include_router(vision_config_router)
 app.include_router(user_management_router)
+app.include_router(comparison_board_router)
 
 
 @app.get("/api/health", response_model=HealthResponse, tags=["health"])

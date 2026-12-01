@@ -1,4 +1,5 @@
 from types import SimpleNamespace
+import os
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -12,6 +13,7 @@ ADMIN_ID = "00000000-0000-0000-0000-000000000001"
 USER_ID = "00000000-0000-0000-0000-000000000002"
 
 
+@patch.dict(os.environ, {"SNAPSHOT_ANALYSIS_WORKER_ENABLED": "false"})
 class UserManagementTest(unittest.TestCase):
     def setUp(self):
         self.client = TestClient(app)
@@ -100,6 +102,7 @@ class UserManagementTest(unittest.TestCase):
                                         json={"is_active": True, "is_superuser": True}).status_code, 403)
 
 
+@patch.dict(os.environ, {"SNAPSHOT_ANALYSIS_WORKER_ENABLED": "false"})
 class UserProfileTest(unittest.TestCase):
     def test_session_profile_reads_persisted_role_and_rejects_missing_active_user(self):
         connection = MagicMock()

@@ -1,6 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
 from pathlib import Path
+import os
 import sys
 from tempfile import TemporaryDirectory
 from threading import Event
@@ -23,6 +24,7 @@ from app.snapshot_storage import SnapshotStorageError
 from app.snapshot_analysis import AnalysisQueue
 
 
+@patch.dict(os.environ, {"SNAPSHOT_ANALYSIS_WORKER_ENABLED": "false"})
 class SnapshotBatchesTest(unittest.TestCase):
     def setUp(self) -> None:
         folder = TemporaryDirectory()

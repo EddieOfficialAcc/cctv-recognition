@@ -22,6 +22,9 @@ services:
     environment:
       DB_DRIVER: ODBC Driver 18 for SQL Server
       SCHEDULED_INSPECTION_SNAPSHOT_DIR: /snapshots
+      AUTO_INSPECTION_ENABLED: "true"
+      AUTO_INSPECTION_CRON: "30 9 * * 1"
+      AUTO_INSPECTION_SKIP_HOLIDAYS: "false"
     volumes:
       - ./camera-snapshots:/snapshots
     restart: unless-stopped

@@ -1,4 +1,5 @@
 import unittest
+import os
 from unittest.mock import MagicMock, patch
 from uuid import uuid4
 
@@ -8,6 +9,7 @@ from app.auth import require_user
 from app.main import app
 
 
+@patch.dict(os.environ, {"SNAPSHOT_ANALYSIS_WORKER_ENABLED": "false"})
 class InspectionReportsTest(unittest.TestCase):
     def test_legacy_listing_removed_but_evidence_remains_available(self) -> None:
         app.dependency_overrides[require_user] = lambda: "operator"

@@ -1,6 +1,7 @@
 from datetime import datetime, timezone
 from io import BytesIO
 import unittest
+import os
 from unittest.mock import MagicMock, patch
 from uuid import uuid4
 
@@ -72,6 +73,7 @@ class ScreenshotTest(unittest.TestCase):
         with self.assertRaisesRegex(InvalidScreenshot, "animated"):
             analyze_screenshot(buffer.getvalue())
 
+@patch.dict(os.environ, {"SNAPSHOT_ANALYSIS_WORKER_ENABLED": "false"})
 class RecognitionApiTest(unittest.TestCase):
     def setUp(self) -> None:
         app.dependency_overrides[require_user] = lambda: "test-user"

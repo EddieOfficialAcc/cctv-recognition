@@ -1,0 +1,193 @@
+import logging
+from datetime import datetime, timezone
+from typing import Annotated, Literal
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from pydantic import BaseModel, ValidationError
+
+from app.auth import require_user
+from app.recorder import RecorderSettings
+from app.recognition_models import RecognitionRecord
+from app.snapshot_analysis import AnalysisInput, AnalysisQueue
+from app.snapshot_analysis_api import queue_errors
+from app.snapshot_batches import _read_report, _reports
+
+logger = logging.getLogger(__name__)
+
+
+class BoardCounts(BaseModel):
+    total: int = 0
+    analyzed: int = 0
+    flagged: int = 0
+    not_assessed: int = 0
+    no_baseline: int = 0
+    analyzing: int = 0
+    queued: int = 0
+    analysis_failed: int = 0
+    stopped: int = 0
+
+
+class BoardBatch(BaseModel):
+    id: UUID
+    started_at: datetime
+    finished_at: datetime | None
+    status: Literal["running", "completed", "interrupted", "stopped"]
+    schedule_name: str = ""
+    total: int
+    saved: int
+    failed: int
+
+
+class BoardItem(BaseModel):
+    id: UUID
+    shop_code: str
+    region: Literal["Hong Kong", "Macau"]
+    channel: int
+    camera_name: str
+    captured_at: datetime | None
+    previous_captured_at: datetime | None
+    has_previous: bool
+    signal: Literal["pass", "flagged", "not_assessed"]
+    scene: Literal["pass", "flagged", "not_assessed"]
+    timestamp: Literal["pass", "flagged", "not_assessed"]
+    outcome: Literal["flagged", "needs_review"]
+
+
+class ComparisonBoard(BaseModel):
+    batch: BoardBatch | None
+    counts: BoardCounts
+    items: list[BoardItem]
+    total: int
+    page: int
+    page_size: int
+    generated_at: datetime
+
+
+router = APIRouter(
+    prefix="/api/comparison-board",
+    tags=["comparison board"],
+    dependencies=[Depends(require_user), Depends(queue_errors)],
+)
+
+
+@router.get("", response_model=ComparisonBoard)
+def get_comparison_board(
+    response: Response,
+    batch_id: UUID | None = None,
+    view: Literal["changed", "flagged", "all"] = Query("changed", alias="filter"),
+    search: str = Query("", max_length=100),
+    page: Annotated[int, Query(ge=1)] = 1,
+    page_size: Annotated[int, Query(ge=1, le=100)] = 30,
+) -> ComparisonBoard:
+    response.headers["Cache-Control"] = "no-store"
+    root = RecorderSettings().snapshot_dir
+    if batch_id is not None:
+        report = _read_report(root, batch_id)
+    else:
+        report = max(_reports(root), key=lambda item: item.started_at, default=None)
+    if report is None:
+        return ComparisonBoard(
+            batch=None, counts=BoardCounts(), items=[], total=0,
+            page=page, page_size=page_size, generated_at=datetime.now(timezone.utc),
+        )
+
+    summary = report.summary()
+    board_batch = BoardBatch(
+        id=summary.id,
+        started_at=summary.started_at,
+        finished_at=summary.finished_at,
+        status=summary.status,
+        schedule_name=summary.schedule_name or "",
+        total=summary.total,
+        saved=summary.saved,
+        failed=summary.failed,
+    )
+    counts = BoardCounts()
+    items: list[BoardItem] = []
+    with AnalysisQueue(root).connection() as db:
+        rows = db.execute(
+            "SELECT j.status AS status, j.input AS input, j.result AS result,"
+            " c.captured_at AS previous_captured_at,"
+            " CASE WHEN c.evidence IS NOT NULL THEN 1 ELSE 0 END AS has_previous"
+            " FROM jobs AS j LEFT JOIN comparisons AS c ON c.job_id=j.id"
+            " WHERE j.source=?",
+            (f"batch:{report.id}",),
+        ).fetchall()
+
+    for row in rows:
+        counts.total += 1
+        status = row["status"]
+        if status in ("queued", "analyzing", "stopped", "failed"):
+            setattr(counts, {"queued": "queued", "analyzing": "analyzing",
+                             "stopped": "stopped", "failed": "analysis_failed"}[status],
+                    getattr(counts, {"queued": "queued", "analyzing": "analyzing",
+                                     "stopped": "stopped", "failed": "analysis_failed"}[status]) + 1)
+            continue
+        if status != "completed":
+            continue
+        counts.analyzed += 1
+        try:
+            record = RecognitionRecord.model_validate_json(row["result"])
+            analysis = AnalysisInput.model_validate_json(row["input"])
+        except ValidationError as error:
+            counts.analysis_failed += 1
+            logger.warning("Comparison board skipped corrupt completed job (%s).", type(error).__name__)
+            continue
+        checks = {check.category: check.status for check in record.checks}
+        signal = checks.get("signal", "not_assessed")
+        scene = checks.get("scene", "not_assessed")
+        timestamp = checks.get("timestamp", "not_assessed")
+        flagged = any(check.status == "flagged" for check in record.checks)
+        has_previous = bool(row["has_previous"])
+        previous_at = None
+        if has_previous and row["previous_captured_at"]:
+            try:
+                previous_at = datetime.fromisoformat(row["previous_captured_at"])
+            except ValueError:
+                has_previous = False
+        if flagged:
+            counts.flagged += 1
+        if scene == "not_assessed":
+            counts.not_assessed += 1
+        if not has_previous:
+            counts.no_baseline += 1
+        items.append(BoardItem(
+            id=record.id, shop_code=record.shop_code, region=record.region,
+            channel=analysis.channel, camera_name=record.camera_name,
+            captured_at=record.captured_at, previous_captured_at=previous_at,
+            has_previous=has_previous, signal=signal, scene=scene, timestamp=timestamp,
+            outcome="flagged" if flagged else "needs_review",
+        ))
+
+    if view == "changed":
+        filtered = [item for item in items if item.outcome == "flagged"
+                    or item.scene == "not_assessed" or not item.has_previous]
+    elif view == "flagged":
+        filtered = [item for item in items if item.outcome == "flagged"]
+    else:
+        filtered = list(items)
+    term = search.strip().lower()
+    if term:
+        filtered = [
+            item for item in filtered
+            if term in item.shop_code.lower() or term in item.camera_name.lower()
+            or str(item.channel) == term
+        ]
+
+    def sort_key(item: BoardItem) -> tuple:
+        if item.outcome == "flagged":
+            rank = 0
+        elif item.scene == "not_assessed" or not item.has_previous:
+            rank = 1
+        else:
+            rank = 2
+        return (rank, item.shop_code, item.channel, str(item.id))
+
+    filtered.sort(key=sort_key)
+    total = len(filtered)
+    start = (page - 1) * page_size
+    return ComparisonBoard(
+        batch=board_batch, counts=counts, items=filtered[start:start + page_size],
+        total=total, page=page, page_size=page_size, generated_at=datetime.now(timezone.utc),
+    )

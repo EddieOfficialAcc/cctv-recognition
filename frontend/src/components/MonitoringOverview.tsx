@@ -1,23 +1,28 @@
 import { useEffect, useState } from 'react'
 import {
   fetchAnalysisSettings, fetchInspectionRuns, fetchReviewSchedules, inspectionStatusKeys,
-  type AnalysisSettings, type InspectionRun, type ReviewSchedulePage,
+  fetchComparisonBoard,
+  type AnalysisSettings, type InspectionRun, type ReviewSchedulePage, type ComparisonBoard,
 } from '../api'
 import { useLocale } from '../localization'
 import { Icon } from './Icon'
+import { ComparisonSummary } from './ComparisonSummary'
 
 interface MonitoringData {
   schedules: ReviewSchedulePage
   runs: InspectionRun[]
   analysis: AnalysisSettings
+  board: ComparisonBoard | null
+  boardFailed: boolean
 }
 
-export function MonitoringOverview({ onSchedules, onReports, onManualCapture, onCameras, onRecords }: {
+export function MonitoringOverview({ onSchedules, onReports, onManualCapture, onCameras, onRecords, onOpenBoard }: {
   onSchedules: () => void
   onReports: (batchId?: string) => void
   onManualCapture: () => void
   onCameras: () => void
   onRecords: () => void
+  onOpenBoard: () => void
 }) {
   const { t, formatDate, errorMessage } = useLocale()
   const [data, setData] = useState<MonitoringData | null>(null)
@@ -29,13 +34,17 @@ export function MonitoringOverview({ onSchedules, onReports, onManualCapture, on
     let timer: ReturnType<typeof setTimeout>
     async function load() {
       try {
-        const [schedules, runs, analysis] = await Promise.all([
+        const boardPromise = fetchComparisonBoard(
+          new URLSearchParams({ filter: 'changed', page_size: '6' }), controller.signal,
+        ).then(board => ({ board, failed: false }), () => ({ board: null, failed: true }))
+        const [schedules, runs, analysis, boardResult] = await Promise.all([
           fetchReviewSchedules(controller.signal),
           fetchInspectionRuns(controller.signal),
           fetchAnalysisSettings(controller.signal),
+          boardPromise,
         ])
         if (!controller.signal.aborted) {
-          setData({ schedules, runs, analysis }); setError(null)
+          setData({ schedules, runs, analysis, board: boardResult.board, boardFailed: boardResult.failed }); setError(null)
         }
       } catch (cause) {
         if (!controller.signal.aborted) {
@@ -73,6 +82,8 @@ export function MonitoringOverview({ onSchedules, onReports, onManualCapture, on
         <Icon name="refresh" size={16} />{t('refresh')}
       </button>
     </div>
+    {data && <ComparisonSummary board={data.board} failed={data.boardFailed}
+      onOpenBoard={onOpenBoard} onOpenBatch={onReports} onOpenCapture={onManualCapture} />}
     <section className="monitoring-hero" aria-labelledby="monitoring-title">
       <div className="monitoring-hero-copy">
         <span className="hero-label"><Icon name="clock" size={15} />{t('monitoringAutomatic')}</span>

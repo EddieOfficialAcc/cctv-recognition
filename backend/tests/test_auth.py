@@ -1,6 +1,7 @@
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 import unittest
+import os
 from unittest.mock import MagicMock, patch
 
 import pyodbc
@@ -96,6 +97,7 @@ class AuthenticationDatabaseTest(unittest.TestCase):
                 self.assertEqual(insert[4], remember_me)
 
 
+@patch.dict(os.environ, {"SNAPSHOT_ANALYSIS_WORKER_ENABLED": "false"})
 class AuthApiTest(unittest.TestCase):
     def setUp(self):
         self.client = TestClient(app)

@@ -8,7 +8,7 @@ from pydantic import BaseModel
 
 from app.auth import require_user
 from app.recorder import RecorderSettings
-from app.review_schedules import ReviewSchedule, ScheduleConflict, ScheduleInput, SchedulePage, ScheduleStore, ScheduleUpdate, next_run
+from app.review_schedules import AutomationSettings, ReviewSchedule, ScheduleConflict, ScheduleInput, SchedulePage, ScheduleStore, ScheduleUpdate, next_run
 from app.snapshot_analysis_api import queue_errors, require_vision
 
 logger = logging.getLogger(__name__)
@@ -64,6 +64,11 @@ def preview_schedule(selection: ScheduleInput) -> Preview:
 def create_schedule(selection: ScheduleInput) -> ReviewSchedule:
     _check_enabled(selection)
     return _store().save(selection, datetime.now(timezone.utc))
+
+
+@router.post("/default-policy", response_model=ReviewSchedule)
+def restore_default_policy() -> ReviewSchedule:
+    return _store().restore_default_policy(datetime.now(timezone.utc), AutomationSettings())
 
 
 @router.put("/{schedule_id}", response_model=ReviewSchedule)

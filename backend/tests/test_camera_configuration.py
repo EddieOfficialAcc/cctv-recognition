@@ -1,6 +1,7 @@
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
+import os
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -12,6 +13,7 @@ from app.auth import require_user
 from app.main import app
 
 
+@patch.dict(os.environ, {"SNAPSHOT_ANALYSIS_WORKER_ENABLED": "false"})
 class CameraConfigurationTest(unittest.TestCase):
     def setUp(self) -> None:
         archive = TemporaryDirectory()

@@ -20,11 +20,13 @@ import { isLanguage } from './messages'
 import { shopKey, useReportShops } from './reportShops'
 import { ReportShopNotice } from './components/ReportShopDetails'
 import { cameraLabel } from './recordCamera'
+import { ComparisonBoard } from './components/ComparisonBoard'
 
 const viewLabels = {
   overview: 'monitoringOverview', rules: 'checkingRules',
   records: 'recognitionRecords', configuration: 'cameraConfiguration',
   reports: 'inspectionReports', worker: 'snapshotWorker', vision: 'visionSettings', users: 'userManagement',
+  compare: 'comparisonBoard',
 } as const
 
 export function RecognitionWorkspace({ apiStatus, user, onLogout }: { apiStatus: string; user: SessionUser; onLogout: () => void }) {
@@ -161,7 +163,7 @@ export function RecognitionWorkspace({ apiStatus, user, onLogout }: { apiStatus:
       <div className="workspace-label">{t('operationsWorkspace')}</div>
       <nav aria-label={t('mainNavigation')}>
         {([
-          ['overview', 'grid'], ['reports', 'file'], ['records', 'shield'],
+          ['overview', 'grid'], ['compare', 'shield'], ['reports', 'file'], ['records', 'shield'],
           ['rules', 'sliders'], ['configuration', 'camera'], ['worker', 'clock'], ['vision', 'sliders'], ['users', 'shield'],
         ] as const).filter(([item]) => (item !== 'rules' && item !== 'users' && item !== 'vision') || user.is_superuser).map(([item, icon]) => <a key={item} className={`nav-item${view === item ? ' active' : ''}`} href="#main-content"
           aria-current={view === item ? 'page' : undefined} title={t(viewLabels[item])}
@@ -221,7 +223,9 @@ export function RecognitionWorkspace({ apiStatus, user, onLogout }: { apiStatus:
         {storageError && <div className="error-message language-warning" role="alert">{t('languageStorageError')}</div>}
         {view === 'overview' ? <MonitoringOverview onSchedules={() => setView('worker')} onReports={openReports}
           onManualCapture={() => openReports(undefined, 'capture')}
-          onCameras={() => setView('configuration')} onRecords={() => setView('records')} /> :
+          onCameras={() => setView('configuration')} onRecords={() => setView('records')}
+          onOpenBoard={() => setView('compare')} /> :
+          view === 'compare' ? <ComparisonBoard onOpenReports={batch => openReports(batch, 'capture')} onOpenRecord={() => {}} /> :
           view === 'rules' && user.is_superuser ? <CheckingRules /> :
           view === 'vision' && user.is_superuser ? <VisionConfiguration /> :
           view === 'users' && user.is_superuser ? <UserManagement currentUsername={user.username} /> :

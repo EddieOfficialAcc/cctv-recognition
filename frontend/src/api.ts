@@ -147,6 +147,85 @@ export interface SnapshotBatchReport {
   items: InspectionItem[]
 }
 
+export interface ComparisonBoardCounts {
+  total: number
+  analyzed: number
+  flagged: number
+  not_assessed: number
+  no_baseline: number
+  analyzing: number
+  queued: number
+  analysis_failed: number
+  stopped: number
+}
+
+export interface ComparisonBoardBatch {
+  id: string
+  started_at: string
+  finished_at: string | null
+  status: 'running' | 'completed' | 'interrupted' | 'stopped'
+  schedule_name: string
+  total: number
+  saved: number
+  failed: number
+}
+
+export interface ComparisonBoardItem {
+  id: string
+  shop_code: string
+  region: Region
+  channel: number
+  camera_name: string
+  captured_at: string | null
+  previous_captured_at: string | null
+  has_previous: boolean
+  signal: CheckStatus
+  scene: CheckStatus
+  timestamp: CheckStatus
+  outcome: Outcome
+}
+
+export interface ComparisonBoard {
+  batch: ComparisonBoardBatch | null
+  counts: ComparisonBoardCounts
+  items: ComparisonBoardItem[]
+  total: number
+  page: number
+  page_size: number
+  generated_at: string
+}
+
+export function isComparisonBoard(value: unknown): value is ComparisonBoard {
+  if (!isObject(value) || !isObject(value.counts) || !Array.isArray(value.items)) return false
+  const counts = value.counts
+  const countKeys = ['total', 'analyzed', 'flagged', 'not_assessed', 'no_baseline', 'analyzing', 'queued', 'analysis_failed', 'stopped']
+  if (!countKeys.every(key => typeof counts[key] === 'number')) return false
+  if (!['total', 'page', 'page_size'].every(key => typeof value[key] === 'number') || !isDate(value.generated_at)) return false
+  if (value.batch !== null) {
+    const batch = value.batch
+    if (!isObject(batch) || typeof batch.id !== 'string' ||
+      !isDate(batch.started_at) || (batch.finished_at !== null && !isDate(batch.finished_at)) ||
+      !['running', 'completed', 'interrupted', 'stopped'].includes(String(batch.status)) ||
+      typeof batch.schedule_name !== 'string' ||
+      ['total', 'saved', 'failed'].some(key => typeof batch[key] !== 'number')) return false
+  }
+  return value.items.every(item => isObject(item) &&
+    ['id', 'shop_code', 'camera_name'].every(key => typeof item[key] === 'string') &&
+    (item.region === 'Hong Kong' || item.region === 'Macau') &&
+    typeof item.channel === 'number' && typeof item.has_previous === 'boolean' &&
+    (item.captured_at === null || isDate(item.captured_at)) &&
+    (item.previous_captured_at === null || isDate(item.previous_captured_at)) &&
+    ['pass', 'flagged', 'not_assessed'].includes(String(item.signal)) &&
+    ['pass', 'flagged', 'not_assessed'].includes(String(item.scene)) &&
+    ['pass', 'flagged', 'not_assessed'].includes(String(item.timestamp)) &&
+    (item.outcome === 'flagged' || item.outcome === 'needs_review'))
+}
+
+export function fetchComparisonBoard(params: URLSearchParams, signal: AbortSignal) {
+  return request(`/api/comparison-board?${params}`, isComparisonBoard,
+    { signal, cache: 'no-store' })
+}
+
 export const inspectionStatusKeys: Record<string, MessageKey> = {
   running: 'runRunning', completed: 'runCompleted', interrupted: 'runInterrupted', missed: 'runMissed',
   pending: 'runPending', captured: 'runCaptured', failed: 'runFailed', skipped: 'runSkipped',
@@ -557,6 +636,7 @@ export interface ReviewSchedule extends ReviewScheduleInput {
   id: string
   revision: number
   next_run: string | null
+  managed: boolean
 }
 
 export interface ReviewOccurrence {
@@ -585,6 +665,7 @@ function isDate(value: unknown): value is string {
 function isReviewSchedule(value: unknown): value is ReviewSchedule {
   return isObject(value) && ['id', 'name', 'cron'].every(key => typeof value[key] === 'string') &&
     typeof value.enabled === 'boolean' && typeof value.skip_holidays === 'boolean' &&
+    typeof value.managed === 'boolean' &&
     typeof value.revision === 'number' && Number.isInteger(value.revision) && value.revision >= 1 &&
     (value.next_run === null || isDate(value.next_run)) && (!value.enabled || isDate(value.next_run))
 }
@@ -625,6 +706,12 @@ export function deleteReviewSchedule(schedule: ReviewSchedule) {
     (value): value is { deleted: true } => isObject(value) && value.deleted === true, {
       method: 'DELETE', headers: scheduleHeaders,
     })
+}
+
+export function restoreDefaultSchedule() {
+  return request('/api/review-schedules/default-policy', isReviewSchedule, {
+    method: 'POST', headers: scheduleHeaders, body: '{}',
+  })
 }
 
 export function setAutoAnalysis(auto_analyze: boolean) {

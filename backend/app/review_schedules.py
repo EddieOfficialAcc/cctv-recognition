@@ -21,14 +21,31 @@ from croniter import CroniterBadCronError, CroniterBadDateError, croniter
 from holidays import country_holidays
 import pyodbc
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app import snapshot_batches as batches
 from app.recorder import RecorderSettings
 from app.scheduled_inspection import HONG_KONG
 from app.snapshot_analysis import AnalysisQueue, LEASE_SECONDS, QueueError
+from app.vision_analysis import load_vision_settings
+from app.vision_config import VisionConfigError
 
 logger = logging.getLogger(__name__)
+DEFAULT_SCHEDULE_ID = uuid5(NAMESPACE_URL, "retailvision:default-weekly-inspection")
+CATCH_UP_AFTER_SECONDS = 7 * 24 * 3600 + 12 * 3600
+CATCH_UP_MIN_GAP_SECONDS = 24 * 3600
+CATCH_UP_PROBE_SECONDS = 60
 OccurrenceStatus = Literal["running", "completed", "interrupted", "failed", "skipped", "missed", "stopped"]
+
+
+class AutomationSettings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_prefix="AUTO_INSPECTION_", extra="ignore", hide_input_in_errors=True,
+    )
+    enabled: bool = False
+    cron: str = "30 9 * * 1"
+    skip_holidays: bool = False
+    name: str = "Weekly inspection"
 
 
 class ScheduleInput(BaseModel):
@@ -55,6 +72,7 @@ class ReviewSchedule(ScheduleInput):
     id: UUID
     revision: int
     next_run: datetime | None
+    managed: bool = False
 
 
 class Occurrence(BaseModel):
@@ -107,6 +125,16 @@ class ScheduleConflict(RuntimeError):
     pass
 
 
+def inspection_ready() -> bool:
+    try:
+        settings = RecorderSettings()
+        capture = bool(settings.dahau_password.get_secret_value().strip()
+                       or settings.hikvision_password.get_secret_value().strip())
+        return capture and bool(load_vision_settings().api_key.get_secret_value().strip())
+    except (ValidationError, VisionConfigError, OSError):
+        return False
+
+
 class ScheduleStore:
     def __init__(self, root: Path):
         self.root = root
@@ -120,7 +148,12 @@ class ScheduleStore:
                 INSERT OR IGNORE INTO review_scheduler(id) VALUES(1);
                 CREATE TABLE IF NOT EXISTS review_schedules (
                     id TEXT PRIMARY KEY, definition TEXT NOT NULL, enabled INTEGER NOT NULL,
-                    next_run REAL, revision INTEGER NOT NULL, created REAL NOT NULL
+                    next_run REAL, revision INTEGER NOT NULL, created REAL NOT NULL,
+                    managed INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE TABLE IF NOT EXISTS review_seed (
+                    id INTEGER PRIMARY KEY CHECK(id=1),
+                    seeded_at REAL NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS review_occurrences (
                     id TEXT PRIMARY KEY, schedule_id TEXT NOT NULL, schedule_name TEXT NOT NULL,
@@ -130,6 +163,8 @@ class ScheduleStore:
                 );
                 CREATE INDEX IF NOT EXISTS review_due ON review_schedules(enabled, next_run);
             """)
+            if "managed" not in {row["name"] for row in db.execute("PRAGMA table_info(review_schedules)")}:
+                db.execute("ALTER TABLE review_schedules ADD COLUMN managed INTEGER NOT NULL DEFAULT 0")
 
     def save(self, selection: ScheduleInput, now: datetime, schedule_id: UUID | None = None,
              revision: int | None = None) -> ReviewSchedule:
@@ -141,9 +176,12 @@ class ScheduleStore:
                 if db.execute("SELECT COUNT(*) FROM review_schedules").fetchone()[0] >= 100:
                     raise ValueError("At most 100 review schedules can be stored.")
                 schedule_id = uuid4()
-                db.execute("INSERT INTO review_schedules VALUES(?,?,?,?,1,?)",
-                           (str(schedule_id), selection.model_dump_json(), selection.enabled,
-                            following.timestamp() if selection.enabled else None, now.timestamp()))
+                db.execute(
+                    "INSERT INTO review_schedules (id, definition, enabled, next_run, revision, created, managed)"
+                    " VALUES (?, ?, ?, ?, 1, ?, 0)",
+                    (str(schedule_id), selection.model_dump_json(), selection.enabled,
+                     following.timestamp() if selection.enabled else None, now.timestamp()),
+                )
             else:
                 row = db.execute("SELECT * FROM review_schedules WHERE id=?", (str(schedule_id),)).fetchone()
                 if row is None or row["revision"] != revision:
@@ -160,7 +198,56 @@ class ScheduleStore:
     @staticmethod
     def _schedule(row) -> ReviewSchedule:
         return ReviewSchedule(**ScheduleInput.model_validate_json(row["definition"]).model_dump(),
-                              id=row["id"], revision=row["revision"], next_run=_date(row["next_run"]))
+                              id=row["id"], revision=row["revision"], next_run=_date(row["next_run"]),
+                              managed=bool(row["managed"]) if "managed" in row.keys() else False)
+
+    def ensure_default_policy(self, now: datetime, settings: AutomationSettings) -> ReviewSchedule | None:
+        if not settings.enabled:
+            return None
+        with self.queue.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute("SELECT 1 FROM review_seed WHERE id=1").fetchone():
+                row = db.execute("SELECT * FROM review_schedules WHERE managed=1 LIMIT 1").fetchone()
+                return self._schedule(row) if row else None
+            if db.execute("SELECT 1 FROM review_schedules LIMIT 1").fetchone():
+                db.execute("INSERT OR IGNORE INTO review_seed(id, seeded_at) VALUES(1,?)", (now.timestamp(),))
+                return None
+            try:
+                selection = ScheduleInput(name=settings.name, enabled=True, cron=settings.cron,
+                                          skip_holidays=settings.skip_holidays)
+                following = next_run(selection.cron, now, selection.skip_holidays)
+            except (ValidationError, ValueError) as error:
+                logger.error("Default inspection policy could not be prepared (%s).", type(error).__name__)
+                return None
+            enabled = inspection_ready()
+            db.execute(
+                "INSERT INTO review_schedules (id, definition, enabled, next_run, revision, created, managed)"
+                " VALUES (?, ?, ?, ?, 1, ?, 1)",
+                (str(DEFAULT_SCHEDULE_ID), selection.model_dump_json(), enabled,
+                 following.timestamp() if enabled else None, now.timestamp()),
+            )
+            db.execute("INSERT INTO review_seed(id, seeded_at) VALUES(1,?)", (now.timestamp(),))
+            row = db.execute("SELECT * FROM review_schedules WHERE id=?", (str(DEFAULT_SCHEDULE_ID),)).fetchone()
+        return self._schedule(row)
+
+    def restore_default_policy(self, now: datetime, settings: AutomationSettings) -> ReviewSchedule:
+        with self.queue.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT * FROM review_schedules WHERE managed=1").fetchone()
+            if row:
+                return self._schedule(row)
+            selection = ScheduleInput(name=settings.name, enabled=True, cron=settings.cron,
+                                      skip_holidays=settings.skip_holidays)
+            following = next_run(selection.cron, now, selection.skip_holidays)
+            enabled = inspection_ready()
+            db.execute(
+                "INSERT OR IGNORE INTO review_schedules (id, definition, enabled, next_run, revision, created, managed)"
+                " VALUES (?, ?, ?, ?, 1, ?, 1)",
+                (str(DEFAULT_SCHEDULE_ID), selection.model_dump_json(), enabled,
+                 following.timestamp() if enabled else None, now.timestamp()),
+            )
+            row = db.execute("SELECT * FROM review_schedules WHERE id=?", (str(DEFAULT_SCHEDULE_ID),)).fetchone()
+        return self._schedule(row)
 
     def delete(self, schedule_id: UUID, revision: int) -> None:
         with self.queue.connection() as db:
@@ -254,6 +341,50 @@ class ScheduleStore:
                        "WHERE id=? AND owner=? AND status='running'",
                        (status, message[:1000], time.time(), str(occurrence.id), owner))
 
+    def catch_up(self, owner: str, now: datetime, enabled: bool) -> Occurrence | None:
+        if not enabled:
+            return None
+        with self.queue.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            control = db.execute("SELECT * FROM review_scheduler WHERE id=1").fetchone()
+            if control["owner"] != owner or control["expires"] <= now.timestamp():
+                return None
+            row = db.execute(
+                "SELECT * FROM review_schedules WHERE managed=1 AND enabled=1 "
+                "ORDER BY created, id LIMIT 1"
+            ).fetchone()
+            if row is None:
+                return None
+            if db.execute("SELECT 1 FROM review_occurrences WHERE status='running' LIMIT 1").fetchone():
+                return None
+            if any(report.status == "running" for report in batches._reports(self.root)):
+                return None
+            success = db.execute(
+                "SELECT MAX(finished_at) FROM review_occurrences "
+                "WHERE schedule_id=? AND status IN ('completed','stopped')",
+                (row["id"],),
+            ).fetchone()[0]
+            attempt = db.execute(
+                "SELECT MAX(scheduled_at) FROM review_occurrences WHERE schedule_id=?",
+                (row["id"],),
+            ).fetchone()[0]
+            if success is not None and now.timestamp() - success < CATCH_UP_AFTER_SECONDS:
+                return None
+            if attempt is not None and now.timestamp() - attempt < CATCH_UP_MIN_GAP_SECONDS:
+                return None
+            occurrence_id = uuid5(
+                NAMESPACE_URL,
+                f"retailvision-catchup:{row['id']}:{now.date().isoformat()}",
+            )
+            definition = ScheduleInput.model_validate_json(row["definition"])
+            db.execute(
+                "INSERT INTO review_occurrences VALUES(?,?,?,?,?,?,?,?,?)",
+                (str(occurrence_id), row["id"], definition.name, now.timestamp(), None,
+                 str(occurrence_id), "running", "", owner),
+            )
+            saved = db.execute("SELECT * FROM review_occurrences WHERE id=?", (str(occurrence_id),)).fetchone()
+        return self._occurrence(saved)
+
 
 def capture_review(root: Path, occurrence: Occurrence, stopped: Event) -> tuple[OccurrenceStatus, str]:
     try:
@@ -297,11 +428,18 @@ def capture_review(root: Path, occurrence: Occurrence, stopped: Event) -> tuple[
 class ReviewScheduler:
     def __init__(self, root: Path):
         self.store = ScheduleStore(root)
+        self.settings = AutomationSettings()
         self.owner = str(uuid4())
         self.stopped = Event()
+        self._catch_up_probe_at = 0.0
         self.thread = Thread(target=self.run, name="review-scheduler", daemon=True)
 
     def start(self) -> None:
+        try:
+            self.store.ensure_default_policy(datetime.now(timezone.utc), self.settings)
+        except (QueueError, ValueError) as error:
+            logger.error("Default inspection policy could not be prepared (%s).",
+                         type(error).__name__)
         self.thread.start()
 
     def stop(self) -> None:
@@ -321,7 +459,13 @@ class ReviewScheduler:
                             active = None
                         if self.store.lead(self.owner, now):
                             if not self.stopped.is_set():
-                                for occurrence in self.store.due(self.owner, now, active is not None):
+                                claimed = self.store.due(self.owner, now, active is not None)
+                                if not claimed and now.timestamp() - self._catch_up_probe_at >= CATCH_UP_PROBE_SECONDS:
+                                    self._catch_up_probe_at = now.timestamp()
+                                    catch_up = self.store.catch_up(self.owner, now, self.settings.enabled)
+                                    if catch_up is not None:
+                                        claimed = [catch_up]
+                                for occurrence in claimed:
                                     active = (occurrence, pool.submit(capture_review, self.store.root, occurrence, self.stopped))
                     except QueueError as error:
                         logger.error("Review scheduler paused: %s", error)
