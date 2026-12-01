@@ -3,7 +3,7 @@ import logging
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import ValidationError
 
-from app.auth import require_user
+from app.auth import require_superuser
 from app.checking_rules import CheckingRuleDefaults, RulesConflict, RulesPage, RulesStorageError, RulesStore, RuleUpdate
 from app.recorder import RecorderSettings
 
@@ -22,7 +22,7 @@ def rules_errors(response: Response):
 
 
 router = APIRouter(prefix="/api/checking-rules", tags=["checking rules"],
-                   dependencies=[Depends(require_user), Depends(rules_errors)])
+                   dependencies=[Depends(require_superuser), Depends(rules_errors)])
 
 
 def _store() -> RulesStore:

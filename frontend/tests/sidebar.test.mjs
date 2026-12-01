@@ -43,7 +43,7 @@ test('sidebar starts open on desktop and closed on small screens', async () => {
       ['zh-Hant', '監察總覽', '自動 AI 檢查', '檢查中心', '辨識紀錄', '檢查規則', '攝影機設定', '上傳截圖'],
       ['zh-Hans', '监控总览', '自动 AI 检查', '检查中心', '识别记录', '检查规则', '摄像机配置', '上传截图'],
     ]) {
-      const html = render(false, language)
+      const html = render(false, language, true)
       assert.ok(html.includes(`<h1>${heading}</h1>`))
       assert.match(html, /BEST MART <span class="brand-accent">360°<\/span>/)
       assert.ok(html.includes('RetailVision ·'))
@@ -56,6 +56,8 @@ test('sidebar starts open on desktop and closed on small screens', async () => {
       assert.match(html, /class="monitoring-flow"/)
       assert.doesNotMatch(html, /class="records-panel"/)
     }
+    const standardUserNav = render(false, 'zh-Hans', false).match(/<nav[^>]*>(.*?)<\/nav>/)[1]
+    assert.doesNotMatch(standardUserNav, /title="检查规则"/)
   } finally {
     if (oldWindow === undefined) delete globalThis.window
     else globalThis.window = oldWindow

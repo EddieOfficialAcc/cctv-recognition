@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
-from app.auth import require_user
+from app.auth import SessionUser, require_user
 from app.checking_rules import LEGACY_SCENE_CRITERIA, PREVIOUS_DAY_SCENE_CRITERIA, SCENE_CRITERIA, UPLOAD_SCENE_CRITERIA, RuleUpdate, RulesConflict, RulesStorageError, RulesStore
 from app.main import app
 
@@ -21,9 +21,13 @@ class CheckingRulesTest(unittest.TestCase):
         environment.start()
         self.addCleanup(environment.stop)
 
-    def authenticate(self):
+    def authenticate(self, is_superuser=True):
         app.dependency_overrides[require_user] = lambda: "test-user"
         self.addCleanup(app.dependency_overrides.pop, require_user)
+        profile = patch("app.auth.user_profile",
+                        return_value=SessionUser(username="test-user", is_superuser=is_superuser))
+        profile.start()
+        self.addCleanup(profile.stop)
 
     def test_api_persists_rules_and_rejects_stale_or_invalid_changes(self):
         self.authenticate()
@@ -65,6 +69,12 @@ class CheckingRulesTest(unittest.TestCase):
             self.assertEqual(client.put("/api/checking-rules", json={}).status_code, 403)
             self.assertEqual(client.put("/api/checking-rules", json={},
                                        headers={"X-Requested-With": "XMLHttpRequest"}).status_code, 401)
+
+    def test_only_superusers_can_read_or_update_rules(self):
+        self.authenticate(is_superuser=False)
+        with TestClient(app, headers={"X-Requested-With": "XMLHttpRequest"}) as client:
+            self.assertEqual(client.get("/api/checking-rules").status_code, 403)
+            self.assertEqual(client.put("/api/checking-rules", json={}).status_code, 403)
 
     def test_corrupt_storage_is_not_replaced_with_defaults(self):
         store = RulesStore(self.root)
