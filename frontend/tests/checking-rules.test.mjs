@@ -75,3 +75,40 @@ test('checking rules workspace has localized scope and loading state in every la
     await server.close()
   }
 })
+
+test('dual API settings preserve independent connections and reject malformed responses', async () => {
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom' })
+  const oldFetch = globalThis.fetch
+  try {
+    const api = await server.ssrLoadModule('/src/api.ts')
+    const signal = new AbortController().signal
+    const config = {
+      endpoint: 'https://first.example/v1', deployment: 'first-model', configured: true, revision: 3,
+      dual_verification: true,
+      secondary: { endpoint: 'https://second.example/v1', deployment: 'second-model', configured: true },
+    }
+    let call
+    globalThis.fetch = async (url, options) => {
+      call = { url, options }
+      return Response.json(config)
+    }
+    assert.deepEqual(await api.fetchVisionConfig(signal), config)
+    const update = {
+      endpoint: config.endpoint, deployment: config.deployment, api_key: null, revision: 3,
+      dual_verification: true,
+      secondary: { endpoint: config.secondary.endpoint, deployment: config.secondary.deployment, api_key: 'new-key' },
+    }
+    await api.saveVisionConfig(update)
+    assert.equal(call.url, '/api/vision-config')
+    assert.equal(call.options.method, 'PUT')
+    assert.equal(call.options.headers['X-Requested-With'], 'XMLHttpRequest')
+    assert.deepEqual(JSON.parse(call.options.body), update)
+    for (const invalid of [{ dual_verification: 'yes' }, { secondary: {} }, { secondary: { ...config.secondary, configured: 'yes' } }]) {
+      globalThis.fetch = async () => Response.json({ ...config, ...invalid })
+      await assert.rejects(api.fetchVisionConfig(signal), { code: 'responseError' })
+    }
+  } finally {
+    globalThis.fetch = oldFetch
+    await server.close()
+  }
+})

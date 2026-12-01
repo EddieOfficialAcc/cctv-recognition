@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 from PIL import Image, ImageDraw
 
 from app.inspection import InvalidScreenshot, MAX_UPLOAD_BYTES, analyze_screenshot
+from app.vision_analysis import VisionAnalysisResult
 from app.main import app
 from app.auth import require_user
 from app import recognition_repository as repository
@@ -45,7 +46,7 @@ def checks(signal="flagged"):
 
 class ScreenshotTest(unittest.TestCase):
     def test_screenshot_is_converted_and_sent_once(self) -> None:
-        with patch("app.inspection.analyze", return_value=checks()) as analyze:
+        with patch("app.inspection.analyze", return_value=VisionAnalysisResult(checks())) as analyze:
             analysis = analyze_screenshot(screenshot())
         self.assertEqual(analysis.analyzer_version, "vision-llm-v2")
         self.assertEqual(analyze.call_count, 1)

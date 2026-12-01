@@ -77,11 +77,18 @@ test('record drawer localizes new timestamp details and preserves old explanatio
       assert.match(daily, /正在載入上一次比較影像/)
       assert.doesNotMatch(daily, /基準畫面|載入目前基準畫面/)
       assert.doesNotMatch(old, /上一次比較影像/)
+      const dual = render('vision-llm-daily-dual-v1', JSON.stringify({
+        verification: 'intersection-v1', reason: 'timestamp_disagreement',
+      }))
+      assert.match(dual, /兩個模型讀取的時間戳不同/)
+      assert.match(dual, /正在載入獨立模型結果/)
+      assert.match(dual, /目前擷取影像/)
       assert.doesNotMatch(old, /基準畫面|載入目前基準畫面/)
       const identifier = 'AC7B2208-B967-45A4-93B4-0D776A484753'
       const automatic = render('vision-llm-daily-v1', '{}', {
         camera_name: `Channel 15 [${identifier}]`, filename: 'channel-015.jpeg',
       })
+
       assert.match(automatic, /Central \/ SHOP \/ 香港/)
       assert.match(automatic, /<h2 id="dialog-title">通道 15<\/h2>/)
       assert.match(automatic, new RegExp(`<details[^>]*><summary>攝影機技術識別碼<\\/summary><span>${identifier}<\\/span><\\/details>`))
@@ -92,6 +99,72 @@ test('record drawer localizes new timestamp details and preserves old explanatio
       else globalThis.localStorage = oldStorage
     }
   } finally {
+    await server.close()
+  }
+})
+
+test('dual findings validate both providers and show their original readings and errors', async () => {
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom' })
+  const oldFetch = globalThis.fetch
+  const oldStorage = globalThis.localStorage
+  try {
+    const api = await server.ssrLoadModule('/src/api.ts')
+    const { VerificationResultsView } = await server.ssrLoadModule('/src/components/RecordDrawer.tsx')
+    const { LocaleContext, useLanguageState } = await server.ssrLoadModule('/src/localization.ts')
+    const checks = reading => [
+      { category: 'signal', status: 'flagged', explanation: JSON.stringify({ en: 'Black feed.', zh_hant: '黑畫面。', zh_hans: '黑画面。' }) },
+      { category: 'timestamp', status: 'pass', explanation: JSON.stringify({
+        state: 'readable', reading, difference_seconds: 0, threshold_seconds: 180, reason: 'within', model_comparison: 'within',
+      }) },
+      { category: 'scene', status: 'not_assessed', explanation: 'Previous snapshot unavailable. Camera movement was not assessed.' },
+    ]
+    const evidence = {
+      policy: 'intersection-v1', reviews: [
+        { provider: 'primary', model: 'first-model', error: null, checks: checks('2026-11-30 15:51:05') },
+        { provider: 'secondary', model: 'second-model', error: null, checks: checks('2026-11-30 15:51:06') },
+      ],
+    }
+    let call
+    globalThis.fetch = async (url, options) => { call = { url, options }; return Response.json(evidence) }
+    const signal = new AbortController().signal
+    assert.deepEqual(await api.fetchVerification('record/1', signal), evidence)
+    assert.equal(call.url, '/api/recognitions/record%2F1/verification')
+    assert.equal(call.options.cache, 'no-store')
+    assert.equal(call.options.signal, signal)
+    for (const [language, heading, warning, apiError] of [
+      ['en', 'Independent model findings', 'Black feed.', 'This model API failed'],
+      ['zh-Hant', '獨立模型結果', '黑畫面。', '此模型 API 失敗'],
+      ['zh-Hans', '独立模型结果', '黑画面。', '此模型 API 失败'],
+    ]) {
+      globalThis.localStorage = { getItem: () => language }
+      function Provider({ children }) {
+        return React.createElement(LocaleContext.Provider, { value: useLanguageState() }, children)
+      }
+      const render = value => renderToStaticMarkup(React.createElement(Provider, null,
+        React.createElement(VerificationResultsView, { record: { captured_at: '2026-11-30T07:51:05Z' }, evidence: value })))
+      const html = render(evidence)
+      assert.ok(html.includes(heading))
+      assert.ok(html.includes(warning))
+      assert.match(html, /first-model/)
+      assert.match(html, /second-model/)
+      assert.match(html, /2026-11-30 15:51:05/)
+      assert.match(html, /2026-11-30 15:51:06/)
+      assert.ok(render({ ...evidence, reviews: [evidence.reviews[0], {
+        provider: 'secondary', model: 'second-model', error: 'unavailable', checks: [],
+      }] }).includes(apiError))
+    }
+    for (const invalid of [
+      { ...evidence, reviews: [evidence.reviews[0], evidence.reviews[0]] },
+      { ...evidence, reviews: [{ ...evidence.reviews[0], checks: [] }, evidence.reviews[1]] },
+      { ...evidence, policy: 'unknown' },
+    ]) {
+      globalThis.fetch = async () => Response.json(invalid)
+      await assert.rejects(api.fetchVerification('id', signal), { code: 'responseError' })
+    }
+  } finally {
+    globalThis.fetch = oldFetch
+    if (oldStorage === undefined) delete globalThis.localStorage
+    else globalThis.localStorage = oldStorage
     await server.close()
   }
 })

@@ -11,7 +11,7 @@ from pydantic import ValidationError
 from app.auth import require_user
 from app import recognition_repository as repository
 from app.recognition_models import (
-    RecognitionPage, RecognitionRecord, Region, ReviewHistoryPage, ReviewStatus, ReviewUpdate,
+    RecognitionPage, RecognitionRecord, Region, ReviewHistoryPage, ReviewStatus, ReviewUpdate, VerificationEvidence,
 )
 from app.recorder import RecorderSettings
 from app.snapshot_analysis import AnalysisQueue, QueueError
@@ -88,6 +88,17 @@ def recognition_comparison(record_id: UUID) -> dict[str, datetime]:
     if comparison is None:
         raise HTTPException(404, "Previous comparison not found.")
     return {"captured_at": comparison[0]}
+
+
+@router.get("/{record_id}/verification", response_model=VerificationEvidence)
+def recognition_verification(record_id: UUID, response: Response) -> VerificationEvidence:
+    response.headers["Cache-Control"] = "no-store"
+    if repository.get_record(record_id) is None:
+        raise HTTPException(404, "Recognition record not found.")
+    evidence = AnalysisQueue(RecorderSettings().snapshot_dir).verification(record_id)
+    if evidence is None:
+        raise HTTPException(404, "Dual verification evidence not found.")
+    return evidence
 
 
 @router.get("/{record_id}/comparison/evidence")

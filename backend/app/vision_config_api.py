@@ -6,7 +6,8 @@ from pydantic import ValidationError
 from app.auth import require_user
 from app.vision_analysis import VisionSettings
 from app.vision_config import (
-    VisionConfigConflict, VisionConfigError, VisionConfigKeyRequired, VisionConfigPage, VisionConfigUpdate, vision_store,
+    VisionConfigConflict, VisionConfigError, VisionConfigKeyRequired, VisionConfigPage, VisionConfigUpdate,
+    VisionConnectionPage, vision_store,
 )
 
 logger = logging.getLogger(__name__)
@@ -35,8 +36,16 @@ def page(saved: VisionConfigUpdate | None, defaults: VisionSettings) -> VisionCo
     else:
         validated = saved
     key = saved.api_key if saved and saved.api_key is not None else defaults.api_key
-    return VisionConfigPage(endpoint=validated.endpoint, deployment=validated.deployment,
-                            configured=bool(key.get_secret_value().strip()), revision=validated.revision)
+    secondary = validated.secondary
+    return VisionConfigPage(
+        endpoint=validated.endpoint, deployment=validated.deployment,
+        configured=bool(key.get_secret_value().strip()), revision=validated.revision,
+        dual_verification=validated.dual_verification,
+        secondary=VisionConnectionPage(
+            endpoint=secondary.endpoint, deployment=secondary.deployment,
+            configured=secondary.api_key is not None and bool(secondary.api_key.get_secret_value().strip()),
+        ) if secondary else None,
+    )
 
 
 @router.get("", response_model=VisionConfigPage)

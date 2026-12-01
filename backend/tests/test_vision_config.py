@@ -1,5 +1,7 @@
+from contextlib import closing
 import json
 import os
+import sqlite3
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -10,7 +12,7 @@ from fastapi.testclient import TestClient
 from app.auth import require_user
 from app.main import app
 from app.snapshot_analysis_api import vision_configured
-from app.vision_analysis import analyze
+from app.vision_analysis import analyze, load_vision_settings
 
 
 @patch.dict(os.environ, {
@@ -38,6 +40,7 @@ class VisionConfigTest(unittest.TestCase):
             self.assertEqual(initial.json(), {
                 "endpoint": "https://old.example/v1", "deployment": "old-model",
                 "configured": True, "revision": 0,
+                "dual_verification": False, "secondary": None,
             })
             update = {"endpoint": "https://new.example/v1", "deployment": "new-model",
                       "api_key": "new-secret", "revision": 0}
@@ -92,6 +95,52 @@ class VisionConfigTest(unittest.TestCase):
             self.assertEqual(response.status_code, 200)
             self.assertTrue(response.json()["configured"])
         self.assertTrue(vision_configured())
+
+    def test_secondary_settings_migrate_retain_keys_and_never_expose_them(self):
+        with closing(sqlite3.connect(self.root / "vision-config.sqlite3")) as db, db:
+            db.execute("CREATE TABLE vision_config (id INTEGER PRIMARY KEY, endpoint TEXT, "
+                       "deployment TEXT, api_key TEXT, revision INTEGER)")
+            db.execute("INSERT INTO vision_config VALUES(1, 'https://old.example/v1', 'old-model', 'old-secret', 4)")
+        with TestClient(app, headers={"X-Requested-With": "XMLHttpRequest"}) as client:
+            initial = client.get("/api/vision-config")
+            self.assertEqual(initial.status_code, 200)
+            self.assertFalse(initial.json()["dual_verification"])
+            update = {
+                "endpoint": "https://old.example/v1", "deployment": "old-model", "revision": 4,
+                "dual_verification": True,
+                "secondary": {"endpoint": "https://second.example/v1", "deployment": "second", "api_key": "second-secret"},
+            }
+            response = client.put("/api/vision-config", json=update)
+            self.assertEqual(response.status_code, 200)
+            self.assertTrue(response.json()["secondary"]["configured"])
+            self.assertNotIn("secret", response.text)
+            update["revision"] = 5
+            update["secondary"]["api_key"] = None
+            self.assertEqual(client.put("/api/vision-config", json=update).status_code, 200)
+            self.assertNotIn("secret", client.get("/api/vision-config").text)
+            update["revision"] = 6
+            update["secondary"]["endpoint"] = "https://changed.example/v1"
+            self.assertEqual(client.put("/api/vision-config", json=update).status_code, 422)
+            settings = load_vision_settings()
+            self.assertTrue(settings.dual_verification)
+            self.assertEqual(settings.secondary.api_key.get_secret_value(), "second-secret")
+            update.pop("secondary")
+            update.pop("dual_verification")
+            self.assertEqual(client.put("/api/vision-config", json=update).status_code, 200)
+            self.assertTrue(load_vision_settings().dual_verification)
+
+    def test_dual_configuration_requires_a_distinct_configured_connection(self):
+        with TestClient(app, headers={"X-Requested-With": "XMLHttpRequest"}) as client:
+            update = {"endpoint": "https://old.example/v1", "deployment": "old-model",
+                      "revision": 0, "dual_verification": True}
+            for secondary in (
+                None,
+                {"endpoint": "https://second.example/v1", "deployment": "second"},
+                {"endpoint": "https://old.example/v1", "deployment": "old-model", "api_key": "secret"},
+            ):
+                with self.subTest(secondary=secondary):
+                    self.assertEqual(client.put("/api/vision-config", json={**update, "secondary": secondary}).status_code, 422)
+            self.assertFalse(client.get("/api/vision-config").json()["dual_verification"])
 
     def test_switching_models_updates_subsequent_analysis_requests(self):
         payload = {"signal": {"status": "pass", "explanation": {"en": "ok", "zh_hant": "ok", "zh_hans": "ok"}},

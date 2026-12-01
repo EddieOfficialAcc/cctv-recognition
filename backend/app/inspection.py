@@ -5,7 +5,7 @@ import warnings
 
 from PIL import Image, ImageOps, UnidentifiedImageError
 
-from app.recognition_models import RecognitionCheck
+from app.recognition_models import RecognitionCheck, VerificationEvidence
 from app.vision_analysis import analyze
 
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
@@ -24,6 +24,7 @@ class ScreenshotAnalysis:
     height: int
     checks: list[RecognitionCheck]
     analyzer_version: str
+    verification: VerificationEvidence | None = None
 
 
 def _decode_screenshot(content: bytes) -> Image.Image:
@@ -58,16 +59,31 @@ def prepare_screenshot(content: bytes) -> bytes:
     return _jpeg(_decode_screenshot(content))
 
 
+def _timestamp_details(image: Image.Image) -> tuple[bytes, bytes]:
+    height = max(1, (image.height + 3) // 4)
+    width = min(image.width * 3, 2048)
+    size = (width, max(1, round(height * width / image.width)))
+    top = image.crop((0, 0, image.width, height)).resize(size, Image.Resampling.LANCZOS)
+    bottom = image.crop((0, image.height - height, image.width, image.height)).resize(
+        size, Image.Resampling.LANCZOS,
+    )
+    return _jpeg(top), _jpeg(bottom)
+
+
 def analyze_screenshot(
     content: bytes, captured_at: datetime | None = None,
     *, previous_capture: bytes | None = None, daily: bool = False,
 ) -> ScreenshotAnalysis:
     image = _decode_screenshot(content)
     evidence = content if daily else _jpeg(image)
+    result = analyze(
+        evidence, [], captured_at, None, previous_capture=previous_capture, daily=daily,
+        timestamp_details=_timestamp_details(image),
+    )
+    version = "vision-llm-daily-v1" if daily else ANALYZER_VERSION
+    if result.verification is not None:
+        version = "vision-llm-daily-dual-v1" if daily else "vision-llm-dual-v1"
     return ScreenshotAnalysis(
         evidence=evidence, width=image.width, height=image.height,
-        analyzer_version="vision-llm-daily-v1" if daily else ANALYZER_VERSION,
-        checks=analyze(
-            evidence, [], captured_at, None, previous_capture=previous_capture, daily=daily,
-        ),
+        analyzer_version=version, checks=result.checks, verification=result.verification,
     )

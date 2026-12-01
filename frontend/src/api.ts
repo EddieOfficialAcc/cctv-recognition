@@ -24,6 +24,18 @@ export interface RecognitionCheck {
   explanation: string
 }
 
+export interface ModelReview {
+  provider: 'primary' | 'secondary'
+  model: string
+  checks: RecognitionCheck[]
+  error: 'unavailable' | null
+}
+
+export interface VerificationEvidence {
+  policy: 'intersection-v1'
+  reviews: ModelReview[]
+}
+
 export interface RecognitionRecord {
   id: string
   shop_code: string
@@ -165,6 +177,15 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null
 }
 
+function isChecks(value: unknown): value is RecognitionCheck[] {
+  return Array.isArray(value) && value.length === 3 &&
+    ['signal', 'timestamp', 'scene'].every(category => value.filter(check =>
+      isObject(check) && check.category === category &&
+      ['pass', 'flagged', 'not_assessed'].includes(String(check.status)) &&
+      typeof check.explanation === 'string',
+    ).length === 1)
+}
+
 function isRecord(value: unknown): value is RecognitionRecord {
   return isObject(value) &&
     ['id', 'shop_code', 'camera_name', 'filename', 'uploaded_at', 'review_note', 'analyzer_version']
@@ -176,14 +197,7 @@ function isRecord(value: unknown): value is RecognitionRecord {
     (value.reviewed_at === null || typeof value.reviewed_at === 'string') &&
     (value.reviewed_by === null || typeof value.reviewed_by === 'string') &&
     typeof value.width === 'number' && typeof value.height === 'number' &&
-    Array.isArray(value.checks) && value.checks.length === 3 &&
-    ['signal', 'timestamp', 'scene'].every(category =>
-      value.checks instanceof Array && value.checks.filter(check =>
-        isObject(check) && check.category === category &&
-        ['pass', 'flagged', 'not_assessed'].includes(String(check.status)) &&
-        typeof check.explanation === 'string',
-      ).length === 1,
-    )
+    isChecks(value.checks)
 }
 
 function isPage(value: unknown): value is RecognitionPage {
@@ -364,22 +378,56 @@ export interface VisionConfig {
   deployment: string
   configured: boolean
   revision: number
+  dual_verification: boolean
+  secondary: VisionConnection | null
+}
+
+export interface VisionConnection {
+  endpoint: string
+  deployment: string
+  configured: boolean
+}
+
+function isVisionConnection(value: unknown): value is VisionConnection {
+  return isObject(value) && typeof value.endpoint === 'string' && typeof value.deployment === 'string' &&
+    typeof value.configured === 'boolean'
 }
 
 function isVisionConfig(value: unknown): value is VisionConfig {
-  return isObject(value) && typeof value.endpoint === 'string' && typeof value.deployment === 'string' &&
-    typeof value.configured === 'boolean' && Number.isInteger(value.revision) && Number(value.revision) >= 0
+  return isVisionConnection(value) && isObject(value) &&
+    typeof value.dual_verification === 'boolean' && (value.secondary === null || isVisionConnection(value.secondary)) &&
+    Number.isInteger(value.revision) && Number(value.revision) >= 0
 }
 
 export function fetchVisionConfig(signal: AbortSignal) {
   return request('/api/vision-config', isVisionConfig, { signal, cache: 'no-store' })
 }
 
-export function saveVisionConfig(values: { endpoint: string; deployment: string; api_key: string | null; revision: number }) {
+interface VisionConnectionUpdate {
+  endpoint: string
+  deployment: string
+  api_key: string | null
+}
+
+export function saveVisionConfig(values: VisionConnectionUpdate & {
+  revision: number; dual_verification: boolean; secondary: VisionConnectionUpdate | null
+}) {
   return request('/api/vision-config', isVisionConfig, {
     method: 'PUT', headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
     body: JSON.stringify(values),
   })
+}
+
+export function fetchVerification(recordId: string, signal: AbortSignal) {
+  return request(`/api/recognitions/${encodeURIComponent(recordId)}/verification`, (value): value is VerificationEvidence =>
+    isObject(value) && value.policy === 'intersection-v1' && Array.isArray(value.reviews) &&
+    value.reviews.length === 2 && ['primary', 'secondary'].every(provider =>
+      Array.isArray(value.reviews) && value.reviews.filter(review =>
+        isObject(review) && review.provider === provider && typeof review.model === 'string' &&
+        ((review.error === null && isChecks(review.checks)) ||
+         (review.error === 'unavailable' && Array.isArray(review.checks) && review.checks.length === 0)),
+      ).length === 1,
+    ), { signal, cache: 'no-store' })
 }
 
 export type CameraBrandFilter = '' | 'DAHAU' | 'HIKVISION'

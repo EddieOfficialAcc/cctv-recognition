@@ -224,7 +224,31 @@ provider. Changes apply to new analyses, not requests already in progress.
 The key is never returned to the browser. Changing the endpoint requires a new
 key, to prevent forwarding the previous key to another service.
 
-The settings and any key entered in the UI are stored unencrypted in
+Optionally enable **dual-model intersection verification** and configure a second
+connection with its own HTTPS base URL, model and API key. Both connections must
+support the same OpenAI-compatible image/JSON API. They must use a different
+endpoint or model; different models at the same endpoint are allowed, although
+different model families/providers may reduce correlated errors. Dual mode is
+off by default and is not enabled just by opening settings. Both services receive
+the same current image, timestamp detail crops, actual capture time, rules and
+optional comparison image independently; neither sees the other's answer.
+Requests run concurrently, approximately doubling request/image usage and cost.
+Use only services approved to receive the camera evidence.
+
+Each of the three checks passes or is confirmed flagged only when both
+server-validated statuses agree. Timestamp verification additionally requires
+exactly matching normalized date/time readings, not merely two times within the
+drift allowance. Any disagreement or insufficient evidence is **Not assessed**
+and requires manual review; an individual model's warning is preserved in the
+record's **Independent model findings** even if it is not confirmed by the other
+model. Agreement is per check category, not proof that both identified the same
+underlying defect, and does not guarantee correctness.
+Transient API failures/rate limits use the existing bounded queue retry policy;
+neither model alone can supply a dual-verified result. A permanent API failure
+or invalid response is explicitly shown with all aggregate checks **Not assessed**
+and any successful model findings retained for manual review.
+
+The settings and both keys entered in the UI are stored unencrypted in
 `vision-config.sqlite3` under `SCHEDULED_INSPECTION_SNAPSHOT_DIR` on the backend
 host. Restrict access to that directory, its backups, and the backend account;
 on Windows ensure its inherited ACL permits only trusted administrators and
@@ -236,7 +260,7 @@ configuration takes precedence, with the environment key used if no key was
 saved. Never commit keys to Git.
 
 Each AI review sends the captured image and, when available, the previous
-snapshot for comparison to the configured vision service. Confirm your
+snapshot for comparison to the configured vision service (both services in dual mode). Confirm your
 organization's data handling requirements before using real camera evidence.
 No live API request is made during the automated tests.
 
@@ -374,13 +398,25 @@ supports both Traditional and Simplified Chinese. No SQL Server schema changes
 happen merely by opening the UI or changing its language.
 
 The analyzer requests signal, timestamp reading/comparison and scene analysis
-in a single model call. It uses the previous capture for scene comparison when
+in a single model call per configured service. It uses the previous capture for scene comparison when
 available. Without a comparison, the scene check is **Not assessed**. The model
 can make mistakes and has not been validated against the project's accuracy
 KPIs. Verify results against labeled representative images before operational
 use and review the live feed; a single screenshot cannot verify freeze or
 flicker. An unflagged record remains **Needs verification**, not certified
 healthy. Model/service errors do not silently save a success-shaped result.
+
+Dual-model records retain each model's identity, server-validated checks,
+timestamp readings and explicit failure state in the cached record under
+`analysis.sqlite3`; SQL Server stores the compact aggregate checks. The record
+drawer loads the original independent findings from the authenticated
+`/api/recognitions/{id}/verification` endpoint. Keep this archive database with
+the SQL records and image archive when moving or backing up deployments.
+Missing or corrupt findings are shown as an error, never reconstructed from
+another model. Cached completed results survive SQL retries without repeating
+API calls; deleting a record removes its independent findings too. Existing
+single-model records are unchanged. No SQL Server schema change is required;
+the settings SQLite schema is migrated automatically when settings are saved.
 
 ### Checking rules
 
@@ -429,8 +465,14 @@ The comparison image is selected once and retained across retries.
 The vision model checks the preferred corner selected in **Checking rules**
 (upper-right by default) in the current screenshot first. If no camera timestamp
 overlay is found there, it also checks the other corners, including the upper-left
-used by some Hikvision cameras. Conflicting or uncertain overlays are not
-assessed. No separate OCR library is used. In the same call, the LLM receives
+used by some Hikvision cameras. The same request includes enlarged, full-width
+top and bottom quarter-image crops from the current screenshot to help read small
+overlays without cutting off dates or times at a corner boundary. Detail images
+are resized up to three times their original width, capped at 2048 pixels wide;
+they are labeled for timestamp reading only, not as additional captures or scene
+comparison evidence. The original evidence is retained. Conflicting or uncertain
+overlays are not assessed; enlargement cannot recover missing digits or guarantee
+a readable result. No separate OCR library is used. In the same call, the LLM receives
 the actual snapshot capture time normalized to Hong Kong time (UTC+8), allowed
 drift and 60-second uncertainty band. It compares the full visible date and
 time against this reference and returns `within`, `outside` or `not_assessed`.

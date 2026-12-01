@@ -22,7 +22,8 @@ from app.inspection import ScreenshotAnalysis, analyze_screenshot as real_analyz
 from app.main import app
 from app.recognition_models import RecognitionCheck
 from app.recorder import RecorderSettings
-from app.vision_analysis import AnalysisError, RetryableAnalysisError, VisionResponse
+from app.vision_analysis import AnalysisError, RetryableAnalysisError, VisionResponse, VisionSettings
+from app.vision_config import VisionConnection
 from app.checking_rules import RuleValues
 
 
@@ -193,7 +194,7 @@ class SnapshotAnalysisTest(unittest.TestCase):
             self.assertEqual(evidence.headers["cache-control"], "no-store")
             self.assertEqual(client.get(f"/api/recognitions/{uuid4()}/comparison").status_code, 404)
 
-    def test_analysis_sends_and_persists_the_exact_two_review_images(self):
+    def test_analysis_preserves_review_images_and_adds_timestamp_details(self):
         item_id, _ = self.enqueue()
         previous = uuid4()
         path = self.root / f"{previous}.jpeg"
@@ -217,7 +218,9 @@ class SnapshotAnalysisTest(unittest.TestCase):
         content = request.call_args.args[1]
         images = [base64.b64decode(part["image_url"]["url"].split(",", 1)[1])
                   for part in content if part["type"] == "image_url"]
-        self.assertEqual(images, [saved_image, self.queue.comparison(item_id)[1]])
+        self.assertEqual(len(images), 4)
+        self.assertEqual(images[0], saved_image)
+        self.assertEqual(images[-1], self.queue.comparison(item_id)[1])
 
     def test_sql_failure_reuses_cached_analysis_on_retry(self):
         self.enqueue()
@@ -234,6 +237,49 @@ class SnapshotAnalysisTest(unittest.TestCase):
         self.process()
         self.assertEqual(self.queue.page(self.source).summary.completed, 1)
         self.analyze_screenshot.assert_called_once()
+
+    def test_dual_evidence_survives_sql_retry_and_is_available_until_record_deletion(self):
+        item_id, _ = self.enqueue()
+        settings = VisionSettings(
+            endpoint="https://primary.example/v1", deployment="first", api_key="first-secret",
+            dual_verification=True, secondary=VisionConnection(
+                endpoint="https://secondary.example/v1", deployment="second", api_key="second-secret",
+            ),
+        )
+        response = VisionResponse.model_validate({
+            "signal": {"status": "pass", "explanation": {"en": "Visible.", "zh_hant": "可見。", "zh_hans": "可见。"}},
+            "scene": {"status": "pass", "explanation": {"en": "Visible.", "zh_hant": "可見。", "zh_hans": "可见。"}},
+            "timestamp": {"state": "unreadable", "reading": None, "comparison": "not_assessed"},
+        })
+        self.analyze_screenshot.side_effect = real_analyze_screenshot
+        self.save_record.side_effect = pyodbc.OperationalError("test outage")
+        with patch("app.vision_analysis.load_vision_settings", return_value=settings), patch(
+            "app.vision_analysis.load_checking_rules", return_value=RuleValues(),
+        ), patch("app.vision_analysis._request", return_value=response) as request:
+            self.process()
+            cached = self.queue.verification(item_id)
+            self.assertEqual([review.model for review in cached.reviews], ["first", "second"])
+            self.assertEqual(request.call_count, 2)
+            self.save_record.side_effect = None
+            with self.queue.connection() as db:
+                db.execute("UPDATE jobs SET available=0")
+            self.process()
+            self.assertEqual(request.call_count, 2)
+        record = self.save_record.call_args.args[0]
+        self.assertEqual(record.analyzer_version, "vision-llm-daily-dual-v1")
+        self.assertEqual(self.queue.verification(item_id), cached)
+        app.dependency_overrides[require_user] = lambda: "test-user"
+        self.addCleanup(app.dependency_overrides.pop, require_user, None)
+        self.get_record.return_value = record.model_copy(update={"verification": None})
+        with patch.dict(os.environ, {"SCHEDULED_INSPECTION_SNAPSHOT_DIR": str(self.root)}), TestClient(app) as client:
+            result = client.get(f"/api/recognitions/{item_id}/verification")
+            self.assertEqual(result.status_code, 200)
+            self.assertEqual(result.headers["cache-control"], "no-store")
+            self.assertEqual(result.json(), cached.model_dump())
+            self.assertNotIn("secret", result.text)
+        with patch("app.snapshot_analysis.repository.delete_records", return_value=1):
+            self.queue.delete_records(item_id)
+        self.assertIsNone(self.queue.verification(item_id))
 
     def test_expired_worker_recovers_cached_work_and_does_not_repeat_completed_jobs(self):
         self.enqueue()

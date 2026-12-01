@@ -1,13 +1,20 @@
 from datetime import datetime, timezone
+import base64
+from copy import deepcopy
+from io import BytesIO
 import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
+
+from PIL import Image, ImageDraw
 
 from app.checking_rules import RuleUpdate, RulesStorageError, RulesStore
-from app.vision_analysis import AnalysisError, RetryableAnalysisError, TimestampEvidence, VisionSettings, _request, _retry_after, _timestamp_check, analyze
+from app.inspection import analyze_screenshot
+from app.vision_analysis import AnalysisError, RetryableAnalysisError, TimestampEvidence, VisionResponse, VisionSettings, _request, _retry_after, _timestamp_check, analyze
+from app.vision_config import VisionConnection
 
 
 def model_result(comparison="within"):
@@ -35,6 +42,100 @@ class VisionAnalysisTest(unittest.TestCase):
         environment.start()
         self.addCleanup(environment.stop)
 
+    def dual_settings(self):
+        return VisionSettings(
+            endpoint="https://primary.example/v1", deployment="primary-model", api_key="primary-key",
+            dual_verification=True, secondary=VisionConnection(
+                endpoint="https://secondary.example/v1", deployment="secondary-model", api_key="secondary-key",
+            ),
+        )
+
+    def test_dual_intersection_requires_status_agreement_and_exact_timestamp_readings(self):
+        captured = datetime.fromisoformat("2026-11-24T10:30:00+08:00")
+        for statuses, readings, comparisons, expected in [
+            (("pass", "pass"), ("10:30:00", "10:30:00"), ("within", "within"), ("pass", "pass")),
+            (("flagged", "flagged"), ("10:35:00", "10:35:00"), ("outside", "outside"), ("flagged", "flagged")),
+            (("pass", "flagged"), ("10:30:00", "10:30:00"), ("within", "within"), ("not_assessed", "pass")),
+            (("pass", "pass"), ("10:30:00", "10:30:01"), ("within", "within"), ("pass", "not_assessed")),
+            (("pass", "pass"), ("10:30:00", "10:35:00"), ("within", "outside"), ("pass", "not_assessed")),
+            (("pass", "pass"), ("10:30:00", "10:30:00"), ("within", "outside"), ("pass", "not_assessed")),
+            (("pass", "pass"), (None, None), ("not_assessed", "not_assessed"), ("pass", "not_assessed")),
+        ]:
+            with self.subTest(statuses=statuses, readings=readings, comparisons=comparisons):
+                responses = {}
+                for index, provider in enumerate(("primary", "secondary")):
+                    result = deepcopy(model_result(comparisons[index]))
+                    result["signal"]["status"] = statuses[index]
+                    result["timestamp"]["reading"] = f"2026-11-24 {readings[index]}" if readings[index] else None
+                    result["timestamp"]["state"] = "readable" if readings[index] else "unreadable"
+                    responses[f"{provider}-model"] = VisionResponse.model_validate(result)
+                def request(settings, content, rules, **kwargs):
+                    return responses[settings.deployment]
+                with patch("app.vision_analysis.load_vision_settings", return_value=self.dual_settings()), patch(
+                    "app.vision_analysis._request", side_effect=request,
+                ) as model:
+                    result = analyze(b"current", [], captured, None, daily=True)
+                self.assertEqual(model.call_count, 2)
+                self.assertEqual((result.checks[0].status, result.checks[1].status), expected)
+                self.assertEqual(result.checks[2].status, "not_assessed")
+                self.assertEqual([review.model for review in result.verification.reviews],
+                                 ["primary-model", "secondary-model"])
+                self.assertEqual(result.verification.reviews[1].checks[0].status, statuses[1])
+                self.assertEqual(model.call_args_list[0].args[1], model.call_args_list[1].args[1])
+                self.assertTrue(all(call.kwargs["daily"] for call in model.call_args_list))
+
+    def test_dual_failure_is_explicit_and_never_uses_single_model_as_verified(self):
+        captured = datetime.fromisoformat("2026-11-24T10:30:00+08:00")
+        def request(settings, content, rules):
+            if settings.deployment == "secondary-model":
+                raise AnalysisError("Vision analysis service rejected the request.")
+            return VisionResponse.model_validate(model_result())
+        with patch("app.vision_analysis.load_vision_settings", return_value=self.dual_settings()), patch(
+            "app.vision_analysis._request", side_effect=request,
+        ):
+            result = analyze(b"image", [], captured, None, previous_capture=b"previous")
+        self.assertEqual([check.status for check in result.checks], ["not_assessed"] * 3)
+        self.assertEqual(result.verification.reviews[1].error, "unavailable")
+        self.assertEqual(result.verification.reviews[0].checks[0].status, "pass")
+        self.assertNotIn("key", result.verification.model_dump_json())
+        with patch("app.vision_analysis.load_vision_settings", return_value=self.dual_settings()), patch(
+            "app.vision_analysis._request", side_effect=RetryableAnalysisError("Rate limited.", 120, True),
+        ):
+            with self.assertRaises(RetryableAnalysisError) as raised:
+                analyze(b"image", [], captured, None)
+            self.assertTrue(raised.exception.rate_limited)
+            self.assertEqual(raised.exception.retry_after, 120)
+
+    def test_dual_transport_uses_independent_hosts_keys_and_identical_evidence(self):
+        connections = {}
+        body = {"choices": [{"message": {"content": json.dumps(model_result())}}]}
+        def connect(host, port, timeout):
+            connection = MagicMock()
+            connection.getresponse.return_value.status = 200
+            connection.getresponse.return_value.read.return_value = json.dumps(body).encode()
+            connections[host] = connection
+            return connection
+        captured = datetime.fromisoformat("2026-11-24T10:30:00+08:00")
+        with patch("app.vision_analysis.load_vision_settings", return_value=self.dual_settings()), patch(
+            "app.vision_analysis.HTTPSConnection", side_effect=connect,
+        ) as factory:
+            result = analyze(b"current", [], captured, None, previous_capture=b"reference",
+                             timestamp_details=(b"top", b"bottom"))
+        self.assertEqual(factory.call_count, 2)
+        self.assertEqual([check.status for check in result.checks], ["pass"] * 3)
+        messages = []
+        for provider in ("primary", "secondary"):
+            connection = connections[f"{provider}.example"]
+            connection.request.assert_called_once()
+            connection.close.assert_called_once()
+            request = connection.request.call_args.kwargs
+            self.assertEqual(request["headers"]["Authorization"], f"Bearer {provider}-key")
+            payload = json.loads(request["body"])
+            self.assertEqual(payload["model"], f"{provider}-model")
+            messages.append(payload["messages"])
+        self.assertEqual(messages[0], messages[1])
+        self.assertEqual(len([part for part in messages[0][1]["content"] if part["type"] == "image_url"]), 4)
+
     def test_saved_rules_change_the_real_prompt_and_timestamp_decision(self):
         store = RulesStore(self.root)
         values = {**store.defaults.model_dump(), "timestamp_drift_seconds": 600,
@@ -49,7 +150,7 @@ class VisionAnalysisTest(unittest.TestCase):
             response.status = 200
             response.read.return_value = json.dumps(body).encode()
             captured = datetime.fromisoformat("2026-11-24T10:30:00+08:00")
-            checks = analyze(b"current", [], captured, None)
+            checks = analyze(b"current", [], captured, None).checks
             request = json.loads(factory.return_value.request.call_args.kwargs["body"])
         prompt = request["messages"][0]["content"]
         self.assertIn(values["signal_instructions"], prompt)
@@ -71,7 +172,7 @@ class VisionAnalysisTest(unittest.TestCase):
             response = factory.return_value.getresponse.return_value
             response.status = 200
             response.read.return_value = json.dumps(body).encode()
-            later = analyze(b"current", [], captured, None)
+            later = analyze(b"current", [], captured, None).checks
             request = json.loads(factory.return_value.request.call_args.kwargs["body"])
         self.assertEqual(json.loads(request["messages"][1]["content"][0]["text"])["allowed_drift_seconds"], 60)
         self.assertEqual(later[1].status, "flagged")
@@ -84,6 +185,54 @@ class VisionAnalysisTest(unittest.TestCase):
                 with self.assertRaisesRegex(AnalysisError, "Checking rules storage unavailable"):
                     analyze(b"current", [], None, None)
                 factory.assert_not_called()
+
+    def test_small_timestamp_gets_enlarged_current_image_details_in_one_request(self):
+        image = Image.new("RGB", (704, 480), "black")
+        draw = ImageDraw.Draw(image)
+        for box, color in [
+            ((0, 0, 80, 80), "red"), ((624, 0, 703, 80), "blue"),
+            ((0, 400, 80, 479), "lime"), ((624, 400, 703, 479), "yellow"),
+        ]:
+            draw.rectangle(box, fill=color)
+        buffer = BytesIO()
+        image.save(buffer, format="JPEG")
+        current = buffer.getvalue()
+        captured = datetime.fromisoformat("2026-11-30T15:51:05+08:00")
+        payload = model_result("not_assessed")
+        payload["timestamp"] = {"state": "unreadable", "reading": None, "comparison": "not_assessed"}
+        body = {"choices": [{"message": {"content": json.dumps(payload)}}]}
+        for daily in (False, True):
+            with self.subTest(daily=daily), patch("app.vision_analysis.HTTPSConnection") as factory:
+                response = factory.return_value.getresponse.return_value
+                response.status = 200
+                response.read.return_value = json.dumps(body).encode()
+                analysis = analyze_screenshot(current, captured, previous_capture=current, daily=daily)
+                factory.return_value.request.assert_called_once()
+                request = json.loads(factory.return_value.request.call_args.kwargs["body"])
+                content = request["messages"][1]["content"]
+                images = [part["image_url"] for part in content if part["type"] == "image_url"]
+                self.assertEqual(len(images), 4)
+                self.assertIn("Current screenshot top edge detail", content[3]["text"])
+                self.assertIn("Current screenshot bottom edge detail", content[5]["text"])
+                self.assertEqual(content[7]["text"], "Previous snapshot:")
+                for detail, expected_colors in zip(images[1:3], [
+                    ((255, 0, 0), (0, 0, 255)), ((0, 255, 0), (255, 255, 0)),
+                ]):
+                    with Image.open(BytesIO(base64.b64decode(detail["url"].split(",", 1)[1]))) as crop:
+                        self.assertGreaterEqual(crop.width, 704 * 2)
+                        self.assertLessEqual(crop.width, 2048)
+                        self.assertGreaterEqual(crop.height, 120 * 2)
+                        for point, expected in zip(
+                            [(20, crop.height // 2), (crop.width - 20, crop.height // 2)], expected_colors,
+                        ):
+                            actual = crop.convert("RGB").getpixel(point)
+                            self.assertTrue(all(abs(a - e) < 10 for a, e in zip(actual, expected)))
+                self.assertIn("not independent captures", request["messages"][0]["content"])
+                self.assertEqual(analysis.checks[1].status, "not_assessed")
+                self.assertEqual(json.loads(analysis.checks[1].explanation)["reason"], "unreadable")
+                if daily:
+                    self.assertEqual(analysis.evidence, current)
+                self.assertEqual((analysis.width, analysis.height), (704, 480))
 
     def test_transient_statuses_preserve_safe_retry_after_without_provider_body(self):
         for status in (429, 503):
@@ -112,7 +261,7 @@ class VisionAnalysisTest(unittest.TestCase):
             captured = datetime.fromisoformat("2026-11-24T10:30:00+08:00")
             checks = analyze(
                 b"current", [b"frame1", b"frame2"], captured, 2.0, previous_capture=b"reference",
-            )
+            ).checks
         connection = factory.return_value
         connection.request.assert_called_once()
         self.assertEqual(connection.request.call_args.args[:2], ("POST", "/openai/v1/chat/completions"))
@@ -143,7 +292,7 @@ class VisionAnalysisTest(unittest.TestCase):
             response = factory.return_value.getresponse.return_value
             response.status = 200
             response.read.return_value = json.dumps(body).encode()
-            checks = analyze(b"image", [], None, None)
+            checks = analyze(b"image", [], None, None).checks
         self.assertEqual([check.status for check in checks], ["pass", "not_assessed", "not_assessed"])
         request = json.loads(factory.return_value.request.call_args.kwargs["body"])
         self.assertIsNone(json.loads(request["messages"][1]["content"][0]["text"])["actual_capture_time"])
@@ -155,7 +304,7 @@ class VisionAnalysisTest(unittest.TestCase):
             response = factory.return_value.getresponse.return_value
             response.status = 200
             response.read.return_value = json.dumps(body).encode()
-            checks = analyze(b"current", [], captured, None, previous_capture=b"yesterday", daily=True)
+            checks = analyze(b"current", [], captured, None, previous_capture=b"yesterday", daily=True).checks
             request = json.loads(factory.return_value.request.call_args.kwargs["body"])
         self.assertEqual(checks[2].status, "pass")
         self.assertIn("Previous snapshot", request["messages"][0]["content"])
@@ -172,7 +321,7 @@ class VisionAnalysisTest(unittest.TestCase):
             response = factory.return_value.getresponse.return_value
             response.status = 200
             response.read.return_value = json.dumps(body).encode()
-            checks = analyze(b"current", [], captured, None, daily=True)
+            checks = analyze(b"current", [], captured, None, daily=True).checks
         self.assertEqual(checks[2].status, "not_assessed")
         self.assertIn("Previous snapshot unavailable", checks[2].explanation)
 
@@ -206,7 +355,7 @@ class VisionAnalysisTest(unittest.TestCase):
             response.status = 200
             response.read.return_value = json.dumps(body).encode()
             captured = datetime.fromisoformat("2026-11-23T16:04:00+00:00")
-            checks = analyze(b"current", [], captured, None)
+            checks = analyze(b"current", [], captured, None).checks
             request = json.loads(factory.return_value.request.call_args.kwargs["body"])
         reference = json.loads(request["messages"][1]["content"][0]["text"])
         self.assertEqual(reference["actual_capture_time"], "2026-11-24T00:04:00+08:00")

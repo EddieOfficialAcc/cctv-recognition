@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import {
-  categoryTitleKeys, checkKeys, fetchBurstInfo, outcomeKeys, regionKeys, reviewKeys, saveReview,
-  type RecognitionRecord, type ReviewStatus,
+  categoryTitleKeys, checkKeys, fetchBurstInfo, fetchVerification, outcomeKeys, regionKeys, reviewKeys, saveReview,
+  type RecognitionRecord, type ReviewStatus, type VerificationEvidence,
 } from '../api'
 import { Dialog } from './Dialog'
 import { DailyComparison } from './DailyComparison'
@@ -31,6 +31,63 @@ const timestampComparisons = {
   within: 'timestampModelWithin', outside: 'timestampModelOutside', not_assessed: 'timestampModelNotAssessed',
 } as const
 
+function TimestampResult({ explanation, capturedAt }: { explanation: string; capturedAt: string | null }) {
+  const { t, formatDate } = useLocale()
+  const details = parseTimestampDetails(explanation)
+  return details ? <>
+    <p>{t(timestampReasons[details.reason])}</p>
+    <dl className="timestamp-details">
+      <div><dt>{t('timestampOverlay')}</dt><dd>{t(timestampStates[details.state])}</dd></div>
+      <div><dt>{t('timestampReading')}</dt><dd>{details.reading ?? t('notProvided')}</dd></div>
+      <div><dt>{t('timestampReference')}</dt><dd>{formatDate(capturedAt, true)}</dd></div>
+      <div><dt>{t('timestampDifference')}</dt><dd>{details.difference_seconds === null
+        ? t('notProvided')
+        : t('timestampDifferenceValue', { seconds: `${details.difference_seconds >= 0 ? '+' : ''}${details.difference_seconds}` })}</dd></div>
+      <div><dt>{t('timestampThreshold')}</dt><dd>{t('timestampSeconds', { seconds: details.threshold_seconds })}</dd></div>
+      {details.model_comparison && <div><dt>{t('timestampModelComparison')}</dt>
+        <dd>{t(timestampComparisons[details.model_comparison])}</dd></div>}
+    </dl>
+  </> : <p>{t('timestampDetailsUnavailable')}</p>
+}
+
+export function VerificationResultsView({ record, evidence }: {
+  record: RecognitionRecord; evidence: VerificationEvidence
+}) {
+  const { t, checkExplanation } = useLocale()
+  return <section>
+    <h3>{t('verificationTitle')}</h3>
+    {evidence.reviews.map(review => <section className="check-card" key={review.provider}>
+      <h4>{t(review.provider === 'primary' ? 'verificationPrimary' : 'verificationSecondary')}: {review.model}</h4>
+      {review.error ? <p className="error-message" role="alert">{t('verificationApiError')}</p> :
+        review.checks.map(check => <div key={check.category}>
+          <div className="check-card-heading"><strong>{t(categoryTitleKeys[check.category])}</strong>
+            <span className={`badge check-${check.status}`}>{t(checkKeys[check.status])}</span></div>
+          {check.category === 'timestamp'
+            ? <TimestampResult explanation={check.explanation} capturedAt={record.captured_at} />
+            : <p>{checkExplanation({ ...record, analyzer_version: 'vision-llm-v2' }, check)}</p>}
+        </div>)}
+    </section>)}
+  </section>
+}
+
+function VerificationResults({ record }: { record: RecognitionRecord }) {
+  const { t } = useLocale()
+  const [evidence, setEvidence] = useState<VerificationEvidence | null>(null)
+  const [error, setError] = useState(false)
+  useEffect(() => {
+    const controller = new AbortController()
+    void fetchVerification(record.id, controller.signal).then(setEvidence).catch(cause => {
+      if (controller.signal.aborted) return
+      console.error('Independent model findings could not be loaded:', cause)
+      setError(true)
+    })
+    return () => controller.abort()
+  }, [record.id])
+  if (error) return <p className="error-message" role="alert">{t('verificationEvidenceError')}</p>
+  return evidence ? <VerificationResultsView record={record} evidence={evidence} /> :
+    <p role="status">{t('verificationLoading')}</p>
+}
+
 export function RecordDrawer({ record, shopDetails, onClose, onSaved }: {
   record: RecognitionRecord; shopDetails: ReturnType<typeof useReportShops>
   onClose: () => void; onSaved: (record: RecognitionRecord) => void
@@ -45,7 +102,8 @@ export function RecordDrawer({ record, shopDetails, onClose, onSaved }: {
   const [burst, setBurst] = useState<{ frame_count: number; duration_seconds: number } | null>(null)
   const [burstError, setBurstError] = useState<Error | null>(null)
   const [frameIndex, setFrameIndex] = useState(0)
-  const isDaily = record.analyzer_version === 'vision-llm-daily-v1'
+  const isDaily = ['vision-llm-daily-v1', 'vision-llm-daily-dual-v1'].includes(record.analyzer_version)
+  const isDual = ['vision-llm-dual-v1', 'vision-llm-daily-dual-v1'].includes(record.analyzer_version)
   const generated = generatedCamera(record)
   const camera = cameraLabel(record, t)
   const shop = shopDetails.shops.get(shopKey(record.shop_code, record.region))?.name || '—'
@@ -107,28 +165,16 @@ export function RecordDrawer({ record, shopDetails, onClose, onSaved }: {
       <div className="check-list">{record.checks.map(check => {
         const isTimestampV2 = check.category === 'timestamp' &&
           ['vision-llm-v2', 'vision-llm-burst-v2', 'vision-llm-daily-v1'].includes(record.analyzer_version)
-        const details = isTimestampV2 ? parseTimestampDetails(check.explanation) : null
         return <section className="check-card" key={check.category}>
           <div className="check-card-heading"><Icon name={checkIcons[check.category]} size={18} />
             <h4>{t(categoryTitleKeys[check.category])}</h4>
             <span className={`badge check-${check.status}`}>{t(checkKeys[check.status])}</span>
           </div>
-          {isTimestampV2 ? details ? <>
-            <p>{t(timestampReasons[details.reason])}</p>
-            <dl className="timestamp-details">
-              <div><dt>{t('timestampOverlay')}</dt><dd>{t(timestampStates[details.state])}</dd></div>
-              <div><dt>{t('timestampReading')}</dt><dd>{details.reading ?? t('notProvided')}</dd></div>
-              <div><dt>{t('timestampReference')}</dt><dd>{formatDate(record.captured_at, true)}</dd></div>
-              <div><dt>{t('timestampDifference')}</dt><dd>{details.difference_seconds === null
-                ? t('notProvided')
-                : t('timestampDifferenceValue', { seconds: `${details.difference_seconds >= 0 ? '+' : ''}${details.difference_seconds}` })}</dd></div>
-              <div><dt>{t('timestampThreshold')}</dt><dd>{t('timestampSeconds', { seconds: details.threshold_seconds })}</dd></div>
-              {details.model_comparison && <div><dt>{t('timestampModelComparison')}</dt>
-                <dd>{t(timestampComparisons[details.model_comparison])}</dd></div>}
-            </dl>
-          </> : <p>{t('timestampDetailsUnavailable')}</p> : <p>{checkExplanation(record, check)}</p>}
+          {isTimestampV2 ? <TimestampResult explanation={check.explanation} capturedAt={record.captured_at} /> :
+            <p>{checkExplanation(record, check)}</p>}
         </section>
       })}</div>
+      {isDual && <VerificationResults key={record.id} record={record} />}
       <p className="analyzer-label">{t('analyzerDisclaimer', { version: record.analyzer_version })}</p>
       <form className="review-form" onSubmit={submit}>
         <div className="section-heading"><h3>{t('operatorReview')}</h3><Icon name="shield" size={18} /></div>

@@ -24,7 +24,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app import recognition_repository as repository
 from app.inspection import MAX_UPLOAD_BYTES, InvalidScreenshot, analyze_screenshot, prepare_screenshot
-from app.recognition_models import RecognitionRecord, Region
+from app.recognition_models import RecognitionRecord, Region, VerificationEvidence
 from app.snapshot_storage import delete_batch_archives
 from app.vision_analysis import AnalysisError, RetryableAnalysisError
 
@@ -411,6 +411,13 @@ class AnalysisQueue:
                            (row["id"],))
             return row
 
+    def verification(self, record_id: UUID) -> VerificationEvidence | None:
+        with self.connection() as db:
+            row = db.execute("SELECT result FROM jobs WHERE id=?", (str(record_id),)).fetchone()
+        if row is None or row["result"] is None:
+            return None
+        return RecognitionRecord.model_validate_json(row["result"]).verification
+
     def cache_result(self, row, record: RecognitionRecord) -> bool:
         with self.connection() as db:
             return db.execute(
@@ -447,6 +454,9 @@ def process_item(queue: AnalysisQueue, row) -> None:
         item = AnalysisInput.model_validate_json(row["input"])
         existing = repository.get_record(item.id)
         if existing is not None:
+            if row["result"]:
+                cached = RecognitionRecord.model_validate_json(row["result"])
+                existing = existing.model_copy(update={"verification": cached.verification})
             queue.finish(row, existing)
             return
         image = _read_image(queue.root, item.path)
@@ -471,6 +481,7 @@ def process_item(queue: AnalysisQueue, row) -> None:
                 analyzer_version=analysis.analyzer_version,
                 outcome="flagged" if any(check.status == "flagged" for check in analysis.checks) else "needs_review",
                 review_status="new", review_note="", reviewed_at=None,
+                verification=analysis.verification,
             )
             if not queue.cache_result(row, record):
                 return

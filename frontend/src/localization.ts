@@ -57,6 +57,25 @@ export function useLanguageState() {
   }
 
   function checkExplanation(record: RecognitionRecord, check: RecognitionCheck) {
+    if (['vision-llm-dual-v1', 'vision-llm-daily-dual-v1'].includes(record.analyzer_version)) {
+      try {
+        const value: unknown = JSON.parse(check.explanation)
+        const reasons = {
+          agreed: 'verificationAgreed', disagreement: 'verificationDisagreement',
+          timestamp_disagreement: 'verificationTimestampDisagreement', incomplete: 'verificationIncomplete',
+          unavailable: 'verificationUnavailable',
+        } as const
+        if (typeof value === 'object' && value !== null && 'verification' in value &&
+          value.verification === 'intersection-v1' && 'reason' in value) {
+          for (const [reason, key] of Object.entries(reasons)) {
+            if (value.reason === reason) return t(key)
+          }
+        }
+      } catch (error) {
+        console.error('Invalid dual verification explanation:', error)
+      }
+      return t('verificationEvidenceError')
+    }
     if (['vision-llm-v1', 'vision-llm-burst-v1', 'vision-llm-v2', 'vision-llm-burst-v2', 'vision-llm-daily-v1'].includes(record.analyzer_version)) {
       if (check.category === 'signal' || check.category === 'scene') {
         if (check.explanation === 'Scene comparison requires an approved baseline. Camera movement was not assessed.') {

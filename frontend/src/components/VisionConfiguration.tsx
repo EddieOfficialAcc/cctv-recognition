@@ -1,29 +1,62 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { ApiError, fetchVisionConfig, saveVisionConfig, type VisionConfig } from '../api'
+import { ApiError, fetchVisionConfig, saveVisionConfig, type VisionConfig, type VisionConnection } from '../api'
 import { useLocale } from '../localization'
 import { Icon } from './Icon'
 
 const modelOptions = ['gpt-6.2-sol', 'gpt-6-luna'] as const
+type ConnectionDraft = { endpoint: string; deployment: string; key: string; customModel: boolean }
+
+function draft(connection?: VisionConnection | null): ConnectionDraft {
+  return {
+    endpoint: connection?.endpoint ?? '', deployment: connection?.deployment ?? '', key: '',
+    customModel: !modelOptions.some(model => model === connection?.deployment),
+  }
+}
+
+function ConnectionFields({ value, saved, onChange }: {
+  value: ConnectionDraft; saved: VisionConnection | null; onChange: (value: ConnectionDraft) => void
+}) {
+  const { t } = useLocale()
+  return <>
+    <label>{t('visionEndpoint')}<input type="url" required maxLength={2048} value={value.endpoint}
+      onChange={event => onChange({ ...value, endpoint: event.target.value })} />
+      <span className="field-hint">{t('visionEndpointHint')}</span></label>
+    <label>{t('visionModel')}<select value={value.customModel ? 'custom' : value.deployment} onChange={event => {
+      const customModel = event.target.value === 'custom'
+      onChange({ ...value, customModel, deployment: customModel ? '' : event.target.value })
+    }}>
+      {modelOptions.map(model => <option key={model} value={model}>{model}</option>)}
+      <option value="custom">{t('visionCustomModel')}</option>
+    </select></label>
+    {value.customModel && <label>{t('visionCustomModel')}<input required maxLength={200} value={value.deployment}
+      onChange={event => onChange({ ...value, deployment: event.target.value })} /></label>}
+    <label>{t('visionApiKey')}<input type="password" autoComplete="new-password" maxLength={4096} value={value.key}
+      required={!saved?.configured || value.endpoint.trim().replace(/\/+$/, '') !== saved.endpoint.replace(/\/+$/, '')}
+      onChange={event => onChange({ ...value, key: event.target.value })} />
+      <span className="field-hint">{t('visionKeyHint')}</span></label>
+  </>
+}
 
 export function VisionConfiguration() {
   const { t } = useLocale()
   const [config, setConfig] = useState<VisionConfig | null>(null)
-  const [endpoint, setEndpoint] = useState('')
-  const [deployment, setDeployment] = useState('')
-  const [customModel, setCustomModel] = useState(false)
-  const [key, setKey] = useState('')
+  const [primary, setPrimary] = useState(() => draft())
+  const [secondary, setSecondary] = useState(() => draft())
+  const [dual, setDual] = useState(false)
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<'load' | 'save' | 'conflict' | 'validation' | null>(null)
   const [saved, setSaved] = useState(false)
   const [refresh, setRefresh] = useState(0)
 
+  function applyConfig(result: VisionConfig) {
+    setConfig(result); setPrimary(draft(result)); setSecondary(draft(result.secondary)); setDual(result.dual_verification)
+  }
+
   useEffect(() => {
     const controller = new AbortController()
     void fetchVisionConfig(controller.signal).then(result => {
-      setConfig(result); setEndpoint(result.endpoint); setDeployment(result.deployment)
-      setCustomModel(!modelOptions.some(model => model === result.deployment))
-      setKey(''); setLoading(false); setError(null)
+      applyConfig(result); setLoading(false); setError(null)
     }).catch(cause => {
       if (!controller.signal.aborted) {
         console.error('Vision settings failed to load:', cause)
@@ -41,11 +74,15 @@ export function VisionConfiguration() {
     event.preventDefault()
     if (!config || busy) return
     setBusy(true); setError(null); setSaved(false)
+    const connection = (value: ConnectionDraft) => ({
+      endpoint: value.endpoint.trim(), deployment: value.deployment.trim(), api_key: value.key || null,
+    })
     try {
       const result = await saveVisionConfig({
-        endpoint: endpoint.trim(), deployment: deployment.trim(), api_key: key || null, revision: config.revision,
+        ...connection(primary), revision: config.revision, dual_verification: dual,
+        secondary: dual || config.secondary ? connection(secondary) : null,
       })
-      setConfig(result); setEndpoint(result.endpoint); setDeployment(result.deployment); setKey(''); setSaved(true)
+      applyConfig(result); setSaved(true)
     } catch (cause) {
       console.error('Vision settings could not be saved:', cause)
       setError(cause instanceof ApiError && cause.code === 'validationError' ? 'validation' :
@@ -78,26 +115,23 @@ export function VisionConfiguration() {
             </div><span className="count-badge">{t(config.configured ? 'visionConfigured' : 'visionNotConfigured')}</span></div>
             <div className="rules-card-body">
               <p>{t('visionCompatibility')}</p>
-              <label>{t('visionEndpoint')}<input type="url" required maxLength={2048} value={endpoint}
-                onChange={event => { setEndpoint(event.target.value); setSaved(false) }} />
-                <span className="field-hint">{t('visionEndpointHint')}</span></label>
-              <label>{t('visionModel')}<select value={customModel ? 'custom' : deployment} onChange={event => {
-                const custom = event.target.value === 'custom'
-                setCustomModel(custom); setDeployment(custom ? '' : event.target.value); setSaved(false)
-              }}>
-                {modelOptions.map(model => <option key={model} value={model}>{model}</option>)}
-                <option value="custom">{t('visionCustomModel')}</option>
-              </select></label>
-              {customModel && <label>{t('visionCustomModel')}<input required maxLength={200} value={deployment}
-                onChange={event => { setDeployment(event.target.value); setSaved(false) }} /></label>}
-              <label>{t('visionApiKey')}<input type="password" autoComplete="new-password" maxLength={4096} value={key}
-                required={!config.configured || endpoint.trim().replace(/\/+$/, '') !== config.endpoint.replace(/\/+$/, '')}
-                onChange={event => { setKey(event.target.value); setSaved(false) }} />
-                <span className="field-hint">{t('visionKeyHint')}</span></label>
-              <div><button className="button primary" type="submit" disabled={busy}>
-                {busy ? <span className="spinner" /> : <Icon name="check" size={16} />}{t(busy ? 'visionSaving' : 'visionSave')}</button></div>
+              <ConnectionFields value={primary} saved={config}
+                onChange={value => { setPrimary(value); setSaved(false) }} />
+              <label className="report-option"><input type="checkbox" checked={dual}
+                onChange={event => { setDual(event.target.checked); setSaved(false) }} /> {t('visionDual')}</label>
+              <p className="field-hint">{t('visionDualHint')}</p>
             </div>
           </section>
+          {(dual || config.secondary) && <section className="records-panel rules-card">
+            <div className="panel-heading"><h2>{t('visionSecondaryConnection')}</h2>
+              <span className="count-badge">{t(config.secondary?.configured ? 'visionConfigured' : 'visionNotConfigured')}</span></div>
+            <div className="rules-card-body">
+              <ConnectionFields value={secondary} saved={config.secondary}
+                onChange={value => { setSecondary(value); setSaved(false) }} />
+            </div>
+          </section>}
+          <div><button className="button primary" type="submit" disabled={busy}>
+            {busy ? <span className="spinner" /> : <Icon name="check" size={16} />}{t(busy ? 'visionSaving' : 'visionSave')}</button></div>
         </fieldset>
       </form>}
   </>

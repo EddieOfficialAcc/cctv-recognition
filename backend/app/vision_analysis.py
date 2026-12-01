@@ -1,4 +1,6 @@
 import base64
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from http.client import HTTPException, HTTPSConnection
@@ -13,8 +15,8 @@ from urllib.parse import urlsplit
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError, model_validator
 
 from app.checking_rules import CheckingRuleDefaults, RuleValues, RulesStorageError, load_checking_rules
-from app.recognition_models import RecognitionCheck
-from app.vision_config import VisionConfigError, vision_store
+from app.recognition_models import ModelReview, RecognitionCheck, VerificationEvidence
+from app.vision_config import VisionConfigError, VisionConnection, vision_store
 
 logger = logging.getLogger(__name__)
 HONG_KONG = timezone(timedelta(hours=8))
@@ -47,6 +49,8 @@ class VisionSettings(CheckingRuleDefaults):
     endpoint: str = "https://dify-ai-llm.services.ai.azure.com/openai/v1"
     deployment: str = Field(default="gpt-6.2-sol", min_length=1)
     api_key: SecretStr = SecretStr("")
+    dual_verification: bool = False
+    secondary: VisionConnection | None = None
 
 
 def load_vision_settings() -> VisionSettings:
@@ -55,7 +59,8 @@ def load_vision_settings() -> VisionSettings:
     if saved is not None:
         return VisionSettings(endpoint=saved.endpoint, deployment=saved.deployment,
                               api_key=saved.api_key if saved.api_key is not None else defaults.api_key,
-                              drift_seconds=defaults.drift_seconds)
+                              drift_seconds=defaults.drift_seconds, dual_verification=saved.dual_verification,
+                              secondary=saved.secondary)
     return defaults
 
 
@@ -112,6 +117,11 @@ ${scene_instructions}
 Use flagged for plausible visible issues, not_assessed for insufficient evidence, and pass only when the
 relevant visible evidence is sufficient. Describe uncertainty and do not invent facts.
 Never claim a live feed is healthy or that the viewpoint is unchanged without the required comparison image.
+Images labeled 'Current screenshot top edge detail' and 'Current screenshot bottom edge detail' are
+enlarged crops of the current screenshot, not independent captures. Use them to read small timestamp
+digits at either end of each edge, and use the full current screenshot to identify the camera overlay.
+Do not treat these crops as burst frames or scene comparison evidence. Use the full screenshots for
+signal and scene checks.
 Look for the camera timestamp overlay in the ${timestamp_position} corner of the current screenshot first.
 If there is no camera timestamp overlay there, inspect the other corners of the current screenshot,
 including the upper-left where some Hikvision cameras place it. Do not treat scene clocks, signs or
@@ -120,7 +130,8 @@ cannot identify the camera overlay reliably, use state ambiguous and a null read
 If one camera overlay is reliably identified and its entire date and time are unambiguously readable,
 normalize them to YYYY-MM-DD HH:MM:SS, without guessing missing digits or ambiguous date order.
 Otherwise use state missing, unreadable or
-ambiguous as appropriate and a null reading. Do not use timestamps from other images.
+ambiguous as appropriate and a null reading. Do not use timestamps from other images
+(previous snapshots or burst frames).
 Compare the visible timestamp with actual_capture_time supplied by the application, using Hong Kong
 time (UTC+08:00) for both. Compare the entire date and time, including differences across midnight.
 Use comparison within when the absolute difference is below allowed_drift_seconds, and outside when above.
@@ -251,14 +262,81 @@ def _timestamp_check(evidence: TimestampEvidence, captured_at: datetime | None, 
     return RecognitionCheck(category="timestamp", status=status, explanation=explanation)
 
 
+@dataclass
+class VisionAnalysisResult:
+    checks: list[RecognitionCheck]
+    verification: VerificationEvidence | None = None
+
+
+def _review(
+    provider: Literal["primary", "secondary"], settings: VisionSettings, content: list[dict],
+    rules: RuleValues, captured_at: datetime | None, has_previous: bool, daily: bool,
+) -> ModelReview:
+    try:
+        result = _request(settings, content, rules, daily=True) if daily else _request(settings, content, rules)
+        if captured_at is None and result.timestamp.comparison != "not_assessed":
+            logger.error("Vision timestamp comparison was returned without an actual capture time.")
+            raise AnalysisError("Vision timestamp comparison requires an actual capture time.")
+        signal = _visual_check("signal", result.signal)
+        scene = _visual_check("scene", result.scene)
+        if not has_previous and (daily or scene.status == "pass"):
+            scene = RecognitionCheck(
+                category="scene", status="not_assessed",
+                explanation="Previous snapshot unavailable. Camera movement was not assessed.",
+            )
+        return ModelReview(
+            provider=provider, model=settings.deployment,
+            checks=[signal, _timestamp_check(result.timestamp, captured_at, rules.timestamp_drift_seconds), scene],
+        )
+    except RetryableAnalysisError:
+        raise
+    except AnalysisError:
+        if not settings.dual_verification:
+            raise
+        logger.error("Dual vision review failed for the %s service.", provider)
+        return ModelReview(provider=provider, model=settings.deployment, checks=[], error="unavailable")
+
+
+def _intersection(reviews: list[ModelReview]) -> list[RecognitionCheck]:
+    checks = []
+    for category in ("signal", "timestamp", "scene"):
+        findings = [next((check for check in review.checks if check.category == category), None) for review in reviews]
+        left, right = findings
+        if any(review.error for review in reviews) or left is None or right is None:
+            status, reason = "not_assessed", "unavailable"
+        elif left.status != right.status:
+            status, reason = "not_assessed", "disagreement"
+        elif category == "timestamp" and (
+            json.loads(left.explanation)["reading"] != json.loads(right.explanation)["reading"]
+        ):
+            status, reason = "not_assessed", "timestamp_disagreement"
+        elif left.status == "not_assessed":
+            status, reason = "not_assessed", "incomplete"
+        else:
+            status, reason = left.status, "agreed"
+        checks.append(RecognitionCheck(
+            category=category, status=status,
+            explanation=json.dumps({"verification": "intersection-v1", "reason": reason}, separators=(",", ":")),
+        ))
+    return checks
+
+
 def analyze(
     image: bytes, frames: list[bytes], captured_at: datetime | None,
     burst_duration_seconds: float | None, *, previous_capture: bytes | None = None, daily: bool = False,
-) -> list[RecognitionCheck]:
+    timestamp_details: tuple[bytes, bytes] | None = None,
+) -> VisionAnalysisResult:
     try:
         settings = load_vision_settings()
         if not settings.api_key.get_secret_value().strip():
             raise AnalysisError("Vision analysis is not configured.")
+        if settings.dual_verification and (
+            settings.secondary is None or settings.secondary.api_key is None
+            or not settings.secondary.api_key.get_secret_value().strip()
+            or (settings.endpoint.rstrip("/"), settings.deployment)
+            == (settings.secondary.endpoint.rstrip("/"), settings.secondary.deployment)
+        ):
+            raise AnalysisError("Dual verification requires a configured, different secondary API or model.")
     except (ValidationError, VisionConfigError) as error:
         logger.error("Vision analysis configuration is invalid (%s).", type(error).__name__)
         raise AnalysisError("Vision analysis is not configured.") from None
@@ -277,6 +355,12 @@ def analyze(
         })},
         {"type": "text", "text": "Current screenshot:"}, _image_part(image),
     ]
+    if timestamp_details is not None:
+        for edge, detail in zip(("top", "bottom"), timestamp_details):
+            content.extend([
+                {"type": "text", "text": f"Current screenshot {edge} edge detail (timestamp reading only):"},
+                _image_part(detail),
+            ])
     if previous_capture is not None:
         content.extend([{"type": "text", "text": "Previous snapshot:"}, _image_part(previous_capture)])
     if frames:
@@ -285,15 +369,29 @@ def analyze(
             "text": f"Additional chronological burst frames; total duration {burst_duration_seconds} seconds:",
         })
         content.extend(_image_part(frame) for frame in frames)
-    result = _request(settings, content, rules, daily=True) if daily else _request(settings, content, rules)
-    if captured_at is None and result.timestamp.comparison != "not_assessed":
-        logger.error("Vision timestamp comparison was returned without an actual capture time.")
-        raise AnalysisError("Vision timestamp comparison requires an actual capture time.")
-    signal = _visual_check("signal", result.signal)
-    scene = _visual_check("scene", result.scene)
-    if previous_capture is None and (daily or scene.status == "pass"):
-        scene = RecognitionCheck(
-            category="scene", status="not_assessed",
-            explanation="Previous snapshot unavailable. Camera movement was not assessed.",
+    if settings.dual_verification and settings.secondary is not None:
+        secondary = VisionSettings(
+            endpoint=settings.secondary.endpoint, deployment=settings.secondary.deployment,
+            api_key=settings.secondary.api_key, drift_seconds=settings.drift_seconds, dual_verification=True,
         )
-    return [signal, _timestamp_check(result.timestamp, captured_at, rules.timestamp_drift_seconds), scene]
+        with ThreadPoolExecutor(max_workers=2, thread_name_prefix="vision-verification") as pool:
+            futures = [
+                pool.submit(_review, provider, connection, content, rules, captured_at, previous_capture is not None, daily)
+                for provider, connection in (("primary", settings), ("secondary", secondary))
+            ]
+            reviews = []
+            retry_errors = []
+            for future in futures:
+                try:
+                    reviews.append(future.result())
+                except RetryableAnalysisError as error:
+                    retry_errors.append(error)
+            if retry_errors:
+                raise RetryableAnalysisError(
+                    "Dual vision verification is temporarily unavailable; both reviews must complete.",
+                    max(error.retry_after or 0 for error in retry_errors),
+                    any(error.rate_limited for error in retry_errors),
+                )
+        return VisionAnalysisResult(_intersection(reviews), VerificationEvidence(reviews=reviews))
+    review = _review("primary", settings, content, rules, captured_at, previous_capture is not None, daily)
+    return VisionAnalysisResult(review.checks)
