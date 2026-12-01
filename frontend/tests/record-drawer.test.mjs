@@ -38,6 +38,12 @@ test('record drawer localizes new timestamp details and preserves old explanatio
       assert.match(current, /<dt>時間戳<\/dt>/)
       assert.doesNotMatch(current, /右上角|左上角/)
       assert.doesNotMatch(current, /LLM 時間比較/)
+      const readable = render('vision-llm-v2', JSON.stringify({
+        state: 'readable', reading: '2026-11-24 11:30:01',
+        difference_seconds: 3601, threshold_seconds: 180, reason: 'readable',
+      }))
+      assert.match(readable, /已讀取清晰的時間戳/)
+      assert.match(readable, /3601 秒/)
       const compared = render('vision-llm-v2', JSON.stringify({
         state: 'readable', reading: '2026-11-24 10:25:00',
         difference_seconds: -300, threshold_seconds: 180, reason: 'outside', model_comparison: 'outside',

@@ -134,6 +134,8 @@ ambiguous as appropriate and a null reading. Do not use timestamps from other im
 (previous snapshots or burst frames).
 Compare the visible timestamp with actual_capture_time supplied by the application, using Hong Kong
 time (UTC+08:00) for both. Compare the entire date and time, including differences across midnight.
+Timestamp assessment is about whether the overlay is clearly readable; do not downgrade a readable
+timestamp because its clock differs from actual_capture_time. The comparison is informational only.
 Use comparison within when the absolute difference is below allowed_drift_seconds, and outside when above.
 If the difference is within uncertainty_seconds of that limit, use not_assessed.
 Also use not_assessed if actual_capture_time is null or the visible timestamp cannot be read unambiguously.
@@ -237,22 +239,10 @@ def _timestamp_check(evidence: TimestampEvidence, captured_at: datetime | None, 
     difference = None
     if camera_time is None:
         status, reason = "not_assessed", "invalid" if evidence.state == "readable" else evidence.state
-    elif captured_at is None:
-        status, reason = "not_assessed", "capture_missing"
     else:
-        difference = round((camera_time - captured_at).total_seconds())
-        drift = abs((camera_time - captured_at).total_seconds())
-        if abs(drift - drift_seconds) <= 60:
-            status, reason = "not_assessed", "boundary"
-        elif drift > drift_seconds:
-            status, reason = "flagged", "outside"
-        else:
-            status, reason = "pass", "within"
-        expected = "within" if status == "pass" else "outside" if status == "flagged" else "not_assessed"
-        if evidence.comparison != expected:
-            logger.warning("Vision timestamp comparison disagrees with the verified time difference.")
-            status = "flagged" if status == "flagged" else "not_assessed"
-            reason = "comparison_disagreement"
+        status, reason = "pass", "readable"
+        if captured_at is not None:
+            difference = round((camera_time - captured_at).total_seconds())
     explanation = json.dumps({
         "state": evidence.state, "reading": text, "difference_seconds": difference,
         "threshold_seconds": drift_seconds, "reason": reason, "model_comparison": evidence.comparison,
@@ -274,9 +264,6 @@ def _review(
 ) -> ModelReview:
     try:
         result = _request(settings, content, rules, daily=True) if daily else _request(settings, content, rules)
-        if captured_at is None and result.timestamp.comparison != "not_assessed":
-            logger.error("Vision timestamp comparison was returned without an actual capture time.")
-            raise AnalysisError("Vision timestamp comparison requires an actual capture time.")
         signal = _visual_check("signal", result.signal)
         scene = _visual_check("scene", result.scene)
         if not has_previous and (daily or scene.status == "pass"):

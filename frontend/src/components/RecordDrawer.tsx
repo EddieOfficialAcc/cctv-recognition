@@ -25,7 +25,7 @@ const timestampReasons: Record<TimestampDetails['reason'], MessageKey> = {
   ambiguous: 'timestampReasonAmbiguous', invalid: 'timestampReasonInvalid',
   capture_missing: 'timestampReasonCaptureMissing', boundary: 'timestampReasonBoundary',
   outside: 'timestampReasonOutside', within: 'timestampReasonWithin',
-  comparison_disagreement: 'timestampReasonComparisonDisagreement',
+  comparison_disagreement: 'timestampReasonComparisonDisagreement', readable: 'timestampReasonReadable',
 }
 const timestampComparisons = {
   within: 'timestampModelWithin', outside: 'timestampModelOutside', not_assessed: 'timestampModelNotAssessed',

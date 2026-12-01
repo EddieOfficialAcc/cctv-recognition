@@ -54,11 +54,11 @@ class VisionAnalysisTest(unittest.TestCase):
         captured = datetime.fromisoformat("2026-11-24T10:30:00+08:00")
         for statuses, readings, comparisons, expected in [
             (("pass", "pass"), ("10:30:00", "10:30:00"), ("within", "within"), ("pass", "pass")),
-            (("flagged", "flagged"), ("10:35:00", "10:35:00"), ("outside", "outside"), ("flagged", "flagged")),
+            (("flagged", "flagged"), ("10:35:00", "10:35:00"), ("outside", "outside"), ("flagged", "pass")),
             (("pass", "flagged"), ("10:30:00", "10:30:00"), ("within", "within"), ("not_assessed", "pass")),
             (("pass", "pass"), ("10:30:00", "10:30:01"), ("within", "within"), ("pass", "not_assessed")),
             (("pass", "pass"), ("10:30:00", "10:35:00"), ("within", "outside"), ("pass", "not_assessed")),
-            (("pass", "pass"), ("10:30:00", "10:30:00"), ("within", "outside"), ("pass", "not_assessed")),
+            (("pass", "pass"), ("10:30:00", "10:30:00"), ("within", "outside"), ("pass", "pass")),
             (("pass", "pass"), (None, None), ("not_assessed", "not_assessed"), ("pass", "not_assessed")),
         ]:
             with self.subTest(statuses=statuses, readings=readings, comparisons=comparisons):
@@ -175,8 +175,8 @@ class VisionAnalysisTest(unittest.TestCase):
             later = analyze(b"current", [], captured, None).checks
             request = json.loads(factory.return_value.request.call_args.kwargs["body"])
         self.assertEqual(json.loads(request["messages"][1]["content"][0]["text"])["allowed_drift_seconds"], 60)
-        self.assertEqual(later[1].status, "flagged")
-        self.assertEqual(json.loads(later[1].explanation)["reason"], "outside")
+        self.assertEqual(later[1].status, "pass")
+        self.assertEqual(json.loads(later[1].explanation)["reason"], "readable")
         self.assertEqual(json.loads(checks[1].explanation)["threshold_seconds"], 600)
 
     def test_unavailable_rules_fail_explicitly_without_calling_the_model(self):
@@ -286,14 +286,14 @@ class VisionAnalysisTest(unittest.TestCase):
         self.assertEqual([check.status for check in checks], ["pass", "pass", "pass"])
         connection.close.assert_called_once()
 
-    def test_missing_comparison_and_capture_time_do_not_pass(self):
+    def test_readable_timestamp_passes_without_comparison_or_capture_reference(self):
         body = {"choices": [{"message": {"content": json.dumps(model_result("not_assessed"))}}]}
         with patch("app.vision_analysis.HTTPSConnection") as factory:
             response = factory.return_value.getresponse.return_value
             response.status = 200
             response.read.return_value = json.dumps(body).encode()
             checks = analyze(b"image", [], None, None).checks
-        self.assertEqual([check.status for check in checks], ["pass", "not_assessed", "not_assessed"])
+        self.assertEqual([check.status for check in checks], ["pass", "pass", "not_assessed"])
         request = json.loads(factory.return_value.request.call_args.kwargs["body"])
         self.assertIsNone(json.loads(request["messages"][1]["content"][0]["text"])["actual_capture_time"])
 
@@ -325,19 +325,20 @@ class VisionAnalysisTest(unittest.TestCase):
         self.assertEqual(checks[2].status, "not_assessed")
         self.assertIn("Previous snapshot unavailable", checks[2].explanation)
 
-    def test_model_comparison_disagreement_never_passes_or_clears_a_verified_fault(self):
+    def test_readable_timestamp_passes_regardless_of_clock_difference_or_model_comparison(self):
         captured = datetime(2026, 11, 24, 2, 30, tzinfo=timezone.utc)
-        for reading, comparison, expected in [
-            ("2026-11-24 10:30:00", "outside", "not_assessed"),
-            ("2026-11-24 10:35:00", "within", "flagged"),
-            ("2026-11-24 10:33:00", "within", "not_assessed"),
+        for reading, comparison, difference in [
+            ("2026-11-24 10:30:00", "outside", 0),
+            ("2026-11-24 11:30:01", "within", 3601),
+            ("2026-11-24 10:33:00", "not_assessed", 180),
         ]:
             with self.subTest(reading=reading, comparison=comparison):
                 evidence = TimestampEvidence(state="readable", reading=reading, comparison=comparison)
                 check = _timestamp_check(evidence, captured, 180)
-                self.assertEqual(check.status, expected)
+                self.assertEqual(check.status, "pass")
                 details = json.loads(check.explanation)
-                self.assertEqual(details["reason"], "comparison_disagreement")
+                self.assertEqual(details["reason"], "readable")
+                self.assertEqual(details["difference_seconds"], difference)
                 self.assertEqual(details["model_comparison"], comparison)
 
     def test_naive_capture_time_is_rejected_without_using_the_server_clock(self):
@@ -359,30 +360,33 @@ class VisionAnalysisTest(unittest.TestCase):
             request = json.loads(factory.return_value.request.call_args.kwargs["body"])
         reference = json.loads(request["messages"][1]["content"][0]["text"])
         self.assertEqual(reference["actual_capture_time"], "2026-11-24T00:04:00+08:00")
-        self.assertEqual(checks[1].status, "flagged")
+        self.assertEqual(checks[1].status, "pass")
         details = json.loads(checks[1].explanation)
         self.assertEqual(details["difference_seconds"], -300)
         self.assertEqual(details["model_comparison"], "outside")
-        self.assertEqual(details["reason"], "outside")
+        self.assertEqual(details["reason"], "readable")
 
-    def test_model_cannot_claim_a_comparison_without_a_capture_reference(self):
+    def test_readable_timestamp_passes_without_a_capture_reference(self):
         body = {"choices": [{"message": {"content": json.dumps(model_result())}}]}
         with patch("app.vision_analysis.HTTPSConnection") as factory:
             response = factory.return_value.getresponse.return_value
             response.status = 200
             response.read.return_value = json.dumps(body).encode()
-            with self.assertRaisesRegex(AnalysisError, "actual capture time"):
-                analyze(b"current", [], None, None)
+            checks = analyze(b"current", [], None, None).checks
+        self.assertEqual(checks[1].status, "pass")
+        details = json.loads(checks[1].explanation)
+        self.assertEqual(details["reason"], "readable")
+        self.assertIsNone(details["difference_seconds"])
 
-    def test_timestamp_drift_and_uncertainty(self):
+    def test_timestamp_readability_not_clock_drift_controls_assessment(self):
         captured = datetime(2026, 11, 24, 2, 30, tzinfo=timezone.utc)
         for state, text, expected, reason, difference in [
-            ("readable", "2026-11-24 10:30:00", "pass", "within", 0),
-            ("readable", "2026-11-24 10:31:59", "pass", "within", 119),
-            ("readable", "2026-11-24 10:32:00", "not_assessed", "boundary", 120),
-            ("readable", "2026-11-24 10:34:00", "not_assessed", "boundary", 240),
-            ("readable", "2026-11-24 10:34:01", "flagged", "outside", 241),
-            ("readable", "2026-11-24 10:25:00", "flagged", "outside", -300),
+            ("readable", "2026-11-24 10:30:00", "pass", "readable", 0),
+            ("readable", "2026-11-24 10:31:59", "pass", "readable", 119),
+            ("readable", "2026-11-24 10:32:00", "pass", "readable", 120),
+            ("readable", "2026-11-24 10:34:00", "pass", "readable", 240),
+            ("readable", "2026-11-24 10:34:01", "pass", "readable", 241),
+            ("readable", "2026-11-24 10:25:00", "pass", "readable", -300),
             ("readable", "2026-11-24 10:30", "not_assessed", "invalid", None),
             ("readable", "2026-02-31 10:30:00", "not_assessed", "invalid", None),
             ("missing", None, "not_assessed", "missing", None),
@@ -398,12 +402,13 @@ class VisionAnalysisTest(unittest.TestCase):
                 self.assertEqual(details["threshold_seconds"], 180)
                 self.assertEqual(details["reading"], text)
 
-    def test_missing_capture_time_and_custom_threshold_preserve_evidence(self):
+    def test_missing_capture_time_and_custom_threshold_preserve_readable_evidence(self):
         evidence = TimestampEvidence(state="readable", reading="2026-11-24 10:35:00", comparison="not_assessed")
         check = _timestamp_check(evidence, None, 600)
         details = json.loads(check.explanation)
-        self.assertEqual(check.status, "not_assessed")
-        self.assertEqual(details["reason"], "capture_missing")
+        self.assertEqual(check.status, "pass")
+        self.assertEqual(details["reason"], "readable")
+        self.assertIsNone(details["difference_seconds"])
         self.assertEqual(details["reading"], evidence.reading)
         self.assertEqual(details["threshold_seconds"], 600)
         captured = datetime(2026, 11, 24, 2, 30, tzinfo=timezone.utc)

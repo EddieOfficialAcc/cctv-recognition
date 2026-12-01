@@ -3,7 +3,7 @@ export type TimestampDetails = {
   reading: string | null
   difference_seconds: number | null
   threshold_seconds: number
-  reason: 'missing' | 'unreadable' | 'ambiguous' | 'invalid' | 'capture_missing' | 'boundary' | 'outside' | 'within' | 'comparison_disagreement'
+  reason: 'missing' | 'unreadable' | 'ambiguous' | 'invalid' | 'capture_missing' | 'boundary' | 'outside' | 'within' | 'comparison_disagreement' | 'readable'
   model_comparison?: 'within' | 'outside' | 'not_assessed'
 }
 
@@ -24,7 +24,7 @@ export function parseTimestampDetails(explanation: string): TimestampDetails | n
       typeof threshold !== 'number' || !Number.isSafeInteger(threshold) || threshold < 1 ||
       (reason !== 'missing' && reason !== 'unreadable' && reason !== 'ambiguous' && reason !== 'invalid' &&
        reason !== 'capture_missing' && reason !== 'boundary' && reason !== 'outside' && reason !== 'within' &&
-       reason !== 'comparison_disagreement')) return null
+       reason !== 'comparison_disagreement' && reason !== 'readable')) return null
   const modelComparison = 'model_comparison' in value ? value.model_comparison : undefined
   if (modelComparison !== undefined && modelComparison !== 'within' && modelComparison !== 'outside' &&
     modelComparison !== 'not_assessed') return null

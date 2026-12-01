@@ -447,9 +447,11 @@ Keep this file with the persistent archive when deploying or backing up.
 Before the first save, defaults use the current criteria, upper-right
 preferred timestamp corner and `VISION_DRIFT_SECONDS` threshold (180 seconds unless
 configured otherwise). Saved rules take precedence over that environment
-threshold. Fixed safeguards remain: uncertain timestamp readings and missing
-capture times never pass, LLM/server disagreements require manual review,
-the 60-second threshold uncertainty band is retained,
+threshold. The preferred timestamp corner only sets the search order; a clear
+timestamp in another corner is equally acceptable. A valid readable timestamp
+passes regardless of its difference from the actual capture time. The signed
+difference and reference threshold remain visible for context but do not affect
+the result. Missing, unreadable or uncertain timestamps still require review,
 and viewpoint comparison cannot pass without the appropriate reference.
 Automated checks use a previous snapshot; without it, the scene check is
 not assessed. Previously saved burst frames remain reviewable in the record drawer.
@@ -471,7 +473,8 @@ The comparison image is selected once and retained across retries.
 The vision model checks the preferred corner selected in **Checking rules**
 (upper-right by default) in the current screenshot first. If no camera timestamp
 overlay is found there, it also checks the other corners, including the upper-left
-used by some Hikvision cameras. The same request includes enlarged, full-width
+used by some Hikvision cameras. The preferred corner changes search order only:
+a clear timestamp in either upper corner is equally acceptable. The same request includes enlarged, full-width
 top and bottom quarter-image crops from the current screenshot to help read small
 overlays without cutting off dates or times at a corner boundary. Detail images
 are resized up to three times their original width, capped at 2048 pixels wide;
@@ -479,23 +482,23 @@ they are labeled for timestamp reading only, not as additional captures or scene
 comparison evidence. The original evidence is retained. Conflicting or uncertain
 overlays are not assessed; enlargement cannot recover missing digits or guarantee
 a readable result. No separate OCR library is used. In the same call, the LLM receives
-the actual snapshot capture time normalized to Hong Kong time (UTC+8), allowed
-drift and 60-second uncertainty band. It compares the full visible date and
-time against this reference and returns `within`, `outside` or `not_assessed`.
+the actual snapshot capture time normalized to Hong Kong time (UTC+8) and the
+reference drift threshold. It compares the full visible date and time against
+this reference for informational context. Timestamp assessment is based on
+whether a valid overlay is clearly readable, not on the clock difference.
 Capture metadata must never be
 used to guess unreadable digits. Upload time is never substituted.
 
 The backend independently validates the normalized `YYYY-MM-DD HH:MM:SS`
-reading and calculates its difference from the actual capture time. An LLM/server
-disagreement never passes: a server-verified out-of-range time remains flagged;
-other disagreements are **Not assessed**. Both require manual review. The record
-shows the reading, capture time, signed server-calculated difference (camera minus
-capture time), LLM comparison, configured threshold and reason. Older records
+reading and calculates its difference from the actual capture time when available.
+The record shows the reading, capture time, signed difference (camera minus
+capture time), LLM comparison, reference threshold and reason. These comparison
+details do not change the timestamp result. Older records
 without an LLM comparison remain readable and are not reanalyzed.
-The default drift threshold is
+The default reference drift threshold is
 180 seconds, initially configurable with `VISION_DRIFT_SECONDS` and editable in
-**Checking rules**. Results within 60 seconds of the threshold are **Not assessed**. Missing capture time
-and unsupported or unreadable timestamps are also **Not assessed**. The
+**Checking rules**. It is shown for context only. Missing, unsupported or
+unreadable timestamps are **Not assessed**. The
 model's reading can be wrong and requires manual verification. A still image
 cannot establish that the camera clock is advancing. Existing records retain
 their original results and do not have the new evidence details.

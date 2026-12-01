@@ -37,6 +37,8 @@ test('timestamp details preserve signed differences and reject invalid stored da
   assert.deepEqual(parseTimestampDetails(JSON.stringify(details)), details)
   const compared = { ...details, model_comparison: 'outside' }
   assert.deepEqual(parseTimestampDetails(JSON.stringify(compared)), compared)
+  const readable = { ...details, reason: 'readable' }
+  assert.deepEqual(parseTimestampDetails(JSON.stringify(readable)), readable)
   assert.equal(parseTimestampDetails(JSON.stringify({ ...details, model_comparison: 'unknown' })), null)
   assert.equal(parseTimestampDetails(JSON.stringify({ ...details, model_comparison: null })), null)
   assert.equal(parseTimestampDetails('Camera timestamp differs from the supplied capture time by approximately 300 seconds.'), null)
