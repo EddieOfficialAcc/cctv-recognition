@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import {
-  authRequest, categoryKeys, checkKeys, deleteRecords, fetchRecords, outcomeKeys, regionKeys,
+  authRequest, categoryKeys, checkKeys, deleteRecords, fetchRecords, regionKeys,
   type RecognitionPage, type RecognitionRecord, type SessionUser,
 } from './api'
 import { EvidenceImage } from './components/EvidenceImage'
@@ -120,6 +120,13 @@ export function RecognitionWorkspace({ apiStatus, user, onLogout }: { apiStatus:
     setSearch(''); setOutcome(''); setRegion(''); setPage(1)
   }
 
+  function showFlaggedRecords() {
+    if (search || outcome !== 'flagged' || region || page !== 1) {
+      startLoading()
+      setSearch(''); setOutcome('flagged'); setRegion(''); setPage(1)
+    }
+  }
+
   async function confirmDelete() {
     if (!deleting || deleteBusy) return
     setDeleteBusy(true); setDeleteError(null)
@@ -139,7 +146,6 @@ export function RecognitionWorkspace({ apiStatus, user, onLogout }: { apiStatus:
   const stats = [
     { label: 'totalInspections', value: data?.summary.total, icon: 'file', tone: 'teal', detail: 'allScreenshots' },
     { label: 'issuesFlagged', value: data?.summary.flagged, icon: 'alert', tone: 'amber', detail: 'possibleBlank' },
-    { label: 'needsVerification', value: data?.summary.needs_review, icon: 'image', tone: 'blue', detail: 'incompleteChecks' },
   ] as const
   const totalPages = data ? Math.max(1, Math.ceil(data.total / data.page_size)) : 1
   const sidebarToggle = <button ref={sidebarToggleRef} type="button" className="sidebar-toggle" aria-controls="sidebar" aria-expanded={sidebarVisible}
@@ -231,11 +237,17 @@ export function RecognitionWorkspace({ apiStatus, user, onLogout }: { apiStatus:
           <button className="icon-button" aria-label={t('dismissNotification')} onClick={() => setDeleteNotice(null)}><Icon name="close" size={16} /></button>
         </div>}
         <section className="stats-grid" aria-label={t('summary')}>
-          {stats.map(stat => <div className="stat-card" key={stat.label}>
-            <div className="stat-top"><span>{t(stat.label)}</span><span className={`stat-icon ${stat.tone}`}><Icon name={stat.icon} size={19} /></span></div>
-            <strong className="stat-value">{error || stat.value === undefined ? '—' : stat.value.toLocaleString(language)}</strong>
-            <span className="stat-detail">{t(stat.detail)}</span>
-          </div>)}
+          {stats.map(stat => {
+            const content = <>
+              <span className="stat-top"><span>{t(stat.label)}</span><span className={`stat-icon ${stat.tone}`}><Icon name={stat.icon} size={19} /></span></span>
+              <strong className="stat-value">{error || stat.value === undefined ? '—' : stat.value.toLocaleString(language)}</strong>
+              <span className="stat-detail">{t(stat.detail)}</span>
+            </>
+            return stat.label === 'issuesFlagged' ?
+              <button type="button" className="stat-card stat-card-action" key={stat.label} aria-label={t('showFlaggedRecords')}
+                aria-pressed={outcome === 'flagged'} onClick={showFlaggedRecords}>{content}</button> :
+              <div className="stat-card" key={stat.label}>{content}</div>
+          })}
         </section>
         <div className="coverage-banner"><span className="coverage-icon"><Icon name="info" size={20} /></span>
           <div><strong>{t('coverageTitle')}</strong><p>{t('coverageDescription')}</p></div>
@@ -258,9 +270,6 @@ export function RecognitionWorkspace({ apiStatus, user, onLogout }: { apiStatus:
               <input placeholder={t('searchPlaceholder')} value={search} maxLength={100}
                 onChange={event => { startLoading(); setSearch(event.target.value); setPage(1) }} />
             </label>
-            <label><span className="sr-only">{t('filterOutcome')}</span><select value={outcome} onChange={event => { startLoading(); setOutcome(event.target.value); setPage(1) }}>
-              <option value="">{t('allResults')}</option><option value="flagged">{t('issueFlagged')}</option><option value="needs_review">{t('needsVerification')}</option>
-            </select></label>
             <label><span className="sr-only">{t('filterRegion')}</span><select value={region} onChange={event => { startLoading(); setRegion(event.target.value); setPage(1) }}>
               <option value="">{t('allRegions')}</option><option value="Hong Kong">{t('hongKong')}</option><option value="Macau">{t('macau')}</option>
             </select></label>
@@ -274,7 +283,7 @@ export function RecognitionWorkspace({ apiStatus, user, onLogout }: { apiStatus:
                 data?.records.length ? <table>
                   <caption className="sr-only">{t('tableCaption')}</caption>
                   <thead><tr><th scope="col">{t('cameraEvidence')}</th><th scope="col">{t('shopRegion')}</th><th scope="col">{t('uploadedHkt')}</th>
-                    <th scope="col">{t('recognitionChecks')}</th><th scope="col">{t('result')}</th><th scope="col"><span className="sr-only">{t('actions')}</span></th></tr></thead>
+                    <th scope="col">{t('recognitionChecks')}</th><th scope="col"><span className="sr-only">{t('actions')}</span></th></tr></thead>
                   <tbody>{data.records.map(record => {
                     const camera = cameraLabel(record, t)
                     const shop = shopDetails.shops.get(shopKey(record.shop_code, record.region))?.name || '—'
@@ -289,7 +298,6 @@ export function RecognitionWorkspace({ apiStatus, user, onLogout }: { apiStatus:
                         <span className="check-dot" />{t(categoryKeys[check.category])}
                         <span className="sr-only">: {t(checkKeys[check.status])}</span>
                       </span>)}</div></td>
-                    <td><span className={`badge ${record.outcome}`}>{t(outcomeKeys[record.outcome])}</span></td>
                     <td><div className="record-actions"><button className="row-action" aria-label={t('reviewRecord', { shop: record.shop_code || t('notProvided'), camera })} onClick={() => setSelected(record)}>
                       {t('review')}<Icon name="chevron" size={15} /></button>
                       {user.is_superuser && <button className="row-action" aria-label={t('deleteRecordLabel', { shop: record.shop_code || t('notProvided'), camera })}
