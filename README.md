@@ -38,6 +38,8 @@ Switch to a table or open an image to browse previous/next snapshots across the
 filtered batch, download evidence or review its recognition record.
 Channels without saved images remain visible in a separate capture-issues section.
 Capture details and AI controls remain available for each batch.
+Use **Back to batches** beside **Refresh** at the top of any batch view to return
+to the library without reloading the page or losing its filters and page.
 The former date-based daily-run view has been removed; older daily runs are not
 shown in the batch library, and the legacy run and item listing endpoints have
 been removed. Their existing data, evidence and AI review APIs remain available.

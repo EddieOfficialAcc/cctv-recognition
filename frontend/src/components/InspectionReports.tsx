@@ -185,6 +185,10 @@ export function InspectionReports({ onSelect, onSchedules, initialBatch, initial
     <div className="page-heading"><div><p className="eyebrow">{t('operations')}</p><h1>{t('inspectionReports')}</h1>
       <p className="page-description">{t('inspectionReportsDescription')}</p></div>
       <div className="configuration-actions">
+        {selected && <button className="button secondary" type="button"
+          onClick={() => { setSelected(''); setItems(null); setPage(1) }}>
+          <Icon name="chevron" size={16} style={{ transform: 'rotate(180deg)' }} />{t('batchBackLibrary')}
+        </button>}
         <button className="button secondary" onClick={reload} disabled={loading}><Icon name="refresh" size={16} />{t('refresh')}</button>
       </div>
     </div>
@@ -209,9 +213,8 @@ export function InspectionReports({ onSelect, onSchedules, initialBatch, initial
         setSelected(id); setTab('snapshots'); setItems(null); setPage(1)
       }} />
     </div>}
-    {selected && <div className="batch-detail-heading">
-      <button className="text-button" onClick={() => { setSelected(''); setItems(null); setPage(1) }}>{t('batchBackLibrary')}</button>
-      {run && <h2>{run.schedule_name || t('batchSourceManual')} · {formatDate(run.started_at, true)} · {selected.slice(0, 8)}</h2>}
+    {run && <div className="batch-detail-heading">
+      <h2>{run.schedule_name || t('batchSourceManual')} · {formatDate(run.started_at, true)} · {selected.slice(0, 8)}</h2>
     </div>}
     {selected && <div className="report-tabs" role="tablist" aria-label={t('reportViews')}>
       {(['snapshots', 'capture', 'analysis'] as const).map(value => <button key={value} type="button" role="tab"

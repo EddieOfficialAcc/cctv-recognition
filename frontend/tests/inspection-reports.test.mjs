@@ -338,7 +338,16 @@ test('inspection reports keeps the batch library and detail navigation in all lo
       assert.ok(!defaultView.includes(oldRunTypeLabels[language]))
       assert.doesNotMatch(defaultView, /class="records-panel report-selection"/)
       const backLabels = { en: 'Back to batches', 'zh-Hant': '返回批次列表', 'zh-Hans': '返回批次列表' }
-      assert.ok(detailView.includes(backLabels[language]))
+      for (const initialTab of ['snapshots', 'capture', 'analysis']) {
+        const batchView = renderToStaticMarkup(React.createElement(Provider, null,
+          React.createElement(InspectionReports, {
+            onSelect() {}, onSchedules() {}, initialBatch: 'test-batch', initialTab,
+          })))
+        const heading = batchView.slice(0, batchView.indexOf('<section'))
+        assert.match(heading, /<button class="button secondary" type="button">/)
+        assert.ok(heading.includes(backLabels[language]), 'batch navigation is available in the page heading on every tab')
+      }
+      assert.ok(!defaultView.includes(backLabels[language]))
       assert.ok(defaultView.includes(capture), 'manual capture is available on the default view')
       assert.ok(defaultView.includes(schedule))
       assert.ok(defaultView.includes(results))
