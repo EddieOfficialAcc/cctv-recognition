@@ -1,19 +1,17 @@
 from contextlib import closing
-from datetime import datetime, timezone
+from datetime import timezone
 from uuid import UUID, uuid4
 
 import pyodbc
-from pydantic import ValidationError
 
 from app.database import DatabaseSettings, connect
 from app.recognition_models import (
     RecognitionCheck, RecognitionPage, RecognitionRecord, RecognitionSummary,
-    ReviewHistoryEntry, ReviewHistoryPage, ReviewUpdate,
 )
 
 COLUMNS = (
     "id, shop_code, camera_name, region, filename, uploaded_at, captured_at, "
-    "width, height, outcome, review_status, review_note, reviewed_at, analyzer_version, reviewed_by"
+    "width, height, outcome, analyzer_version"
 )
 FIELD_NAMES = [column.strip() for column in COLUMNS.split(",")]
 LATEST_RECORDS = (
@@ -63,7 +61,7 @@ def _records(cursor: pyodbc.Cursor, rows: list[pyodbc.Row]) -> list[RecognitionR
     result = []
     for row in rows:
         values = dict(zip(FIELD_NAMES, row))
-        for field in ("uploaded_at", "captured_at", "reviewed_at"):
+        for field in ("uploaded_at", "captured_at"):
             if values[field] is not None:
                 values[field] = values[field].replace(tzinfo=timezone.utc)
         values["checks"] = sorted(
@@ -86,8 +84,7 @@ def save_record(record: RecognitionRecord, evidence: bytes) -> None:
                     record.filename, record.uploaded_at.replace(tzinfo=None),
                     record.captured_at.astimezone(timezone.utc).replace(tzinfo=None)
                     if record.captured_at else None,
-                    record.width, record.height, record.outcome, record.review_status,
-                    record.review_note, record.reviewed_at, record.analyzer_version, record.reviewed_by,
+                    record.width, record.height, record.outcome, record.analyzer_version,
                     pyodbc.Binary(evidence),
                 )
                 for check in record.checks:
@@ -104,14 +101,14 @@ def save_record(record: RecognitionRecord, evidence: bytes) -> None:
 
 def list_records(
     page: int, page_size: int, search: str, outcome: str | None,
-    review_status: str | None, region: str | None,
+    region: str | None,
 ) -> RecognitionPage:
     clauses, parameters = [], []
     if search:
         clauses.append("(CHARINDEX(?, shop_code) > 0 OR CHARINDEX(?, camera_name) > 0 "
                        "OR CHARINDEX(?, filename) > 0)")
         parameters.extend([search] * 3)
-    for column, value in (("outcome", outcome), ("review_status", review_status), ("region", region)):
+    for column, value in (("outcome", outcome), ("region", region)):
         if value:
             clauses.append(f"{column} = ?")
             parameters.append(value)
@@ -121,13 +118,12 @@ def list_records(
             summary_row = cursor.execute(
                 LATEST_RECORDS +
                 " SELECT COUNT(*), COALESCE(SUM(CASE WHEN outcome='flagged' THEN 1 ELSE 0 END),0), "
-                "COALESCE(SUM(CASE WHEN outcome='needs_review' THEN 1 ELSE 0 END),0), "
-                "COALESCE(SUM(CASE WHEN review_status='new' THEN 1 ELSE 0 END),0) "
+                "COALESCE(SUM(CASE WHEN outcome='needs_review' THEN 1 ELSE 0 END),0) "
                 "FROM latest_records WHERE record_rank = 1"
             ).fetchone()
             summary = RecognitionSummary(
                 total=summary_row[0], flagged=summary_row[1],
-                needs_review=summary_row[2], unreviewed=summary_row[3],
+                needs_review=summary_row[2],
             )
             total = cursor.execute(
                 LATEST_RECORDS + " SELECT COUNT(*) FROM latest_records WHERE record_rank = 1" + where,
@@ -209,65 +205,3 @@ def get_burst_frame(record_id: UUID, frame_index: int) -> bytes | None:
                 str(record_id), frame_index,
             ).fetchone()
             return bytes(row[0]) if row else None
-
-
-def list_review_history(record_id: UUID, page: int, page_size: int) -> ReviewHistoryPage | None:
-    with closing(connect(DatabaseSettings())) as connection:
-        with closing(connection.cursor()) as cursor:
-            if cursor.execute(
-                "SELECT id FROM dbo.recognition_records WHERE id = ?", str(record_id),
-            ).fetchone() is None:
-                return None
-            total = cursor.execute(
-                "SELECT COUNT(*) FROM dbo.recognition_review_history WHERE record_id = ?", str(record_id),
-            ).fetchone()[0]
-            rows = cursor.execute(
-                "SELECT id, reviewed_by, saved_at, review_status, review_note "
-                "FROM dbo.recognition_review_history WHERE record_id = ? "
-                "ORDER BY saved_at DESC, id DESC OFFSET ? ROWS FETCH NEXT ? ROWS ONLY",
-                str(record_id), (page - 1) * page_size, page_size,
-            ).fetchall()
-            return ReviewHistoryPage(
-                entries=[
-                    ReviewHistoryEntry(
-                        id=row[0], reviewed_by=row[1], saved_at=row[2].replace(tzinfo=timezone.utc),
-                        review_status=row[3], review_note=row[4],
-                    )
-                    for row in rows
-                ],
-                total=total, page=page, page_size=page_size,
-            )
-
-
-def update_review(record_id: UUID, update: ReviewUpdate, username: str) -> RecognitionRecord | None:
-    with closing(connect(DatabaseSettings())) as connection:
-        connection.autocommit = False
-        try:
-            with closing(connection.cursor()) as cursor:
-                if cursor.execute(
-                    "SELECT id FROM dbo.recognition_records WITH (UPDLOCK, ROWLOCK) WHERE id = ?",
-                    str(record_id),
-                ).fetchone() is None:
-                    connection.rollback()
-                    return None
-                saved_at = datetime.now(timezone.utc).replace(tzinfo=None)
-                note = update.note.strip()
-                cursor.execute(
-                    "UPDATE dbo.recognition_records SET review_status = ?, review_note = ?, "
-                    "reviewed_at = ?, reviewed_by = ? WHERE id = ?",
-                    update.status, note, saved_at if update.status != "new" else None, username, str(record_id),
-                )
-                cursor.execute(
-                    "INSERT INTO dbo.recognition_review_history "
-                    "(id, record_id, reviewed_by, saved_at, review_status, review_note) VALUES (?, ?, ?, ?, ?, ?)",
-                    str(uuid4()), str(record_id), username, saved_at, update.status, note,
-                )
-                rows = cursor.execute(
-                    f"SELECT {COLUMNS} FROM dbo.recognition_records WHERE id = ?", str(record_id),
-                ).fetchall()
-                record = _records(cursor, rows)[0]
-            connection.commit()
-            return record
-        except (pyodbc.Error, ValidationError):
-            connection.rollback()
-            raise

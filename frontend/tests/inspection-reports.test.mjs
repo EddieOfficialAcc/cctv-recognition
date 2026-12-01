@@ -38,8 +38,8 @@ test('batch gallery keeps unanalyzed images and filters actual findings without 
       { ...base, id: 'analysis-failure', shop_code: '002' },
     ]
     const jobs = new Map([
-      ['flagged', { status: 'completed', record: { outcome: 'flagged', review_status: 'acknowledged' } }],
-      ['macau', { status: 'completed', record: { outcome: 'needs_review', review_status: 'new' } }],
+      ['flagged', { status: 'completed', record: { outcome: 'flagged' } }],
+      ['macau', { status: 'completed', record: { outcome: 'needs_review' } }],
       ['analysis-failure', { status: 'failed', record: null }],
     ])
     const shops = new Map([[shopKey('001', 'Hong Kong'), { name: 'Central', company: null }]])
@@ -47,7 +47,6 @@ test('batch gallery keeps unanalyzed images and filters actual findings without 
     assert.deepEqual(filter().map(item => item.id), ['flagged', 'not-queued', 'macau', 'analysis-failure'])
     assert.deepEqual(filter('', 'not_analyzed').map(item => item.id), ['not-queued'])
     assert.deepEqual(filter('', 'flagged').map(item => item.id), ['flagged'])
-    assert.deepEqual(filter('', 'unreviewed').map(item => item.id), ['macau'])
     assert.deepEqual(filter('', 'failed').map(item => item.id), ['analysis-failure'])
     assert.deepEqual(filter('central').map(item => item.id), ['flagged', 'not-queued'])
     assert.deepEqual(filter('2').map(item => item.id), ['not-queued'])

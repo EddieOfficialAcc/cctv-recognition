@@ -11,7 +11,7 @@ export type ComparisonState =
 
 export function DailyComparisonView({ recordId, state }: { recordId: string; state: ComparisonState }) {
   const { t, formatDate } = useLocale()
-  return <section className="review-form">
+  return <section className="comparison-section">
     <div className="section-heading"><h3>{t('comparisonTitle')}</h3></div>
     {state.status === 'loading' && <p className="field-hint" role="status">{t('comparisonLoading')}</p>}
     {state.status === 'unavailable' && <p className="field-hint" role="status">{t('comparisonUnavailable')}</p>}

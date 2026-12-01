@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import {
-  authRequest, categoryKeys, checkKeys, deleteRecords, fetchRecords, outcomeKeys, regionKeys, reviewKeys,
+  authRequest, categoryKeys, checkKeys, deleteRecords, fetchRecords, outcomeKeys, regionKeys,
   type RecognitionPage, type RecognitionRecord, type SessionUser,
 } from './api'
 import { EvidenceImage } from './components/EvidenceImage'
@@ -34,7 +34,6 @@ export function RecognitionWorkspace({ apiStatus, user, onLogout }: { apiStatus:
   const [error, setError] = useState<Error | null>(null)
   const [search, setSearch] = useState('')
   const [outcome, setOutcome] = useState('')
-  const [review, setReview] = useState('')
   const [region, setRegion] = useState('')
   const [page, setPage] = useState(1)
   const [refresh, setRefresh] = useState(0)
@@ -53,7 +52,7 @@ export function RecognitionWorkspace({ apiStatus, user, onLogout }: { apiStatus:
   const sidebarVisible = sidebarPreference ?? !smallScreen
   const sidebarToggleRef = useRef<HTMLButtonElement>(null)
   const focusSidebarToggle = useRef(false)
-  const hasFilters = Boolean(search || outcome || review || region)
+  const hasFilters = Boolean(search || outcome || region)
   const pageTitle = t(viewLabels[view])
 
   useEffect(() => {
@@ -88,7 +87,6 @@ export function RecognitionWorkspace({ apiStatus, user, onLogout }: { apiStatus:
       setLoading(true); setError(null)
       const params = new URLSearchParams({ page: String(page), page_size: '20', search })
       if (outcome) params.set('outcome', outcome)
-      if (review) params.set('review_status', review)
       if (region) params.set('region', region)
       void fetchRecords(params, controller.signal).then(result => {
         if (!controller.signal.aborted) {
@@ -105,7 +103,7 @@ export function RecognitionWorkspace({ apiStatus, user, onLogout }: { apiStatus:
       })
     }, 250)
     return () => { clearTimeout(timer); controller.abort() }
-  }, [view, page, search, outcome, review, region, refresh])
+  }, [view, page, search, outcome, region, refresh])
 
   function startLoading() {
     setLoading(true)
@@ -119,7 +117,7 @@ export function RecognitionWorkspace({ apiStatus, user, onLogout }: { apiStatus:
 
   function clearFilters() {
     startLoading()
-    setSearch(''); setOutcome(''); setReview(''); setRegion(''); setPage(1)
+    setSearch(''); setOutcome(''); setRegion(''); setPage(1)
   }
 
   async function confirmDelete() {
@@ -142,7 +140,6 @@ export function RecognitionWorkspace({ apiStatus, user, onLogout }: { apiStatus:
     { label: 'totalInspections', value: data?.summary.total, icon: 'file', tone: 'teal', detail: 'allScreenshots' },
     { label: 'issuesFlagged', value: data?.summary.flagged, icon: 'alert', tone: 'amber', detail: 'possibleBlank' },
     { label: 'needsVerification', value: data?.summary.needs_review, icon: 'image', tone: 'blue', detail: 'incompleteChecks' },
-    { label: 'awaitingReview', value: data?.summary.unreviewed, icon: 'clock', tone: 'purple', detail: 'noDecision' },
   ] as const
   const totalPages = data ? Math.max(1, Math.ceil(data.total / data.page_size)) : 1
   const sidebarToggle = <button ref={sidebarToggleRef} type="button" className="sidebar-toggle" aria-controls="sidebar" aria-expanded={sidebarVisible}
@@ -264,9 +261,6 @@ export function RecognitionWorkspace({ apiStatus, user, onLogout }: { apiStatus:
             <label><span className="sr-only">{t('filterOutcome')}</span><select value={outcome} onChange={event => { startLoading(); setOutcome(event.target.value); setPage(1) }}>
               <option value="">{t('allResults')}</option><option value="flagged">{t('issueFlagged')}</option><option value="needs_review">{t('needsVerification')}</option>
             </select></label>
-            <label><span className="sr-only">{t('filterReview')}</span><select value={review} onChange={event => { startLoading(); setReview(event.target.value); setPage(1) }}>
-              <option value="">{t('allReviews')}</option><option value="new">{t('unreviewed')}</option><option value="acknowledged">{t('acknowledged')}</option><option value="false_positive">{t('falsePositive')}</option>
-            </select></label>
             <label><span className="sr-only">{t('filterRegion')}</span><select value={region} onChange={event => { startLoading(); setRegion(event.target.value); setPage(1) }}>
               <option value="">{t('allRegions')}</option><option value="Hong Kong">{t('hongKong')}</option><option value="Macau">{t('macau')}</option>
             </select></label>
@@ -280,7 +274,7 @@ export function RecognitionWorkspace({ apiStatus, user, onLogout }: { apiStatus:
                 data?.records.length ? <table>
                   <caption className="sr-only">{t('tableCaption')}</caption>
                   <thead><tr><th scope="col">{t('cameraEvidence')}</th><th scope="col">{t('shopRegion')}</th><th scope="col">{t('uploadedHkt')}</th>
-                    <th scope="col">{t('recognitionChecks')}</th><th scope="col">{t('result')}</th><th scope="col">{t('review')}</th><th scope="col"><span className="sr-only">{t('actions')}</span></th></tr></thead>
+                    <th scope="col">{t('recognitionChecks')}</th><th scope="col">{t('result')}</th><th scope="col"><span className="sr-only">{t('actions')}</span></th></tr></thead>
                   <tbody>{data.records.map(record => {
                     const camera = cameraLabel(record, t)
                     const shop = shopDetails.shops.get(shopKey(record.shop_code, record.region))?.name || '—'
@@ -296,8 +290,6 @@ export function RecognitionWorkspace({ apiStatus, user, onLogout }: { apiStatus:
                         <span className="sr-only">: {t(checkKeys[check.status])}</span>
                       </span>)}</div></td>
                     <td><span className={`badge ${record.outcome}`}>{t(outcomeKeys[record.outcome])}</span></td>
-                    <td><span className={`review-status review-${record.review_status}`}><span />{t(reviewKeys[record.review_status])}</span>
-                      {record.reviewed_by && <span className="cell-subtitle">{t('reviewSavedBy', { username: record.reviewed_by })}</span>}</td>
                     <td><div className="record-actions"><button className="row-action" aria-label={t('reviewRecord', { shop: record.shop_code || t('notProvided'), camera })} onClick={() => setSelected(record)}>
                       {t('review')}<Icon name="chevron" size={15} /></button>
                       {user.is_superuser && <button className="row-action" aria-label={t('deleteRecordLabel', { shop: record.shop_code || t('notProvided'), camera })}
@@ -337,7 +329,6 @@ export function RecognitionWorkspace({ apiStatus, user, onLogout }: { apiStatus:
         <button className="button primary" disabled={deleteBusy} onClick={() => void confirmDelete()}>{t(deleteBusy ? 'deletingRecords' : 'confirmDeleteRecords')}</button>
       </footer>
     </Dialog>}
-    {selected && <RecordDrawer key={selected.id} record={selected} shopDetails={shopDetails} onClose={() => setSelected(null)}
-      onSaved={record => { setSelected(record); reload() }} />}
+    {selected && <RecordDrawer key={selected.id} record={selected} shopDetails={shopDetails} onClose={() => setSelected(null)} />}
   </div>
 }

@@ -1,7 +1,6 @@
 import type { MessageKey } from './messages'
 
 export type CheckStatus = 'pass' | 'flagged' | 'not_assessed'
-export type ReviewStatus = 'new' | 'acknowledged' | 'false_positive'
 export type Outcome = 'flagged' | 'needs_review'
 export type Region = 'Hong Kong' | 'Macau'
 
@@ -47,10 +46,6 @@ export interface RecognitionRecord {
   width: number
   height: number
   outcome: Outcome
-  review_status: ReviewStatus
-  review_note: string
-  reviewed_at: string | null
-  reviewed_by: string | null
   analyzer_version: string
   checks: RecognitionCheck[]
 }
@@ -59,27 +54,12 @@ export interface Comparison {
   captured_at: string
 }
 
-export interface ReviewHistoryEntry {
-  id: string
-  reviewed_by: string
-  saved_at: string
-  review_status: ReviewStatus
-  review_note: string
-}
-
-export interface ReviewHistoryPage {
-  entries: ReviewHistoryEntry[]
-  total: number
-  page: number
-  page_size: number
-}
-
 export interface RecognitionPage {
   records: RecognitionRecord[]
   total: number
   page: number
   page_size: number
-  summary: { total: number; flagged: number; needs_review: number; unreviewed: number }
+  summary: { total: number; flagged: number; needs_review: number }
 }
 
 export interface CameraConfiguration {
@@ -188,14 +168,11 @@ function isChecks(value: unknown): value is RecognitionCheck[] {
 
 function isRecord(value: unknown): value is RecognitionRecord {
   return isObject(value) &&
-    ['id', 'shop_code', 'camera_name', 'filename', 'uploaded_at', 'review_note', 'analyzer_version']
+    ['id', 'shop_code', 'camera_name', 'filename', 'uploaded_at', 'analyzer_version']
       .every(key => typeof value[key] === 'string') &&
     (value.region === 'Hong Kong' || value.region === 'Macau') &&
     (value.outcome === 'flagged' || value.outcome === 'needs_review') &&
-    (value.review_status === 'new' || value.review_status === 'acknowledged' || value.review_status === 'false_positive') &&
     (value.captured_at === null || typeof value.captured_at === 'string') &&
-    (value.reviewed_at === null || typeof value.reviewed_at === 'string') &&
-    (value.reviewed_by === null || typeof value.reviewed_by === 'string') &&
     typeof value.width === 'number' && typeof value.height === 'number' &&
     isChecks(value.checks)
 }
@@ -203,7 +180,7 @@ function isRecord(value: unknown): value is RecognitionRecord {
 function isPage(value: unknown): value is RecognitionPage {
   return isObject(value) && Array.isArray(value.records) && value.records.every(isRecord) &&
     ['total', 'page', 'page_size'].every(key => typeof value[key] === 'number') &&
-    isObject(value.summary) && ['total', 'flagged', 'needs_review', 'unreviewed']
+    isObject(value.summary) && ['total', 'flagged', 'needs_review']
       .every(key => isObject(value.summary) && typeof value.summary[key] === 'number')
 }
 
@@ -718,28 +695,6 @@ export function fetchRecord(id: string) {
   return request(`/api/recognitions/${encodeURIComponent(id)}`, isRecord)
 }
 
-export function saveReview(id: string, status: ReviewStatus, note: string) {
-  return request(`/api/recognitions/${id}/review`, isRecord, {
-    method: 'PATCH', headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
-    body: JSON.stringify({ status, note }),
-  })
-}
-
-export function fetchReviewHistory(id: string, page: number, signal: AbortSignal) {
-  const params = new URLSearchParams({ page: String(page), page_size: '20' })
-  return request(`/api/recognitions/${encodeURIComponent(id)}/review-history?${params}`,
-    (value): value is ReviewHistoryPage => isObject(value) &&
-      Number.isInteger(value.total) && typeof value.total === 'number' && value.total >= 0 &&
-      Number.isInteger(value.page) && typeof value.page === 'number' && value.page >= 1 &&
-      Number.isInteger(value.page_size) && typeof value.page_size === 'number' && value.page_size >= 1 &&
-      Array.isArray(value.entries) && value.entries.every(entry =>
-        isObject(entry) && typeof entry.id === 'string' && typeof entry.reviewed_by === 'string' &&
-        typeof entry.saved_at === 'string' && Number.isFinite(Date.parse(entry.saved_at)) &&
-        (entry.review_status === 'new' || entry.review_status === 'acknowledged' || entry.review_status === 'false_positive') &&
-        typeof entry.review_note === 'string'),
-    { signal, cache: 'no-store' })
-}
-
 export function evidenceUrl(id: string) {
   return `/api/recognitions/${id}/evidence`
 }
@@ -827,9 +782,6 @@ export class AuthError extends Error {
   }
 }
 
-export const reviewKeys = {
-  new: 'unreviewed', acknowledged: 'acknowledged', false_positive: 'falsePositive',
-} as const satisfies Record<ReviewStatus, string>
 export const outcomeKeys = {
   flagged: 'issueFlagged', needs_review: 'needsVerification',
 } as const satisfies Record<Outcome, string>

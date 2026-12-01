@@ -480,7 +480,6 @@ def process_item(queue: AnalysisQueue, row) -> None:
                 width=analysis.width, height=analysis.height, checks=analysis.checks,
                 analyzer_version=analysis.analyzer_version,
                 outcome="flagged" if any(check.status == "flagged" for check in analysis.checks) else "needs_review",
-                review_status="new", review_note="", reviewed_at=None,
                 verification=analysis.verification,
             )
             if not queue.cache_result(row, record):

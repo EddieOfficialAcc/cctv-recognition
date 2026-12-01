@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import {
   analysisStatusKeys, fetchAnalysisReport, fetchRecord, fetchSnapshotBatchReport, inspectionStatusKeys,
-  outcomeKeys, regionKeys, reviewKeys, type AnalysisPage, type InspectionItem,
+  outcomeKeys, regionKeys, type AnalysisPage, type InspectionItem,
   type InspectionRun, type RecognitionRecord, type SnapshotBatchReport,
 } from '../api'
 import { useLocale } from '../localization'
@@ -91,7 +91,6 @@ export function BatchSnapshotGallery({ run, onSelect }: {
         t('batchAiState', { status: job ? t(analysisStatusKeys[job.status]) : t('aiNotQueued') })}</span>
       {!analysisError && job?.record && <>
         <span className={`badge ${job.record.outcome}`}>{t(outcomeKeys[job.record.outcome])}</span>
-        <span>{t(reviewKeys[job.record.review_status])}</span>
       </>}
     </div>
   }
@@ -123,7 +122,7 @@ export function BatchSnapshotGallery({ run, onSelect }: {
           placeholder={t('aiTargetSearchPlaceholder')} onChange={event => { setSearch(event.target.value); setPage(1) }} /></label>
         <label>{t('result')}<select value={status} onChange={event => { setStatus(event.target.value); setPage(1) }}>
           <option value="">{t('batchReportAllResults')}</option>
-          <option value="flagged">{t('issueFlagged')}</option><option value="unreviewed">{t('unreviewed')}</option>
+          <option value="flagged">{t('issueFlagged')}</option>
           <option value="not_analyzed">{t('aiNotQueued')}</option>
           {(['queued', 'analyzing', 'completed', 'failed', 'stopped'] as const).map(value =>
             <option key={value} value={value}>{t(analysisStatusKeys[value])}</option>)}

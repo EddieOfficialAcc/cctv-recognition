@@ -1,7 +1,7 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useState } from 'react'
 import {
-  categoryTitleKeys, checkKeys, fetchBurstInfo, fetchVerification, outcomeKeys, regionKeys, reviewKeys, saveReview,
-  type RecognitionRecord, type ReviewStatus, type VerificationEvidence,
+  categoryTitleKeys, checkKeys, fetchBurstInfo, fetchVerification, outcomeKeys, regionKeys,
+  type RecognitionRecord, type VerificationEvidence,
 } from '../api'
 import { Dialog } from './Dialog'
 import { DailyComparison } from './DailyComparison'
@@ -13,7 +13,6 @@ import type { MessageKey } from '../messages'
 import { shopKey, type useReportShops } from '../reportShops'
 import { cameraLabel, generatedCamera } from '../recordCamera'
 import { ReportShopNotice } from './ReportShopDetails'
-import { ReviewHistory } from './ReviewHistory'
 
 const checkIcons = { signal: 'camera', timestamp: 'clock', scene: 'image' } as const
 const timestampStates: Record<TimestampDetails['state'], MessageKey> = {
@@ -88,17 +87,11 @@ function VerificationResults({ record }: { record: RecognitionRecord }) {
     <p role="status">{t('verificationLoading')}</p>
 }
 
-export function RecordDrawer({ record, shopDetails, onClose, onSaved }: {
+export function RecordDrawer({ record, shopDetails, onClose }: {
   record: RecognitionRecord; shopDetails: ReturnType<typeof useReportShops>
-  onClose: () => void; onSaved: (record: RecognitionRecord) => void
+  onClose: () => void
 }) {
   const { t, formatDate, errorMessage, checkExplanation } = useLocale()
-  const [status, setStatus] = useState<ReviewStatus>(record.review_status)
-  const [note, setNote] = useState(record.review_note)
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<Error | null>(null)
-  const [saved, setSaved] = useState(false)
-  const [reviewRevision, setReviewRevision] = useState(0)
   const [burst, setBurst] = useState<{ frame_count: number; duration_seconds: number } | null>(null)
   const [burstError, setBurstError] = useState<Error | null>(null)
   const [frameIndex, setFrameIndex] = useState(0)
@@ -119,26 +112,11 @@ export function RecordDrawer({ record, shopDetails, onClose, onSaved }: {
     return () => controller.abort()
   }, [record.id, record.analyzer_version])
 
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    if (busy) return
-    setBusy(true); setError(null); setSaved(false)
-    try {
-      onSaved(await saveReview(record.id, status, note))
-      setReviewRevision(value => value + 1)
-      setSaved(true)
-    } catch (cause) {
-      console.error('Review save failed:', cause)
-      setError(cause instanceof Error ? cause : new Error(String(cause)))
-    } finally { setBusy(false) }
-  }
-
   return <Dialog title={camera} subtitle={`${shop} / ${record.shop_code || t('notProvided')} / ${t(regionKeys[record.region])}`}
-    drawer onClose={onClose} busy={busy}>
+    drawer onClose={onClose}>
     <div className="dialog-body drawer-body">
       <div className="record-heading">
         <span className={`badge ${record.outcome}`}>{t(outcomeKeys[record.outcome])}</span>
-        <span className="muted small">{t(reviewKeys[record.review_status])}</span>
       </div>
       <p id="dialog-description" className="muted">{t(isDaily ? 'dailyReviewDescription' : 'reviewDescription')}</p>
       <ReportShopNotice error={shopDetails.error} retry={shopDetails.retry} />
@@ -176,38 +154,6 @@ export function RecordDrawer({ record, shopDetails, onClose, onSaved }: {
       })}</div>
       {isDual && <VerificationResults key={record.id} record={record} />}
       <p className="analyzer-label">{t('analyzerDisclaimer', { version: record.analyzer_version })}</p>
-      <form className="review-form" onSubmit={submit}>
-        <div className="section-heading"><h3>{t('operatorReview')}</h3><Icon name="shield" size={18} /></div>
-        <fieldset disabled={busy}>
-          <label>{t('reviewStatus')}
-            <select value={status} onChange={event => {
-              const value = event.target.value
-              if (value === 'new' || value === 'acknowledged' || value === 'false_positive') {
-                setStatus(value); setSaved(false)
-              }
-            }}>
-              <option value="new">{t('unreviewed')}</option><option value="acknowledged">{t('acknowledged')}</option>
-              <option value="false_positive">{t('falsePositive')}</option>
-            </select>
-          </label>
-          <label>{t('reviewNote')} <span className="optional">{t('optional')}</span>
-            <textarea value={note} maxLength={1000} rows={3} placeholder={t('reviewPlaceholder')}
-              onChange={event => { setNote(event.target.value); setSaved(false) }} />
-          </label>
-        </fieldset>
-        <p className="field-hint">{t('reviewHint')}</p>
-        <p className="field-hint">{t('reviewAttributionHint')}</p>
-        {record.reviewed_by ? <p className="field-hint">{t('reviewSavedBy', { username: record.reviewed_by })}</p> :
-          record.reviewed_at && <p className="field-hint">{t('reviewReviewerUnknown')}</p>}
-        {record.reviewed_at && <p className="field-hint">{t('lastReviewed', { date: formatDate(record.reviewed_at) })}</p>}
-        {error && <div className="error-message" role="alert">{errorMessage(error)}</div>}
-        {saved && <p className="success-message" role="status"><Icon name="check" size={16} /> {t('reviewSaved')}</p>}
-        <button className="button primary" type="submit" disabled={busy}>
-          {busy ? <span className="spinner" /> : <Icon name="check" size={17} />}
-          {t(busy ? 'savingReview' : 'saveReview')}
-        </button>
-      </form>
-      <ReviewHistory key={`${record.id}-${reviewRevision}`} recordId={record.id} />
       {generated && <details className="record-id"><summary>{t('technicalCameraIdentifier')}</summary><span>{generated.identifier}</span></details>}
       <div className="record-id">{t('recordId')} <span>{record.id}</span></div>
     </div>

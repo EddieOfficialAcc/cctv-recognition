@@ -17,7 +17,6 @@ export function filterBatchSnapshots(items: InspectionItem[], analysis: Map<stri
     const job = analysis.get(item.id)
     if (status === 'not_analyzed') return !job
     if (status === 'flagged') return job?.record?.outcome === 'flagged'
-    if (status === 'unreviewed') return job?.record?.review_status === 'new'
     return !status || job?.status === status
   }).sort((a, b) => shopKey(a.shop_code, a.region).localeCompare(shopKey(b.shop_code, b.region)) ||
     (a.recorder_index ?? 0) - (b.recorder_index ?? 0) || a.channel - b.channel)

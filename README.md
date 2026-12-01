@@ -33,7 +33,7 @@ and Hong Kong date range; each scheduled occurrence remains a separate batch.
 Batch cards show saved images, capture failures and AI progress.
 Open **View snapshots** for a paginated, shop-grouped thumbnail gallery, including
 images not yet queued for AI. Search by shop code, current shop name, camera,
-channel or recorder; filter by AI status, flagged findings or pending operator review.
+channel or recorder; filter by AI status or flagged findings.
 Switch to a table or open an image to browse previous/next snapshots across the
 filtered batch, download evidence or review its recognition record.
 Channels without saved images remain visible in a separate capture-issues section.
@@ -50,10 +50,10 @@ historical values; missing or conflicting details are left blank.
 Use quick search in either report to filter by shop name or an exact channel
 number, together with the result filter. Numeric searches match channel numbers;
 shop-name searches use the current shop details.
-**Recognition records** provides searchable findings, evidence and operator
-review with notes. Only superusers can permanently delete individual records
+**Recognition records** provides searchable AI findings and evidence.
+Only superusers can permanently delete individual records
 or all records after confirmation; delete all ignores active filters.
-Deletion also removes stored recognition evidence, checks, reviews, corresponding
+Deletion also removes stored recognition evidence, checks, corresponding
 AI results and comparison evidence. Delete all also
 clears queued, in-progress, failed and previously orphaned AI results, even if
 no recognition records remain; in-flight model requests cannot be recalled,
@@ -414,7 +414,7 @@ does not provide per-module permissions, MFA, system-wide audit logging, distrib
 or account recovery. Restrict access to trusted users and networks.
 
 This idempotent setup creates `dbo.recognition_records` (camera/shop metadata,
-upload and optional capture times, overall result, review status/note/time,
+upload and optional capture times, overall result,
 analyzer version, and JPEG evidence), `dbo.recognition_checks` (one row per
 signal, timestamp, and scene check), and `dbo.recognition_burst_frames`
 (additional burst evidence and duration). It does not replace existing tables.
@@ -422,39 +422,18 @@ The application no longer creates or uses camera-baseline approvals. An
 existing `dbo.recognition_baselines` table is left untouched; matching legacy
 rows are removed when their recognition record is deleted.
 Re-run the schema setup after upgrading an existing deployment to add the burst table.
-Runtime operations require SELECT, INSERT, UPDATE and DELETE permissions on these
+Runtime operations require SELECT, INSERT and DELETE permissions on these
 tables, not schema administration permissions. If a legacy baseline table
 exists, record deletion also requires DELETE permission on that table.
 Evidence and all three check results are inserted in one transaction; a failed
 save never returns success.
 
-#### Traceable operator reviews
-
-Before deploying the review-attribution update, re-run `python -m app.schema`
-from `backend/` with the schema-administration database login. This adds nullable
-`reviewed_by` to `dbo.recognition_records` and creates
-`dbo.recognition_review_history`. The runtime database login needs SELECT and
-INSERT on the new history table, in addition to its existing recognition-table
-permissions.
-
-Each successful operator-review save records the authenticated session's
-username, server-side UTC save time, selected status and note. The latest
-reviewer is returned with the record and displayed in the record list/detail.
-The history is displayed newest first in the detail drawer, 20 entries per page,
-with times shown in Hong Kong time. Clients cannot supply a reviewer or save
-time. Both the latest review and its history entry are written in one
-transaction; a history-write failure rolls back the review.
-
-Every save appends an entry, including note edits and resets to Unreviewed.
-Resets keep the existing behavior of clearing `reviewed_at`, but their actor and
-save time remain in history. Existing reviews retain their status, note and
-time; their reviewer remains unknown and no fabricated history is backfilled.
-Usernames are stored as historical snapshots, so disabling or removing an
-account does not erase its attribution.
-
-History has no edit/delete API, but deleting a recognition record also deletes
-its history through the foreign-key cascade. This is per-record traceability,
-not an independently retained or tamper-proof compliance audit log.
+Operator review decisions, notes and history have been removed from the UI and
+API. New schemas do not create their columns or history table. Existing database
+columns and history are left untouched and unused; no destructive migration is
+required. Existing default constraints allow new records to be inserted without
+the retired review fields. Recognition evidence, AI findings, comparisons and
+automatic AI review schedules are unchanged.
 
 Schedule camera captures or start a capture from the inspection center, then
 run AI review to create recognition records. Record and capture times are stored
@@ -578,22 +557,19 @@ cannot establish that the camera clock is advancing. Existing records retain
 their original results and do not have the new evidence details.
 
 The table includes evidence thumbnails, shop/region, upload time, individual
-check statuses, overall result and operator review. Filters and pagination run
+check statuses and overall result. Filters and pagination run
 on the server; summary cards cover all records, not just the filtered page.
-Operators can acknowledge, mark a false positive, or return a record to
-unreviewed. Notes and the latest review time are retained without changing the
-original recognition findings. There is no authenticated reviewer identity or
-historical review audit trail yet.
+The detail drawer displays evidence and AI results without operator decisions,
+notes or review history.
 
 API endpoints:
 
-- `GET /api/recognitions`: search, outcome, region, review-status and pagination.
+- `GET /api/recognitions`: search, outcome, region and pagination.
 - `GET /api/recognitions/{id}`: saved record and individual checks.
 - `GET /api/recognitions/{id}/evidence`: JPEG evidence, with no-store caching.
 - `GET /api/recognitions/{id}/burst`: frame count and supplied burst duration.
 - `GET /api/recognitions/{id}/burst/{index}`: additional JPEG frame, numbered
   from 1 after the primary evidence frame.
-- `PATCH /api/recognitions/{id}/review`: review status and optional note.
 
 Missing schema/configuration and database errors produce HTTP 503 and an
 explicit UI error; there is no in-memory or mock-data fallback. Vision
