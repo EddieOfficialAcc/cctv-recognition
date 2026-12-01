@@ -233,6 +233,12 @@ provider. Changes apply to new analyses, not requests already in progress.
 The key is never returned to the browser. Changing the endpoint requires a new
 key, to prevent forwarding the previous key to another service.
 
+After **Save connection**, a success or error message appears beside the save
+button. Success confirms that the backend stored the settings, not that the
+provider accepted the endpoint, key or model. Saving makes no LLM API request;
+**Key configured** only indicates a stored key. To verify the connection, run an
+AI review in **Inspection center** and inspect its result and any API errors.
+
 Optionally enable **dual-model intersection verification** and configure a second
 connection with its own HTTPS base URL, model and API key. Both connections must
 support the same OpenAI-compatible image/JSON API. They must use a different
@@ -243,6 +249,10 @@ the same current image, timestamp detail crops, actual capture time, rules and
 optional comparison image independently; neither sees the other's answer.
 Requests run concurrently, approximately doubling request/image usage and cost.
 Use only services approved to receive the camera evidence.
+
+Unchecking dual-model verification immediately hides the second connection.
+Save to apply single-model mode. The previously saved second connection and key
+are retained for reuse; hidden, unsaved edits are not applied when dual mode is off.
 
 Each of the three checks passes or is confirmed flagged only when both
 server-validated statuses agree. Timestamp verification additionally requires

@@ -80,7 +80,9 @@ export function VisionConfiguration() {
     try {
       const result = await saveVisionConfig({
         ...connection(primary), revision: config.revision, dual_verification: dual,
-        secondary: dual || config.secondary ? connection(secondary) : null,
+        secondary: dual ? connection(secondary) : config.secondary ? {
+          endpoint: config.secondary.endpoint, deployment: config.secondary.deployment, api_key: null,
+        } : null,
       })
       applyConfig(result); setSaved(true)
     } catch (cause) {
@@ -92,6 +94,15 @@ export function VisionConfiguration() {
     }
   }
 
+  const feedback = <>
+    {error && <div className="error-message rules-notice" role="alert">
+      {t(error === 'load' ? 'visionLoadError' : error === 'conflict' ? 'visionConflict' :
+        error === 'validation' ? 'visionValidation' : 'visionSaveError')}
+      {(error === 'load' || error === 'conflict') && <button type="button" className="text-button" onClick={reload}>{t('tryAgain')}</button>}
+    </div>}
+    {saved && <p className="notice success-notice" role="status"><Icon name="check" size={18} />{t('visionSaved')}</p>}
+  </>
+
   return <>
     <div className="page-heading"><div><p className="eyebrow">{t('monitoringEyebrow')}</p>
       <h1>{t('visionSettings')}</h1><p className="page-description">{t('visionDescription')}</p></div>
@@ -100,12 +111,7 @@ export function VisionConfiguration() {
     </div>
     <div className="coverage-banner"><Icon name="info" size={21} />
       <div><strong>{t('visionSharedTitle')}</strong><p>{t('visionSharedHint')}</p></div></div>
-    {error && <div className="error-message rules-notice" role="alert">
-      {t(error === 'load' ? 'visionLoadError' : error === 'conflict' ? 'visionConflict' :
-        error === 'validation' ? 'visionValidation' : 'visionSaveError')}
-      {(error === 'load' || error === 'conflict') && <button className="text-button" onClick={reload}>{t('tryAgain')}</button>}
-    </div>}
-    {saved && <p className="notice success-notice" role="status"><Icon name="check" size={18} />{t('visionSaved')}</p>}
+    {!config && feedback}
     {loading ? <div className="empty-state" role="status"><span className="spinner large" /><p>{t('visionLoading')}</p></div> :
       config && <form className="rules-form" onSubmit={event => { void submit(event) }}>
         <fieldset disabled={busy}>
@@ -122,7 +128,7 @@ export function VisionConfiguration() {
               <p className="field-hint">{t('visionDualHint')}</p>
             </div>
           </section>
-          {(dual || config.secondary) && <section className="records-panel rules-card">
+          {dual && <section className="records-panel rules-card">
             <div className="panel-heading"><h2>{t('visionSecondaryConnection')}</h2>
               <span className="count-badge">{t(config.secondary?.configured ? 'visionConfigured' : 'visionNotConfigured')}</span></div>
             <div className="rules-card-body">
@@ -130,8 +136,11 @@ export function VisionConfiguration() {
                 onChange={value => { setSecondary(value); setSaved(false) }} />
             </div>
           </section>}
-          <div><button className="button primary" type="submit" disabled={busy}>
-            {busy ? <span className="spinner" /> : <Icon name="check" size={16} />}{t(busy ? 'visionSaving' : 'visionSave')}</button></div>
+          <div>{feedback}
+            <button className="button primary" type="submit" disabled={busy}>
+            {busy ? <span className="spinner" /> : <Icon name="check" size={16} />}{t(busy ? 'visionSaving' : 'visionSave')}</button>
+            <p className="field-hint">{t('visionSaveHint')}</p>
+          </div>
         </fieldset>
       </form>}
   </>
