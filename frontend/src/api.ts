@@ -799,8 +799,9 @@ export function saveUserPermissions(user: UserAccount) {
 type LoginBody = { username: string; password: string; remember_me?: boolean }
 
 export function authRequest(path: 'session', body?: undefined, signal?: AbortSignal): Promise<SessionUser>
+export function authRequest(path: 'signup', body: { username: string; password: string }, signal?: AbortSignal): Promise<void>
 export function authRequest(path: 'login' | 'logout', body?: LoginBody, signal?: AbortSignal): Promise<void>
-export async function authRequest(path: 'login' | 'session' | 'logout', body?: LoginBody, signal?: AbortSignal): Promise<SessionUser | void> {
+export async function authRequest(path: 'login' | 'signup' | 'session' | 'logout', body?: LoginBody, signal?: AbortSignal): Promise<SessionUser | void> {
   const response = await fetch(`/api/auth/${path}`, {
     method: path === 'session' ? 'GET' : 'POST',
     headers: path === 'session' ? undefined : { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },

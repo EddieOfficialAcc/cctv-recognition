@@ -38,6 +38,20 @@ class AuthenticationDatabaseTest(unittest.TestCase):
         self.addCleanup(self.settings.stop)
         self.addCleanup(self.database.stop)
 
+    def test_create_user_normalizes_hashes_and_explicitly_sets_standard_role(self):
+        for supplied, expected in [
+            (" Operator ", "operator"),
+            (" Operator@BestMart360.COM ", "operator@bestmart360.com"),
+        ]:
+            with self.subTest(username=supplied):
+                auth.create_user(supplied, "correct password")
+                query, user_id, username, encoded = self.cursor.execute.call_args.args
+                self.assertIn("is_active, is_superuser", query)
+                self.assertIn("VALUES (?, ?, ?, 1, 0)", query)
+                self.assertTrue(user_id)
+                self.assertEqual(username, expected)
+                self.assertTrue(auth.verify_password("correct password", encoded))
+
     def test_fifth_failure_locks_account_without_creating_session(self):
         self.cursor.execute.return_value.fetchone.return_value = SimpleNamespace(
             id="user-id", password_hash="hash", is_active=True, failed_attempts=4, locked_until=None,
@@ -90,6 +104,101 @@ class AuthApiTest(unittest.TestCase):
         settings = patch("app.auth.AuthSettings", return_value=SimpleNamespace(cookie_secure=True))
         settings.start()
         self.addCleanup(settings.stop)
+
+    def test_signup_creates_account_without_issuing_session(self):
+        with patch("app.auth.create_user") as create, patch("app.auth.authenticate") as authenticate:
+            response = self.client.post("/api/auth/signup", headers=self.headers, json={
+                "username": "Operator@BestMart360.COM", "password": "correct password",
+            })
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.json(), {"username": "operator@bestmart360.com"})
+        self.assertEqual(response.headers["cache-control"], "no-store")
+        self.assertNotIn("set-cookie", response.headers)
+        create.assert_called_once_with("Operator@BestMart360.COM", "correct password")
+        authenticate.assert_not_called()
+
+    def test_signup_accepts_full_length_company_username(self):
+        username = "a" * 48 + "@bestmart360.com"
+        with patch("app.auth.create_user") as create:
+            response = self.client.post("/api/auth/signup", headers=self.headers, json={
+                "username": username, "password": "correct password",
+            })
+        self.assertEqual(response.status_code, 201)
+        create.assert_called_once_with(username, "correct password")
+
+    def test_signup_rejects_cross_site_requests_invalid_credentials_and_role_injection(self):
+        valid = {"username": "operator@bestmart360.com", "password": "correct password"}
+        with patch("app.auth.connect") as connect:
+            self.assertEqual(self.client.post("/api/auth/signup", json=valid).status_code, 403)
+            for body in [
+                {**valid, "username": " "}, {**valid, "username": "bad user"},
+                {**valid, "username": "管理員"}, {**valid, "username": "a" * 65},
+                {**valid, "username": "operator"},
+                {**valid, "username": "operator@example.com"},
+                {**valid, "username": "operator@bestmart360.com.evil.com"},
+                {**valid, "username": "operator@sub.bestmart360.com"},
+                {**valid, "username": "@bestmart360.com"},
+                {**valid, "username": "a@@bestmart360.com"},
+                {**valid, "username": "a" * 49 + "@bestmart360.com"},
+                {**valid, "password": "a" * 11}, {**valid, "password": "a" * 257},
+                {**valid, "is_superuser": True}, {**valid, "is_active": False},
+            ]:
+                with self.subTest(body=body):
+                    response = self.client.post("/api/auth/signup", headers=self.headers, json=body)
+                    self.assertEqual(response.status_code, 422)
+                    self.assertNotIn("set-cookie", response.headers)
+            connect.assert_not_called()
+
+    def test_signup_duplicate_and_storage_errors_are_distinct_and_sanitized(self):
+        for error, status in [
+            (pyodbc.IntegrityError("23000", "duplicate private details (2627)"), 409),
+            (pyodbc.IntegrityError("23000", "duplicate private details (2601)"), 409),
+            (pyodbc.IntegrityError("23000", "other private constraint (547)"), 503),
+            (pyodbc.Error("private details"), 503),
+        ]:
+            with self.subTest(error=error), patch("app.auth.create_user", side_effect=error):
+                response = self.client.post("/api/auth/signup", headers=self.headers, json={
+                    "username": "operator@bestmart360.com", "password": "correct password",
+                })
+                self.assertEqual(response.status_code, status)
+                self.assertNotIn("private", response.text)
+                self.assertNotIn("set-cookie", response.headers)
+
+    def test_registered_user_can_sign_in_as_standard_user_and_cannot_manage_accounts(self):
+        users = {}
+        sessions = {}
+        connection = MagicMock()
+        cursor = connection.cursor.return_value
+
+        def execute(query, *params):
+            row = None
+            if query.startswith("INSERT INTO dbo.auth_users"):
+                users[params[1]] = SimpleNamespace(
+                    id=params[0], username=params[1], password_hash=params[2],
+                    is_active=True, is_superuser=False, failed_attempts=0, locked_until=None,
+                )
+            elif query.startswith("SELECT id, password_hash") or query.startswith("SELECT username, is_superuser"):
+                row = users.get(params[0])
+            elif query.startswith("INSERT INTO dbo.auth_sessions"):
+                sessions[params[0]] = params[1]
+            elif query.startswith("SELECT u.username"):
+                row = next((user for user in users.values() if user.id == sessions.get(params[0])), None)
+            cursor.fetchone.return_value = row
+            return cursor
+
+        cursor.execute.side_effect = execute
+        with patch("app.auth.DatabaseSettings"), patch("app.auth.connect", return_value=connection), \
+             patch("app.auth.AuthSettings", return_value=SimpleNamespace(cookie_secure=False)):
+            body = {"username": "New.Operator@bestmart360.com", "password": "correct password"}
+            signup = self.client.post("/api/auth/signup", headers=self.headers, json=body)
+            self.assertEqual(signup.status_code, 201)
+            self.assertEqual(self.client.get("/api/auth/session").status_code, 401)
+            login = self.client.post("/api/auth/login", headers=self.headers, json=body)
+            self.assertEqual(login.status_code, 200)
+            self.assertEqual(self.client.get("/api/auth/session").json(), {
+                "username": "new.operator@bestmart360.com", "is_superuser": False,
+            })
+            self.assertEqual(self.client.get("/api/users").status_code, 403)
 
     def test_recognition_and_evidence_require_session(self):
         self.assertEqual(self.client.get("/api/recognitions").status_code, 401)

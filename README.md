@@ -175,8 +175,9 @@ Open the URL printed by Vite (normally http://localhost:5173). Its development
 server forwards `/api` requests to FastAPI at http://127.0.0.1:8000. API
 documentation is available at http://127.0.0.1:8000/docs.
 
-The entry screen requires an account. Set up SQL Server, the schema, and an
-account as described below before signing in. For local HTTP development only,
+The entry screen requires an account. Set up SQL Server and the schema as
+described below, then select **Create account** or use a CLI-created account.
+For local HTTP development only,
 set `AUTH_COOKIE_SECURE=false` in `backend\.env`. The default is `true` and
 requires HTTPS, including in production.
 
@@ -291,10 +292,70 @@ has INSERT permission on `dbo.auth_users`):
 ```
 
 Enter and confirm a password of 12–256 characters at the prompts. Usernames are
-case-insensitive and allow ASCII letters, numbers, `.`, `_` and `-` (1–64
-characters). The command stores a salted scrypt hash, not the password. There
-is no self-service registration or password reset. New accounts are standard
-users by default.
+case-insensitive. The CLI accepts legacy names containing ASCII letters,
+numbers, `.`, `_` and `-` (1–64 characters), or `@bestmart360.com` addresses
+of up to 64 characters. The command stores a salted scrypt hash, not the password. There
+is also self-service registration through **Create account** on the sign-in
+screen (`POST /api/auth/signup`). New self-service usernames must end in exactly
+`@bestmart360.com`, with 1–48 ASCII letters, numbers, dots, underscores or hyphens
+before `@` (64 characters total maximum). Other domains and subdomains are rejected;
+case is normalized to lowercase. Existing legacy accounts still sign in unchanged.
+Signup requires a password of 12–256 characters and password confirmation in
+the browser, and returns to sign-in after
+success. Duplicate usernames are rejected without changing the existing account.
+Self-service accounts are enabled standard users only; role/status fields are
+rejected by the API. There is no password reset or email verification:
+the domain restriction does not prove that the person owns the mailbox.
+New CLI accounts are also standard users.
+Signup requires INSERT permission on `dbo.auth_users` for the runtime database
+login and the existing role migration below; no new schema changes are needed.
+Signup is available to anyone who can reach the application, so keep deployment
+access restricted to intended users on a trusted network.
+
+#### Enabling signup in an existing deployment
+
+**No new table or column is required for signup or company-domain usernames.**
+Accounts use the existing `dbo.auth_users` table and sign-in uses
+`dbo.auth_sessions`. The existing `VARCHAR(64)` username column supports these
+addresses. If the role/session migrations below were already applied, do not
+create any tables manually.
+
+The "runtime database login" is the SQL account configured as `DB_USER` in
+`backend/.env` (or the backend container's environment), not a RetailVision
+user. INSERT permission lets that SQL account add a row when someone signs up.
+It does not give website users SQL access or administrator roles.
+
+1. Connect in SSMS, Azure Data Studio or your SQL client using the backend's
+   SQL account, and select the database configured as `DB_NAME`. Run:
+
+   ```sql
+   SELECT DB_NAME() AS database_name, USER_NAME() AS database_user,
+          HAS_PERMS_BY_NAME(N'dbo.auth_users', N'OBJECT', N'INSERT') AS can_create_users;
+   ```
+
+   If `can_create_users` is `1`, the required permission is already present;
+   no grant is needed. A `0` means it is missing; `NULL` can mean the table
+   is missing or not visible to this account.
+2. If the tables or role/session columns are missing, have a database
+   administrator run `backend/app/schema.sql` in that same application database.
+   The script preserves existing tables and adds missing schema. Do not grant
+   schema-administration privileges to the backend account.
+3. If INSERT is missing, reconnect as a database administrator, keep the same
+   database selected, and run the following. Replace `YOUR_BACKEND_DATABASE_USER`
+   with the `database_user` returned by step 1 (the mapped database user can
+   differ from the SQL login name):
+
+   ```sql
+   GRANT INSERT ON OBJECT::dbo.auth_users TO [YOUR_BACKEND_DATABASE_USER];
+   ```
+
+   This is the only additional permission signup needs beyond the existing
+   sign-in permissions. Do not grant `db_owner` or `sysadmin`. If an explicit
+   DENY still blocks INSERT, have the database administrator resolve that policy.
+4. Repeat step 1 as the backend SQL account; confirm the result is `1`.
+   Deploy/restart the updated backend and frontend using your normal deployment
+   process, then select **Create account** and register a company address.
+   SQL permission changes themselves do not require a SQL Server restart.
 
 #### User management and roles
 
@@ -317,7 +378,8 @@ this is account-level role management, not per-module permissions.
 All management APIs enforce authorization on the server. Users cannot change
 their own permissions, preventing accidental removal of the last administrator.
 Role/status changes revoke the affected account's sessions, so it must sign in
-again; disabled accounts cannot sign in. Account creation still uses the CLI.
+again; disabled accounts cannot sign in. Accounts can be created through signup
+or the CLI; only superusers can subsequently grant elevated permissions.
 The top bar displays the current session's username beside Sign out.
 
 Login creates an eight-hour server-side session with an HttpOnly, SameSite=Strict

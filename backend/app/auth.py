@@ -10,7 +10,7 @@ from uuid import uuid4
 
 import pyodbc
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.database import DatabaseSettings, connect
@@ -20,6 +20,7 @@ COOKIE_NAME = "cctv_session"
 SESSION_SECONDS = 8 * 60 * 60
 REMEMBER_ME_SECONDS = 30 * 24 * 60 * 60
 USERNAME_PATTERN = re.compile(r"[a-z0-9._-]{1,64}\Z")
+SIGNUP_USERNAME_PATTERN = re.compile(r"[a-z0-9._-]{1,48}@bestmart360\.com\Z")
 
 
 class AuthSettings(BaseSettings):
@@ -62,15 +63,19 @@ def normalize_username(username: str) -> str:
 
 def create_user(username: str, password: str) -> None:
     username = normalize_username(username)
-    if not USERNAME_PATTERN.fullmatch(username):
-        raise ValueError("Username must contain 1-64 ASCII letters, numbers, dots, underscores or hyphens.")
+    if not (USERNAME_PATTERN.fullmatch(username) or SIGNUP_USERNAME_PATTERN.fullmatch(username)):
+        raise ValueError(
+            "Username must be 1-64 ASCII letters, numbers, dots, underscores or hyphens, "
+            "or a bestmart360.com address of at most 64 characters."
+        )
     if not 12 <= len(password) <= 256:
         raise ValueError("Password must contain 12-256 characters.")
     encoded = hash_password(password)
     with closing(connect(DatabaseSettings())) as connection:
         with closing(connection.cursor()) as cursor:
             cursor.execute(
-                "INSERT INTO dbo.auth_users (id, username, password_hash) VALUES (?, ?, ?)",
+                "INSERT INTO dbo.auth_users (id, username, password_hash, is_active, is_superuser) "
+                "VALUES (?, ?, ?, 1, 0)",
                 str(uuid4()), username, encoded,
             )
 
@@ -174,6 +179,13 @@ class LoginRequest(BaseModel):
     remember_me: bool = Field(default=False, strict=True)
 
 
+class SignupRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    username: str = Field(min_length=1, max_length=64)
+    password: str = Field(min_length=12, max_length=256)
+
+
 class SessionUser(BaseModel):
     username: str
     is_superuser: bool
@@ -203,6 +215,27 @@ def require_superuser(username: str = Depends(require_user)) -> SessionUser:
 
 
 router = APIRouter(prefix="/api/auth", tags=["authentication"])
+
+
+@router.post("/signup", status_code=201)
+def signup(body: SignupRequest, request: Request, response: Response) -> dict[str, str]:
+    csrf_check(request)
+    if not SIGNUP_USERNAME_PATTERN.fullmatch(normalize_username(body.username)):
+        raise HTTPException(422, "Username must end with @bestmart360.com and contain at most 64 characters.")
+    try:
+        create_user(body.username, body.password)
+    except pyodbc.IntegrityError as error:
+        if any(re.search(r"\((2601|2627)\)", str(part)) for part in error.args):
+            raise HTTPException(409, "Username unavailable.") from None
+        logger.error("Signup storage constraint failed (%s).", type(error).__name__)
+        raise HTTPException(503, "Authentication storage unavailable.") from None
+    except (pyodbc.Error, ValidationError) as error:
+        logger.error("Signup failed due to configuration or storage (%s).", type(error).__name__)
+        raise HTTPException(503, "Authentication storage unavailable.") from None
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from None
+    response.headers["Cache-Control"] = "no-store"
+    return {"username": normalize_username(body.username)}
 
 
 @router.post("/login")
