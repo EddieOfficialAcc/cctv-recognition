@@ -5,7 +5,7 @@ can finish while the backend is offline. A renewable SQLite leader lease bounds
 concurrency across backend processes sharing the archive. Expired work resumes.
 Completed items are never resubmitted; cached model results survive SQL retries.
 """
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -48,7 +48,7 @@ class QueueSettings(BaseSettings):
         env_file=Path(__file__).resolve().parents[1] / ".env",
     )
     worker_enabled: bool = True
-    concurrency: int = Field(default=2, ge=1, le=4)
+    concurrency: int = Field(default=4, ge=1, le=4)
 
 
 class AnalysisInput(BaseModel):
@@ -550,10 +550,10 @@ class AnalysisWorker:
                                 active.add(pool.submit(process_item, self.queue, row))
                     except QueueError as error:
                         logger.error("AI worker paused: %s", error)
-                    if self.stopped.is_set():
-                        time.sleep(0.1)
+                    if active:
+                        wait(active, timeout=0.25, return_when=FIRST_COMPLETED)
                     else:
-                        self.stopped.wait(1)
+                        self.stopped.wait(0.25)
         finally:
             try:
                 self.queue.release(self.owner)

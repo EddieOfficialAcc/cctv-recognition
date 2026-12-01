@@ -16,6 +16,12 @@ COLUMNS = (
     "width, height, outcome, review_status, review_note, reviewed_at, analyzer_version, reviewed_by"
 )
 FIELD_NAMES = [column.strip() for column in COLUMNS.split(",")]
+LATEST_RECORDS = (
+    f"WITH latest_records AS (SELECT {COLUMNS}, "
+    "ROW_NUMBER() OVER (PARTITION BY shop_code, region, camera_name "
+    "ORDER BY COALESCE(captured_at, uploaded_at) DESC, uploaded_at DESC, id DESC) AS record_rank "
+    "FROM dbo.recognition_records)"
+)
 
 
 def recorder_identifier(fingerprint: bytes) -> str:
@@ -109,24 +115,26 @@ def list_records(
         if value:
             clauses.append(f"{column} = ?")
             parameters.append(value)
-    where = " WHERE " + " AND ".join(clauses) if clauses else ""
+    where = " AND " + " AND ".join(clauses) if clauses else ""
     with closing(connect(DatabaseSettings())) as connection:
         with closing(connection.cursor()) as cursor:
             summary_row = cursor.execute(
-                "SELECT COUNT(*), COALESCE(SUM(CASE WHEN outcome='flagged' THEN 1 ELSE 0 END),0), "
+                LATEST_RECORDS +
+                " SELECT COUNT(*), COALESCE(SUM(CASE WHEN outcome='flagged' THEN 1 ELSE 0 END),0), "
                 "COALESCE(SUM(CASE WHEN outcome='needs_review' THEN 1 ELSE 0 END),0), "
                 "COALESCE(SUM(CASE WHEN review_status='new' THEN 1 ELSE 0 END),0) "
-                "FROM dbo.recognition_records"
+                "FROM latest_records WHERE record_rank = 1"
             ).fetchone()
             summary = RecognitionSummary(
                 total=summary_row[0], flagged=summary_row[1],
                 needs_review=summary_row[2], unreviewed=summary_row[3],
             )
             total = cursor.execute(
-                "SELECT COUNT(*) FROM dbo.recognition_records" + where, *parameters,
+                LATEST_RECORDS + " SELECT COUNT(*) FROM latest_records WHERE record_rank = 1" + where,
+                *parameters,
             ).fetchone()[0]
             rows = cursor.execute(
-                f"SELECT {COLUMNS} FROM dbo.recognition_records{where} "
+                LATEST_RECORDS + f" SELECT {COLUMNS} FROM latest_records WHERE record_rank = 1{where} "
                 "ORDER BY uploaded_at DESC, id DESC OFFSET ? ROWS FETCH NEXT ? ROWS ONLY",
                 *parameters, (page - 1) * page_size, page_size,
             ).fetchall()

@@ -247,9 +247,9 @@ export function RecognitionWorkspace({ apiStatus, user, onLogout }: { apiStatus:
           <div className="panel-heading"><div className="section-heading"><h2 id="records-title">{t('history')}</h2>
             {data && !error && <span className="count-badge">{t('recordCount', { count: data.total.toLocaleString(language) })}</span>}</div>
             <div className="configuration-actions">
-            <button className="button secondary compact danger" disabled={loading || !!error || !data} onClick={() => { setDeleteError(null); setDeleting('all') }}>
+            {user.is_superuser && <button className="button secondary compact danger" disabled={loading || !!error || !data} onClick={() => { setDeleteError(null); setDeleting('all') }}>
               {t('deleteAllRecords')}
-            </button>
+            </button>}
             <button className="button secondary compact" disabled={loading} onClick={reload}>
               <Icon name="refresh" size={15} />{t('refresh')}
             </button>
@@ -300,8 +300,8 @@ export function RecognitionWorkspace({ apiStatus, user, onLogout }: { apiStatus:
                       {record.reviewed_by && <span className="cell-subtitle">{t('reviewSavedBy', { username: record.reviewed_by })}</span>}</td>
                     <td><div className="record-actions"><button className="row-action" aria-label={t('reviewRecord', { shop: record.shop_code || t('notProvided'), camera })} onClick={() => setSelected(record)}>
                       {t('review')}<Icon name="chevron" size={15} /></button>
-                      <button className="row-action" aria-label={t('deleteRecordLabel', { shop: record.shop_code || t('notProvided'), camera })}
-                        onClick={() => { setDeleteError(null); setDeleting(record) }}>{t('deleteRecord')}</button></div></td>
+                      {user.is_superuser && <button className="row-action" aria-label={t('deleteRecordLabel', { shop: record.shop_code || t('notProvided'), camera })}
+                        onClick={() => { setDeleteError(null); setDeleting(record) }}>{t('deleteRecord')}</button>}</div></td>
                   </tr>})}</tbody>
                 </table> :
                   <div className="empty-state"><span className="empty-icon"><Icon name={hasFilters ? 'search' : 'image'} size={29} /></span>
@@ -323,7 +323,7 @@ export function RecognitionWorkspace({ apiStatus, user, onLogout }: { apiStatus:
         </>}
       </main>
     </div>
-    {deleting && <Dialog title={t(deleting === 'all' ? 'deleteAllRecords' : 'deleteRecord')}
+    {user.is_superuser && deleting && <Dialog title={t(deleting === 'all' ? 'deleteAllRecords' : 'deleteRecord')}
       subtitle={deleting === 'all' ? t('recognitionRecords') : `${deleting.shop_code || t('notProvided')} / ${cameraLabel(deleting, t)}`}
       onClose={() => setDeleting(null)} busy={deleteBusy}>
       <div className="dialog-body" id="dialog-description">

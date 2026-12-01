@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from fastapi.responses import Response
 from pydantic import ValidationError
 
-from app.auth import require_user
+from app.auth import require_superuser, require_user
 from app import recognition_repository as repository
 from app.recognition_models import (
     RecognitionPage, RecognitionRecord, Region, ReviewHistoryPage, ReviewStatus, ReviewUpdate, VerificationEvidence,
@@ -48,12 +48,12 @@ def recognition_list(
     return repository.list_records(page, page_size, search.strip(), outcome, review_status, region)
 
 
-@router.delete("")
+@router.delete("", dependencies=[Depends(require_superuser)])
 def delete_all_recognitions() -> dict[str, int]:
     return {"deleted": delete_all_records(RecorderSettings().snapshot_dir)}
 
 
-@router.delete("/{record_id}")
+@router.delete("/{record_id}", dependencies=[Depends(require_superuser)])
 def delete_recognition(record_id: UUID) -> dict[str, int]:
     deleted = AnalysisQueue(RecorderSettings().snapshot_dir).delete_records(record_id)
     if not deleted:

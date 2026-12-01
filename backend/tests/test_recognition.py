@@ -11,7 +11,7 @@ from PIL import Image, ImageDraw
 from app.inspection import InvalidScreenshot, MAX_UPLOAD_BYTES, analyze_screenshot
 from app.vision_analysis import VisionAnalysisResult
 from app.main import app
-from app.auth import require_user
+from app.auth import SessionUser, require_superuser, require_user
 from app import recognition_repository as repository
 from app.recognition_models import RecognitionCheck, RecognitionRecord, ReviewHistoryEntry, ReviewHistoryPage, ReviewUpdate
 
@@ -136,6 +136,8 @@ class RecognitionApiTest(unittest.TestCase):
                 self.assertEqual(self.client.patch(f"/api/recognitions/{record_id}/review", json=body).status_code, 422)
 
     def test_delete_one_and_all_records_and_missing_record(self) -> None:
+        app.dependency_overrides[require_superuser] = lambda: SessionUser(username="admin", is_superuser=True)
+        self.addCleanup(app.dependency_overrides.pop, require_superuser, None)
         record_id = uuid4()
         with patch("app.recognition.AnalysisQueue") as queue, patch(
             "app.snapshot_batches.AnalysisQueue", queue,
@@ -156,6 +158,27 @@ class RecognitionApiTest(unittest.TestCase):
             response = self.client.delete("/api/recognitions")
             self.assertEqual(response.status_code, 503)
             self.assertNotIn("private", response.text)
+
+    def test_only_superusers_can_delete_one_or_all_records(self) -> None:
+        record = make_record()
+        with patch("app.auth.user_profile", return_value=SessionUser(username="test-user", is_superuser=False)), \
+                patch("app.recognition.AnalysisQueue") as queue, \
+                patch("app.recognition.delete_all_records") as delete_all, \
+                patch("app.recognition.repository.get_record", return_value=record):
+            self.assertEqual(self.client.delete(f"/api/recognitions/{record.id}").status_code, 403)
+            self.assertEqual(self.client.delete("/api/recognitions").status_code, 403)
+            self.assertEqual(self.client.get(f"/api/recognitions/{record.id}").status_code, 200)
+            queue.assert_not_called()
+            delete_all.assert_not_called()
+
+        with patch("app.auth.user_profile", return_value=SessionUser(username="test-user", is_superuser=True)), \
+                patch("app.recognition.AnalysisQueue") as queue, \
+                patch("app.recognition.delete_all_records", return_value=2) as delete_all:
+            queue.return_value.delete_records.return_value = 1
+            self.assertEqual(self.client.delete(f"/api/recognitions/{record.id}").json(), {"deleted": 1})
+            self.assertEqual(self.client.delete("/api/recognitions").json(), {"deleted": 2})
+            queue.return_value.delete_records.assert_called_once_with(record.id)
+            delete_all.assert_called_once()
 
     def test_baseline_endpoints_are_removed(self) -> None:
         record_id = uuid4()
@@ -291,7 +314,14 @@ class RecognitionRepositoryTest(unittest.TestCase):
             with patch("app.recognition_repository.connect", return_value=connection):
                 result = repository.list_records(2, 20, search, "flagged", "new", "Hong Kong")
         self.assertEqual(result.records[0], record)
+        summary_query = cursor.execute.call_args_list[0]
+        self.assertIn("ROW_NUMBER() OVER (PARTITION BY shop_code, region, camera_name", summary_query.args[0])
+        self.assertIn("ORDER BY COALESCE(captured_at, uploaded_at) DESC", summary_query.args[0])
+        self.assertIn("FROM latest_records WHERE record_rank = 1", summary_query.args[0])
+        count_query = cursor.execute.call_args_list[1]
+        self.assertIn("WHERE record_rank = 1 AND", count_query.args[0])
         query = cursor.execute.call_args_list[2]
+        self.assertIn("WHERE record_rank = 1 AND", query.args[0])
         self.assertNotIn(search, query.args[0])
         self.assertEqual(query.args[1:], (search, search, search, "flagged", "new", "Hong Kong", 20, 20))
 

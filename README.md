@@ -49,8 +49,8 @@ Use quick search in either report to filter by shop name or an exact channel
 number, together with the result filter. Numeric searches match channel numbers;
 shop-name searches use the current shop details.
 **Recognition records** provides searchable findings, evidence and operator
-review with notes. Individual records or all records can be
-permanently deleted after confirmation; delete all ignores active filters.
+review with notes. Only superusers can permanently delete individual records
+or all records after confirmation; delete all ignores active filters.
 Deletion also removes stored recognition evidence, checks, reviews, corresponding
 AI results and comparison evidence. Delete all also
 clears queued, in-progress, failed and previously orphaned AI results, even if
@@ -93,6 +93,12 @@ must be configured to start batches or enable schedules. Never commit passwords.
 Rows with missing credentials, invalid counts or missing addresses are reported
 as skipped; capture failures are reported per channel. A rejected login stops
 further attempts on that recorder.
+Capture and download run concurrently across up to four recorders by default,
+but channels on each recorder remain sequential. Set
+`SCHEDULED_INSPECTION_CAPTURE_CONCURRENCY` from 1 to 16 to tune this limit for
+the camera network. AI review defaults to four concurrent jobs; set
+`SNAPSHOT_ANALYSIS_CONCURRENCY` from 1 to 4 if the vision service needs a lower
+request rate. In dual-verification mode each job can make two concurrent requests.
 
 Use **Inspection center** to start a batch or inspect its saved results. Manual
 batches default to both brands; the capture dialog can restrict a batch to
@@ -123,7 +129,7 @@ jobs. The selection applies to one batch and does not change future schedules.
 Selected IDs are validated against that batch before any are queued.
 
 For a running batch, **Inspection center** can stop capture separately for each
-brand. The current capture and download finish; unstarted channels for that
+brand. All captures and downloads already in flight finish; unstarted channels for that
 brand are marked stopped, while the other brand continues. The selected manual
 or scheduled batch displays progress and outcome counts separately by brand.
 Stopped and interrupted items do not count as processed; older items without

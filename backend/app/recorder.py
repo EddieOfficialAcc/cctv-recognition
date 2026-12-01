@@ -11,7 +11,7 @@ from urllib.request import (
 
 from app.inspection import MAX_UPLOAD_BYTES
 from app.snapshot_storage import DEFAULT_SNAPSHOT_DIR
-from pydantic import SecretStr
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 MAX_CHANNELS = 256
@@ -28,6 +28,7 @@ class RecorderSettings(BaseSettings):
     dahau_password: SecretStr = SecretStr("")
     hikvision_password: SecretStr = SecretStr("")
     snapshot_dir: Path = DEFAULT_SNAPSHOT_DIR
+    capture_concurrency: int = Field(default=4, ge=1, le=16)
 
 
 class RecorderError(RuntimeError):

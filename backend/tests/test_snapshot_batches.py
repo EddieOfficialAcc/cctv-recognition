@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 from app import snapshot_batches as batches
-from app.auth import require_user
+from app.auth import SessionUser, require_superuser, require_user
 from app.channel_exclusions import ChannelExclusions, recorder_key
 from app.main import app
 from app.recorder import Recorder, RecorderAuthenticationError, RecorderChannelNotFoundError, RecorderError, RecorderSettings
@@ -28,7 +28,8 @@ class SnapshotBatchesTest(unittest.TestCase):
         folder = TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
-        settings = RecorderSettings(_env_file=None, snapshot_dir=self.root, dahau_password="test-only")
+        settings = RecorderSettings(_env_file=None, snapshot_dir=self.root, dahau_password="test-only",
+                                    capture_concurrency=1)
         for target, value in (
             ("RecorderSettings", settings),
             ("_acquire_lock", MagicMock()),
@@ -39,6 +40,8 @@ class SnapshotBatchesTest(unittest.TestCase):
             setattr(self, target, mock.start())
         app.dependency_overrides[require_user] = lambda: "operator"
         self.addCleanup(app.dependency_overrides.pop, require_user, None)
+        app.dependency_overrides[require_superuser] = lambda: SessionUser(username="admin", is_superuser=True)
+        self.addCleanup(app.dependency_overrides.pop, require_superuser, None)
         image = BytesIO()
         Image.new("RGB", (4, 3)).save(image, format="PNG")
         self.image = image.getvalue()
@@ -301,6 +304,42 @@ class SnapshotBatchesTest(unittest.TestCase):
                 self.assertEqual(result.items[0].status, "completed")
                 self.assertEqual(result.summary().stopped, 4 - len(expected))
 
+    def test_parallel_recorders_stop_only_unstarted_channels(self) -> None:
+        self.RecorderSettings.return_value.capture_concurrency = 2
+        self._eligible_recorders.return_value = [
+            ("001", "Hong Kong", "192.0.2.1:81", 2, "DAHAU", "admin", "test-only"),
+            ("002", "Hong Kong", "192.0.2.2:81", 2, "HIKVISION", "admin", "test-only"),
+        ]
+        entered = {"DAHAU": Event(), "HIKVISION": Event()}
+        release = Event()
+        calls = []
+
+        def capture(recorder, channel):
+            calls.append((recorder.brand, channel))
+            if channel == 1:
+                entered[recorder.brand].set()
+                if not release.wait(5):
+                    raise TimeoutError("Test did not release capture.")
+            return self.image
+
+        report, recorders = batches._plan_batch("test-only", self.root)
+        batches._write_report(self.root, report)
+        with patch("app.recorder.Recorder.snapshot", new=capture), ThreadPoolExecutor() as pool:
+            future = pool.submit(batches._capture_batch, self.root, report, recorders, MagicMock())
+            try:
+                self.assertTrue(entered["DAHAU"].wait(5))
+                self.assertTrue(entered["HIKVISION"].wait(5))
+                self.assertEqual([item.status for item in batches._read_report(self.root, report.id).items],
+                                 ["capturing", "pending", "capturing", "pending"])
+                AnalysisQueue(self.root).request_capture_stop(report.id, "DAHAU")
+            finally:
+                release.set()
+            future.result(timeout=5)
+        result = batches._read_report(self.root, report.id)
+        self.assertEqual([item.status for item in result.items],
+                         ["completed", "stopped", "completed", "completed"])
+        self.assertCountEqual(calls, [("DAHAU", 1), ("HIKVISION", 1), ("HIKVISION", 2)])
+
     def test_auth_failure_does_not_retry_rejected_recorder_and_continues_next(self) -> None:
         self._eligible_recorders.return_value.append(("002", "Macau", "192.0.2.2", 1))
         with TestClient(app) as client, patch(
@@ -312,6 +351,32 @@ class SnapshotBatchesTest(unittest.TestCase):
         self.assertEqual(snapshot.call_args_list, [call(1), call(1)])
         self.assertEqual([item["status"] for item in items], ["failed", "failed", "failed", "completed"])
         self.assertIn("Not attempted", items[1]["message"])
+
+    def test_parallel_auth_failure_does_not_retry_its_recorder(self) -> None:
+        self.RecorderSettings.return_value.capture_concurrency = 2
+        self._eligible_recorders.return_value = [
+            ("001", "Hong Kong", "192.0.2.1:81", 2),
+            ("002", "Hong Kong", "192.0.2.2:81", 2),
+        ]
+        calls = []
+
+        def capture(recorder, channel):
+            calls.append((recorder.base, channel))
+            if recorder.base.endswith("192.0.2.1:81"):
+                raise RecorderAuthenticationError("Recorder authentication failed.")
+            return self.image
+
+        report, recorders = batches._plan_batch("test-only", self.root)
+        batches._write_report(self.root, report)
+        with patch("app.recorder.Recorder.snapshot", new=capture):
+            batches._capture_batch(self.root, report, recorders, MagicMock())
+        result = batches._read_report(self.root, report.id)
+        self.assertEqual([item.status for item in result.items],
+                         ["failed", "failed", "completed", "completed"])
+        self.assertIn("Not attempted", result.items[1].message)
+        self.assertCountEqual(calls, [
+            (recorders[1].base, 1), (recorders[2].base, 1), (recorders[2].base, 2),
+        ])
 
     def test_batch_captures_dahua_and_hikvision_with_their_own_credentials(self) -> None:
         self._eligible_recorders.return_value = [

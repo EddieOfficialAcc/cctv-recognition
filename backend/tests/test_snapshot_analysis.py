@@ -17,7 +17,7 @@ from PIL import Image
 import pyodbc
 
 from app import snapshot_analysis as analysis, snapshot_batches as batches, scheduled_inspection as scheduled
-from app.auth import require_user
+from app.auth import SessionUser, require_superuser, require_user
 from app.inspection import ScreenshotAnalysis, analyze_screenshot as real_analyze_screenshot
 from app.main import app
 from app.recognition_models import RecognitionCheck
@@ -328,6 +328,8 @@ class SnapshotAnalysisTest(unittest.TestCase):
         self.assertEqual(self.queue.page(self.source, status="completed").total, 1)
 
     def test_deleting_one_and_all_removes_corresponding_jobs_and_comparisons(self):
+        app.dependency_overrides[require_superuser] = lambda: SessionUser(username="admin", is_superuser=True)
+        self.addCleanup(app.dependency_overrides.pop, require_superuser, None)
         first, first_path = self.enqueue()
         self.queue.register_capture(first, first_path, "ab" * 32, 1, self.captured)
         self.process()
@@ -356,6 +358,8 @@ class SnapshotAnalysisTest(unittest.TestCase):
             self.assertTrue(first_path.is_file())
 
     def test_delete_failure_keeps_ai_results(self):
+        app.dependency_overrides[require_superuser] = lambda: SessionUser(username="admin", is_superuser=True)
+        self.addCleanup(app.dependency_overrides.pop, require_superuser, None)
         self.enqueue()
         self.process()
         settings = RecorderSettings(_env_file=None, snapshot_dir=self.root, dahau_password="test-only")
@@ -370,6 +374,8 @@ class SnapshotAnalysisTest(unittest.TestCase):
         self.assertEqual(self.queue.page(self.source).summary.completed, 1)
 
     def test_deletion_cancels_inflight_job_even_if_same_snapshot_is_requeued(self):
+        app.dependency_overrides[require_superuser] = lambda: SessionUser(username="admin", is_superuser=True)
+        self.addCleanup(app.dependency_overrides.pop, require_superuser, None)
         item_id, path = self.enqueue()
         entered, release = Event(), Event()
         def analyze(*args, **kwargs):
@@ -527,6 +533,43 @@ class SnapshotAnalysisTest(unittest.TestCase):
                 second.stop()
         self.assertEqual((maximum, count), (2, 4))
         self.assertEqual(self.queue.page(self.source).summary.completed, 4)
+
+    def test_worker_starts_next_review_promptly_when_slot_frees(self):
+        self.enqueue()
+        self.enqueue()
+        self.queue.release(self.owner)
+        first_started, release, waiting, second_started = Event(), Event(), Event(), Event()
+        calls = 0
+        real_wait = analysis.wait
+
+        def model(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                first_started.set()
+                if not release.wait(5):
+                    raise TimeoutError("Test did not release model.")
+            else:
+                second_started.set()
+            return self.result
+
+        def observing_wait(*args, **kwargs):
+            waiting.set()
+            return real_wait(*args, **kwargs)
+
+        self.analyze_screenshot.side_effect = model
+        worker = analysis.AnalysisWorker(self.root, 1)
+        with patch("app.snapshot_analysis.wait", side_effect=observing_wait):
+            worker.start()
+            try:
+                self.assertTrue(first_started.wait(5))
+                self.assertTrue(waiting.wait(5))
+                release.set()
+                self.assertTrue(second_started.wait(0.8))
+            finally:
+                release.set()
+                worker.stop()
+        self.assertEqual(self.queue.page(self.source).summary.completed, 2)
 
     def test_stopping_worker_drains_inflight_without_starting_queued_reviews(self):
         for _ in range(4):

@@ -4,6 +4,8 @@ Reports live at <snapshot_dir>/batches/<batch UUID>/report.json; JPEGs are below
 that folder, grouped by Hong Kong date and recorder index. A SQL session lock
 serializes backend instances and permits interrupted-job recovery after restart.
 """
+from collections import deque
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from contextlib import closing, contextmanager
 from datetime import datetime
 import logging
@@ -322,6 +324,11 @@ def _failure_reason(error: Exception) -> str:
     return f"Unexpected batch processing error ({type(error).__name__}). Check backend logs."
 
 
+def _download_snapshot(recorder: Recorder, channel: int) -> tuple[bytes, datetime]:
+    image = recorder.snapshot(channel)
+    return image, _utc_now()
+
+
 def _capture_batch(root: Path, report: BatchReport, recorders: dict[int, Recorder], connection,
                    *, stopped: Event | None = None) -> None:
     try:
@@ -331,63 +338,89 @@ def _capture_batch(root: Path, report: BatchReport, recorders: dict[int, Recorde
         not_found: dict[int, set[int]] = {}
         rejected: set[int] = set()
         applied_stops: set[str] = set()
+        pending_by_recorder: dict[int, deque[Item]] = {}
         for item in report.items:
-            if item.status != "pending":
-                continue
-            if stopped is not None and stopped.is_set():
-                raise CaptureStoppedError()
-            stop_brands = queue.capture_stops_at_boundary(report.id) - applied_stops
-            changed = False
-            if stop_brands:
-                for pending in report.items:
-                    if pending.status != "pending":
+            if item.status == "pending":
+                pending_by_recorder.setdefault(item.recorder_index, deque()).append(item)
+        ready = deque(pending_by_recorder)
+        active: dict[Future[tuple[bytes, datetime]], Item] = {}
+        concurrency = RecorderSettings().capture_concurrency
+        with ThreadPoolExecutor(max_workers=concurrency, thread_name_prefix="snapshot") as pool:
+            while ready or active:
+                stopping = stopped is not None and stopped.is_set()
+                while ready and len(active) < concurrency and not stopping:
+                    stop_brands = queue.capture_stops_at_boundary(report.id) - applied_stops
+                    if stop_brands:
+                        for pending in report.items:
+                            if pending.status != "pending":
+                                continue
+                            brand = report.recorder_brands.get(
+                                pending.recorder_index, recorders[pending.recorder_index].brand,
+                            )
+                            if brand in stop_brands:
+                                pending.status = "stopped"
+                                pending.message = "Capture stopped by user. Start a new batch to capture this channel."
+                        applied_stops.update(stop_brands)
+                        _write_report(root, report)
+                    index = ready.popleft()
+                    items = pending_by_recorder[index]
+                    while items and items[0].status != "pending":
+                        items.popleft()
+                    if not items:
                         continue
-                    brand = report.recorder_brands.get(pending.recorder_index, recorders[pending.recorder_index].brand)
-                    if brand in stop_brands:
-                        pending.status = "stopped"
-                        pending.message = "Capture stopped by user. Start a new batch to capture this channel."
-                        changed = True
-                applied_stops.update(stop_brands)
-            if changed:
-                _write_report(root, report)
-            if item.status == "stopped":
-                continue
-            with closing(connection.cursor()) as cursor:
-                cursor.execute("SELECT 1").fetchone()
-            if item.recorder_index in rejected:
-                item.status = "failed"
-                item.message = "Not attempted: recorder authentication failed on a previous channel."
-            else:
-                item.status = "capturing"
-                _write_report(root, report)
-                try:
-                    image = prepare_screenshot(recorders[item.recorder_index].snapshot(item.channel))
-                    present.setdefault(item.recorder_index, set()).add(item.channel)
-                    item.captured_at = _utc_now()
-                    save_snapshot(_directory(root, report.id), report.started_at.astimezone(HONG_KONG).date(),
-                                  str(item.recorder_index), item.channel, image)
-                    item.has_evidence = True
-                    item.status = "completed"
-                except (RecorderError, InvalidScreenshot, SnapshotStorageError) as error:
-                    if isinstance(error, RecorderAuthenticationError):
-                        rejected.add(item.recorder_index)
-                    if isinstance(error, RecorderChannelNotFoundError):
-                        not_found.setdefault(item.recorder_index, set()).add(item.channel)
-                    item.status = "failed"
-                    item.message = str(error)[:1000]
-            _write_report(root, report)
-            if item.has_evidence and item.captured_at:
-                queue.register_capture(
-                    item.id, _evidence_path(root, report, item),
-                    report.recorder_keys[item.recorder_index], item.channel, item.captured_at,
-                )
-            if report.auto_analyze and item.has_evidence:
-                try:
-                    _enqueue_item(root, report, item)
-                except QueueError as error:
-                    report.analysis_error = str(error)
-                    logger.error("Snapshot saved but AI enqueue failed for %s: %s", item.id, error)
+                    item = items.popleft()
+                    with closing(connection.cursor()) as cursor:
+                        cursor.execute("SELECT 1").fetchone()
+                    if index in rejected:
+                        item.status = "failed"
+                        item.message = "Not attempted: recorder authentication failed on a previous channel."
+                        _write_report(root, report)
+                        if items:
+                            ready.append(index)
+                        continue
+                    item.status = "capturing"
                     _write_report(root, report)
+                    active[pool.submit(_download_snapshot, recorders[index], item.channel)] = item
+                    stopping = stopped is not None and stopped.is_set()
+                if not active:
+                    if stopping:
+                        raise CaptureStoppedError()
+                    continue
+                completed, _ = wait(active, timeout=0.2, return_when=FIRST_COMPLETED)
+                for future in completed:
+                    item = active.pop(future)
+                    index = item.recorder_index
+                    try:
+                        content, captured_at = future.result()
+                        image = prepare_screenshot(content)
+                        present.setdefault(index, set()).add(item.channel)
+                        item.captured_at = captured_at
+                        save_snapshot(_directory(root, report.id), report.started_at.astimezone(HONG_KONG).date(),
+                                      str(index), item.channel, image)
+                        item.has_evidence = True
+                        item.status = "completed"
+                    except (RecorderError, InvalidScreenshot, SnapshotStorageError) as error:
+                        if isinstance(error, RecorderAuthenticationError):
+                            rejected.add(index)
+                        if isinstance(error, RecorderChannelNotFoundError):
+                            not_found.setdefault(index, set()).add(item.channel)
+                        item.status = "failed"
+                        item.message = str(error)[:1000]
+                    _write_report(root, report)
+                    if item.has_evidence and item.captured_at:
+                        queue.register_capture(
+                            item.id, _evidence_path(root, report, item),
+                            report.recorder_keys[index], item.channel, item.captured_at,
+                        )
+                    if report.auto_analyze and item.has_evidence:
+                        try:
+                            _enqueue_item(root, report, item)
+                        except QueueError as error:
+                            report.analysis_error = str(error)
+                            logger.error("Snapshot saved but AI enqueue failed for %s: %s", item.id, error)
+                            _write_report(root, report)
+                    if pending_by_recorder[index]:
+                        ready.append(index)
         for index, key in report.recorder_keys.items():
             exclusions.record_results(
                 key, present.get(index, set()), not_found.get(index, set()), recheck=report.recheck_skipped,
