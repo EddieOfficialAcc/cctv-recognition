@@ -20,7 +20,7 @@ from app.channel_exclusions import ChannelExclusions, recorder_key
 from app.main import app
 from app.recorder import Recorder, RecorderAuthenticationError, RecorderChannelNotFoundError, RecorderError, RecorderSettings
 from app import scheduled_inspection as worker
-from app.snapshot_storage import SnapshotStorageError
+from app.snapshot_storage import SnapshotCapacityError, SnapshotStorageError, save_snapshot
 from app.snapshot_analysis import AnalysisQueue
 
 
@@ -84,6 +84,36 @@ class SnapshotBatchesTest(unittest.TestCase):
             self.assertEqual(snapshot.call_args_list, [call(1), call(2), call(3)] * 2)
         self.assertEqual(len(list(self.root.rglob("*.jpeg"))), 4)
         self.assertEqual(len(list(self.root.rglob("report.json"))), 2)
+
+    def test_batch_interrupts_remaining_captures_when_storage_reserve_is_reached(self) -> None:
+        def save_once(*args):
+            if save_once.count:
+                raise SnapshotCapacityError("Snapshot capture stopped: storage is below the free-space reserve.")
+            save_once.count += 1
+            return save_snapshot(*args)
+        save_once.count = 0
+        with TestClient(app) as client, patch(
+            "app.snapshot_batches.Recorder.snapshot", return_value=self.image,
+        ) as capture, patch("app.snapshot_batches.save_snapshot", side_effect=save_once):
+            batch_id = client.post("/api/snapshot-batches").json()["id"]
+            report = client.get(f"/api/snapshot-batches/{batch_id}/report").json()
+            self.assertEqual(report["status"], "interrupted")
+            self.assertIn("free-space reserve", report["error"])
+            self.assertEqual([item["status"] for item in report["items"]], ["completed", "interrupted", "interrupted"])
+            self.assertEqual(capture.call_count, 2)
+            evidence = client.get(f"/api/snapshot-batches/{batch_id}/items/{report['items'][0]['id']}/evidence")
+            self.assertEqual(evidence.status_code, 200)
+
+    def test_batch_rejects_start_when_storage_reserve_is_reached(self) -> None:
+        with TestClient(app) as client, patch(
+            "app.snapshot_batches.ensure_snapshot_capacity",
+            side_effect=SnapshotCapacityError("Snapshot capture stopped: storage is below the free-space reserve."),
+        ):
+            response = client.post("/api/snapshot-batches")
+            self.assertEqual(response.status_code, 503)
+            self.assertIn("free-space reserve", response.json()["detail"])
+            self._acquire_lock.assert_not_called()
+            self.assertFalse((self.root / "batches").exists())
 
     def test_delete_all_recognitions_also_removes_capture_only_batches_persistently(self) -> None:
         settings = self.RecorderSettings.return_value

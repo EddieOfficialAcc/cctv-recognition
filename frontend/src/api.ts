@@ -4,7 +4,7 @@ export type CheckStatus = 'pass' | 'flagged' | 'not_assessed'
 export type Outcome = 'flagged' | 'needs_review'
 export type Region = 'Hong Kong' | 'Macau'
 
-export type ErrorCode = 'usersForbidden' | 'usersSelfChange' | 'visionConflict' | 'rulesConflictError' | 'rulesValidationError' | 'rulesStorageError' | 'scheduleConflictError' | 'scheduleValidationError' | 'aiConfigurationError' | 'aiStorageError' | 'batchStorageError' | 'batchExclusionAmbiguous' | 'batchAlreadyRunning' | 'batchNoRecorders' | 'batchNoCaptureChannels' | 'batchStopConflict' | 'snapshotConfigurationError' | 'requestError' | 'storageError' | 'analysisError' | 'validationError' | 'notFoundError' |
+export type ErrorCode = 'storageCapacityError' | 'storageStatusError' | 'usersForbidden' | 'usersSelfChange' | 'visionConflict' | 'rulesConflictError' | 'rulesValidationError' | 'rulesStorageError' | 'scheduleConflictError' | 'scheduleValidationError' | 'aiConfigurationError' | 'aiStorageError' | 'batchStorageError' | 'batchExclusionAmbiguous' | 'batchAlreadyRunning' | 'batchNoRecorders' | 'batchNoCaptureChannels' | 'batchStopConflict' | 'snapshotConfigurationError' | 'requestError' | 'storageError' | 'analysisError' | 'validationError' | 'notFoundError' |
   'responseError' | 'fileTypeError' | 'fileSizeError' | 'imageCorruptError' | 'resolutionError' | 'animatedError' | 'deleteCaptureActive'
 
 export class ApiError extends Error {
@@ -60,6 +60,22 @@ export interface RecognitionPage {
   page: number
   page_size: number
   summary: { total: number; flagged: number; needs_review: number }
+}
+
+export interface StorageCapacity {
+  total_bytes: number
+  free_bytes: number
+  reserve_bytes: number
+  warning_bytes: number
+  status: 'healthy' | 'warning' | 'critical'
+}
+
+export interface StorageStatus extends StorageCapacity {
+  archive_bytes: number
+  batch_bytes: number
+  manual_bytes: number
+  other_bytes: number
+  file_count: number
 }
 
 export interface CameraConfiguration {
@@ -334,6 +350,8 @@ async function request<T>(
       response.status === 413 ? 'fileSizeError' :
       response.status === 422 ? 'validationError' : 'requestError'
     if (message === 'Manual snapshot capture is not configured.') code = 'snapshotConfigurationError'
+    if (message === 'Snapshot capture stopped: storage is below the free-space reserve.') code = 'storageCapacityError'
+    if (url.startsWith('/api/storage') && response.status === 503) code = 'storageStatusError'
     if (url.startsWith('/api/users')) {
       if (response.status === 403) code = 'usersForbidden'
       if (response.status === 409) code = 'usersSelfChange'
@@ -375,6 +393,22 @@ async function request<T>(
 
 export function fetchRecords(params: URLSearchParams, signal: AbortSignal) {
   return request(`/api/recognitions?${params}`, isPage, { signal })
+}
+
+function isStorageCapacity(value: unknown): value is StorageCapacity {
+  return isObject(value) && ['total_bytes', 'free_bytes', 'reserve_bytes', 'warning_bytes'].every(key =>
+      typeof value[key] === 'number' && Number.isSafeInteger(value[key]) && value[key] >= 0) &&
+    (value.status === 'healthy' || value.status === 'warning' || value.status === 'critical')
+}
+
+export function fetchStorageCapacity(signal: AbortSignal) {
+  return request('/api/storage/capacity', isStorageCapacity, { signal })
+}
+
+export function fetchStorageStatus(signal: AbortSignal) {
+  return request('/api/storage', (value): value is StorageStatus => isStorageCapacity(value) && isObject(value) &&
+    ['archive_bytes', 'batch_bytes', 'manual_bytes', 'other_bytes', 'file_count'].every(key =>
+      typeof value[key] === 'number' && Number.isSafeInteger(value[key]) && value[key] >= 0), { signal })
 }
 
 export function deleteRecords(id?: string) {

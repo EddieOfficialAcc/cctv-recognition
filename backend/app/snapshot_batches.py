@@ -31,7 +31,7 @@ from app.recorder import (
     RecorderError, RecorderSettings, _address,
 )
 from app.scheduled_inspection import HONG_KONG, _eligible_recorders, _utc_now
-from app.snapshot_storage import SnapshotStorageError, save_snapshot
+from app.snapshot_storage import SnapshotCapacityError, SnapshotStorageError, ensure_snapshot_capacity, save_snapshot
 from app.snapshot_analysis import AnalysisPage, AnalysisQueue, CaptureForAnalysis, QueueError
 from app.snapshot_analysis_api import require_vision
 
@@ -314,6 +314,8 @@ class CaptureStoppedError(RuntimeError):
 def _failure_reason(error: Exception) -> str:
     if isinstance(error, CaptureStoppedError):
         return "Backend stopped before scheduled capture completed. Saved snapshots and AI jobs are retained."
+    if isinstance(error, SnapshotStorageError):
+        return str(error)
     if isinstance(error, OSError):
         windows_code = getattr(error, "winerror", None)
         code = f"Windows error {windows_code}" if windows_code is not None else f"OS error {error.errno}"
@@ -399,6 +401,8 @@ def _capture_batch(root: Path, report: BatchReport, recorders: dict[int, Recorde
                                       str(index), item.channel, image)
                         item.has_evidence = True
                         item.status = "completed"
+                    except SnapshotCapacityError:
+                        raise
                     except (RecorderError, InvalidScreenshot, SnapshotStorageError) as error:
                         if isinstance(error, RecorderAuthenticationError):
                             rejected.add(index)
@@ -460,6 +464,10 @@ def start_batch(background: BackgroundTasks, recheck_skipped: bool = False,
         raise HTTPException(503, "Manual snapshot capture is not configured.")
     if capture_limit is not None:
         require_vision()
+    try:
+        ensure_snapshot_capacity(settings.snapshot_dir)
+    except SnapshotStorageError as error:
+        raise HTTPException(503, str(error)) from None
     auto_analyze = capture_limit is not None or AnalysisQueue(settings.snapshot_dir).auto_analyze()
     connection = _acquire_lock()
     if connection is None:

@@ -165,6 +165,33 @@ The workbook is not automatically imported. Check network access, credentials,
 camera compatibility, archive permissions and storage capacity before enabling
 capture. HTTP does not encrypt snapshots; use a trusted network. API login
 success does not guarantee that every recorder or channel supports snapshots.
+
+### Storage management
+
+**Storage management** shows the snapshot filesystem's total and available space,
+the archive's logical file sizes and a breakdown of batches, single-camera
+captures and other files (including local SQLite databases). Refresh the page to
+update the figures. While users are signed in, a lightweight filesystem check
+also runs once per minute and displays warnings throughout the application.
+SQL Server data, backups, other filesystems and other
+applications are not included in the archive breakdown.
+
+Snapshot writes stop when they would leave at most the free-space reserve:
+the greater of 1 GiB or 5% of the snapshot filesystem by default. Batch captures
+are interrupted at that point; saved evidence remains available in Inspection
+center and Recognition records. A warning appears in Storage management when
+available space falls to 10% or the reserve, whichever is greater. Set
+`SNAPSHOT_STORAGE_RESERVE_BYTES`, `SNAPSHOT_STORAGE_RESERVE_PERCENT` and
+`SNAPSHOT_STORAGE_WARNING_PERCENT` in the backend environment to adjust these
+thresholds; use the same settings for the optional inspection worker. Restart
+the services after changes. No snapshots or records are automatically deleted
+or moved to external storage.
+
+This is a best-effort snapshot write safeguard, not a filesystem quota: other
+processes, concurrent writes, databases, reports and backups can still consume
+space between checks. Use filesystem or host monitoring and sufficient reserved
+capacity, and monitor SQL Server storage separately. Plan retention and verified
+backups before removing evidence.
 Restrict the archive and confirm that sending images to the vision service is
 approved. No new SQL tables are required specifically for Hikvision capture.
 

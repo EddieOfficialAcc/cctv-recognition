@@ -13,7 +13,7 @@ from app.auth import require_user
 from app.database import DatabaseSettings, connect
 from app.inspection import InvalidScreenshot, prepare_screenshot
 from app.recorder import MAX_CHANNELS, Recorder, RecorderError, RecorderSettings
-from app.snapshot_storage import SnapshotStorageError, save_snapshot
+from app.snapshot_storage import SnapshotCapacityError, SnapshotStorageError, save_snapshot
 
 logger = logging.getLogger(__name__)
 manual_capture_lock = Lock()
@@ -161,6 +161,9 @@ def capture_snapshot(selection: SnapshotRequest) -> Response:
         day = datetime.now(timezone(timedelta(hours=8))).date()
         try:
             save_snapshot(settings.snapshot_dir / "manual", day, capture_id, selection.channel, image)
+        except SnapshotCapacityError as error:
+            logger.warning("Manual snapshot not saved: storage reserve reached.")
+            raise HTTPException(503, str(error)) from None
         except SnapshotStorageError:
             logger.error("Manual snapshot archive write failed.")
             raise HTTPException(503, "Snapshot captured but could not be saved to the local archive.") from None

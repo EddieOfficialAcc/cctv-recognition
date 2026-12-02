@@ -1,16 +1,126 @@
 from datetime import date
 import logging
+import os
 from pathlib import Path
 import shutil
+import stat
 from tempfile import NamedTemporaryFile
+from typing import Literal
 from uuid import UUID
+
+from pydantic import BaseModel, Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
 logger = logging.getLogger(__name__)
 DEFAULT_SNAPSHOT_DIR = Path(__file__).resolve().parents[2] / "camera-snapshots"
+GIB = 1024 ** 3
 
 
 class SnapshotStorageError(RuntimeError):
     pass
+
+
+class SnapshotCapacityError(SnapshotStorageError):
+    pass
+
+
+class StorageSettings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_prefix="SNAPSHOT_STORAGE_",
+        env_file=Path(__file__).resolve().parents[1] / ".env",
+        extra="ignore",
+    )
+
+    reserve_bytes: int = Field(default=GIB, ge=0)
+    reserve_percent: int = Field(default=5, ge=0, le=99)
+    warning_percent: int = Field(default=10, ge=1, le=100)
+
+
+class StorageCapacity(BaseModel):
+    total_bytes: int
+    free_bytes: int
+    reserve_bytes: int
+    warning_bytes: int
+    status: Literal["healthy", "warning", "critical"]
+
+
+class StorageStatus(StorageCapacity):
+    archive_bytes: int
+    batch_bytes: int
+    manual_bytes: int
+    other_bytes: int
+    file_count: int
+
+
+def _disk_usage(root: Path):
+    path = root.resolve()
+    while True:
+        try:
+            path.stat()
+            break
+        except FileNotFoundError:
+            if path == path.parent:
+                raise
+            path = path.parent
+    return shutil.disk_usage(path)
+
+
+def _limits(total: int, settings: StorageSettings) -> tuple[int, int]:
+    reserve = max(settings.reserve_bytes, (total * settings.reserve_percent + 99) // 100)
+    warning = max(reserve, (total * settings.warning_percent + 99) // 100)
+    return reserve, warning
+
+
+def ensure_snapshot_capacity(root: Path, size: int = 0) -> None:
+    try:
+        usage = _disk_usage(root)
+        reserve, _ = _limits(usage.total, StorageSettings())
+    except (OSError, ValueError) as error:
+        logger.error("Snapshot disk capacity check failed (%s).", type(error).__name__)
+        raise SnapshotStorageError("Could not check snapshot storage capacity.") from None
+    if usage.free - size <= reserve:
+        raise SnapshotCapacityError("Snapshot capture stopped: storage is below the free-space reserve.")
+
+
+def storage_capacity(root: Path) -> StorageCapacity:
+    usage = _disk_usage(root)
+    reserve, warning = _limits(usage.total, StorageSettings())
+    return StorageCapacity(
+        total_bytes=usage.total, free_bytes=usage.free, reserve_bytes=reserve, warning_bytes=warning,
+        status="critical" if usage.free <= reserve else "warning" if usage.free <= warning else "healthy",
+    )
+
+
+def storage_status(root: Path) -> StorageStatus:
+    capacity = storage_capacity(root)
+    sizes = {"batches": 0, "manual": 0, "other": 0}
+    count = 0
+
+    def scan_error(error: OSError) -> None:
+        raise error
+
+    try:
+        root_mode = root.stat().st_mode
+    except FileNotFoundError:
+        root_mode = None
+    if root_mode is not None:
+        if not stat.S_ISDIR(root_mode):
+            raise NotADirectoryError("Snapshot archive is not a directory.")
+        for directory, folders, files in os.walk(root, followlinks=False, onerror=scan_error):
+            folders[:] = [name for name in folders if not (Path(directory) / name).is_symlink()]
+            for name in files:
+                path = Path(directory) / name
+                if path.is_symlink():
+                    continue
+                relative = path.relative_to(root)
+                category = relative.parts[0] if relative.parts[0] in ("batches", "manual") else "other"
+                sizes[category] += path.stat().st_size
+                count += 1
+    return StorageStatus(
+        **capacity.model_dump(),
+        archive_bytes=sum(sizes.values()), batch_bytes=sizes["batches"], manual_bytes=sizes["manual"],
+        other_bytes=sizes["other"], file_count=count,
+    )
 
 
 def delete_batch_archives(root: Path) -> None:
@@ -31,6 +141,7 @@ def save_snapshot(root: Path, run_date: date, capture_id: str, channel: int, evi
     destination = directory / f"channel-{channel:03d}.jpeg"
     temporary = None
     try:
+        ensure_snapshot_capacity(root, len(evidence))
         directory.mkdir(parents=True, exist_ok=True)
         with NamedTemporaryFile(dir=directory, suffix=".tmp", delete=False) as output:
             temporary = Path(output.name)

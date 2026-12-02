@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import {
-  authRequest, categoryKeys, checkKeys, deleteRecords, fetchRecords, regionKeys,
-  type RecognitionPage, type RecognitionRecord, type SessionUser,
+  authRequest, categoryKeys, checkKeys, deleteRecords, fetchRecords, fetchStorageCapacity, regionKeys,
+  type RecognitionPage, type RecognitionRecord, type SessionUser, type StorageCapacity,
 } from './api'
 import { EvidenceImage } from './components/EvidenceImage'
 import { Dialog } from './components/Dialog'
@@ -21,12 +21,13 @@ import { shopKey, useReportShops } from './reportShops'
 import { ReportShopNotice } from './components/ReportShopDetails'
 import { cameraLabel } from './recordCamera'
 import { ComparisonBoard } from './components/ComparisonBoard'
+import { StorageManagement } from './components/StorageManagement'
 
 const viewLabels = {
   overview: 'monitoringOverview', rules: 'checkingRules',
   records: 'recognitionRecords', configuration: 'cameraConfiguration',
   reports: 'inspectionReports', worker: 'snapshotWorker', vision: 'visionSettings', users: 'userManagement',
-  compare: 'comparisonBoard',
+  compare: 'comparisonBoard', storage: 'storageManagement',
 } as const
 
 export function RecognitionWorkspace({ apiStatus, user, onLogout }: { apiStatus: string; user: SessionUser; onLogout: () => void }) {
@@ -45,6 +46,8 @@ export function RecognitionWorkspace({ apiStatus, user, onLogout }: { apiStatus:
   const [deleteError, setDeleteError] = useState<Error | null>(null)
   const [deleteNotice, setDeleteNotice] = useState<number | null>(null)
   const [logoutError, setLogoutError] = useState(false)
+  const [capacity, setCapacity] = useState<StorageCapacity | null>(null)
+  const [capacityError, setCapacityError] = useState(false)
   const [view, setView] = useState<keyof typeof viewLabels>('overview')
   const shopDetails = useReportShops(view === 'records' || selected !== null)
   const [reportBatch, setReportBatch] = useState<string | undefined>()
@@ -60,6 +63,26 @@ export function RecognitionWorkspace({ apiStatus, user, onLogout }: { apiStatus:
   useEffect(() => {
     document.title = `${pageTitle} | RetailVision`
   }, [pageTitle])
+
+  useEffect(() => {
+    const controller = new AbortController()
+    let timer: ReturnType<typeof setTimeout>
+    async function checkCapacity() {
+      try {
+        const result = await fetchStorageCapacity(controller.signal)
+        if (!controller.signal.aborted) { setCapacity(result); setCapacityError(false) }
+      } catch (cause) {
+        if (!controller.signal.aborted) {
+          console.error('Storage capacity check failed:', cause)
+          setCapacity(null); setCapacityError(true)
+        }
+      } finally {
+        if (!controller.signal.aborted) timer = setTimeout(() => { void checkCapacity() }, 60000)
+      }
+    }
+    void checkCapacity()
+    return () => { controller.abort(); clearTimeout(timer) }
+  }, [])
 
   function openReports(batch?: string, tab: 'snapshots' | 'capture' | 'analysis' = 'snapshots') {
     setReportBatch(batch)
@@ -164,7 +187,7 @@ export function RecognitionWorkspace({ apiStatus, user, onLogout }: { apiStatus:
       <nav aria-label={t('mainNavigation')}>
         {([
           ['overview', 'grid'], ['compare', 'shield'], ['reports', 'file'], ['records', 'shield'],
-          ['rules', 'sliders'], ['configuration', 'camera'], ['worker', 'clock'], ['vision', 'sliders'], ['users', 'shield'],
+          ['rules', 'sliders'], ['configuration', 'camera'], ['worker', 'clock'], ['storage', 'image'], ['vision', 'sliders'], ['users', 'shield'],
         ] as const).filter(([item]) => (item !== 'rules' && item !== 'users' && item !== 'vision') || user.is_superuser).map(([item, icon]) => <a key={item} className={`nav-item${view === item ? ' active' : ''}`} href="#main-content"
           aria-current={view === item ? 'page' : undefined} title={t(viewLabels[item])}
           onClick={() => {
@@ -221,11 +244,17 @@ export function RecognitionWorkspace({ apiStatus, user, onLogout }: { apiStatus:
       <main id="main-content" className={view === 'records' ? 'records-main' : undefined}>
         {logoutError && <div className="error-message language-warning" role="alert">{t('loginLogoutError')}</div>}
         {storageError && <div className="error-message language-warning" role="alert">{t('languageStorageError')}</div>}
+        {(capacityError || (capacity && capacity.status !== 'healthy')) && <div className="coverage-banner" role="alert">
+          <Icon name="alert" size={20} /><div><strong>{t(capacityError ? 'storageStatusError' : capacity?.status === 'critical' ? 'storageCritical' : 'storageWarning')}</strong>
+            <p>{t(capacityError ? 'storageMonitoringError' : capacity?.status === 'critical' ? 'storageCriticalHint' : 'storageWarningHint')}</p>
+            {view !== 'storage' && <button className="text-button" onClick={() => setView('storage')}>{t('storageManagement')}</button>}</div>
+        </div>}
         {view === 'overview' ? <MonitoringOverview onSchedules={() => setView('worker')} onReports={openReports}
           onManualCapture={() => openReports(undefined, 'capture')}
           onCameras={() => setView('configuration')} onRecords={() => setView('records')}
           onOpenBoard={() => setView('compare')} /> :
           view === 'compare' ? <ComparisonBoard onOpenReports={batch => openReports(batch, 'capture')} onOpenRecord={() => {}} /> :
+          view === 'storage' ? <StorageManagement onReports={() => openReports()} onRecords={() => setView('records')} /> :
           view === 'rules' && user.is_superuser ? <CheckingRules /> :
           view === 'vision' && user.is_superuser ? <VisionConfiguration /> :
           view === 'users' && user.is_superuser ? <UserManagement currentUsername={user.username} /> :
