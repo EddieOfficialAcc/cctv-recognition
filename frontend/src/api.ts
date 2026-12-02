@@ -199,6 +199,8 @@ export interface ComparisonBoardItem {
   scene: CheckStatus
   timestamp: CheckStatus
   outcome: Outcome
+  analyzer_version: string
+  checks: RecognitionCheck[]
 }
 
 export interface ComparisonBoard {
@@ -226,7 +228,8 @@ export function isComparisonBoard(value: unknown): value is ComparisonBoard {
       ['total', 'saved', 'failed'].some(key => typeof batch[key] !== 'number')) return false
   }
   return value.items.every(item => isObject(item) &&
-    ['id', 'shop_code', 'camera_name'].every(key => typeof item[key] === 'string') &&
+    ['id', 'shop_code', 'camera_name', 'analyzer_version'].every(key => typeof item[key] === 'string') &&
+    isChecks(item.checks) &&
     (item.region === 'Hong Kong' || item.region === 'Macau') &&
     typeof item.channel === 'number' && typeof item.has_previous === 'boolean' &&
     (item.captured_at === null || isDate(item.captured_at)) &&
@@ -256,6 +259,7 @@ function isChecks(value: unknown): value is RecognitionCheck[] {
   return Array.isArray(value) && value.length === 3 &&
     ['signal', 'timestamp', 'scene'].every(category => value.filter(check =>
       isObject(check) && check.category === category &&
+      typeof check.status === 'string' &&
       ['pass', 'flagged', 'not_assessed'].includes(String(check.status)) &&
       typeof check.explanation === 'string',
     ).length === 1)

@@ -21,8 +21,12 @@ does not imply that AI review is complete.
 
 The system also provides a weekly Monday 09:30 Hong Kong comparison board.
 The overview shows the latest inspection and changed, not-assessed, and
-no-baseline counts. Open **Comparison board** for server-filtered and paginated
-side-by-side previous/current evidence. The board is read-only and does not
+no-baseline counts. Open **Comparison board** for server-filtered, progressively
+loaded previous/current evidence and localized flagged reasons. Signal,
+viewpoint, and timestamp filters can be combined; use **Load more** as an
+alternative to scrolling. After multiple pages are loaded, new results are
+announced without replacing the list until **Reload** is selected. Evidence in
+detail views can be enlarged, zoomed, rotated, and downloaded. The board is read-only and does not
 start capture or analysis. The `counts` counters are independent: a flagged
 camera can also be missing a baseline or need scene assessment.
 
@@ -250,7 +254,9 @@ The check runs only `SELECT DB_NAME()` and verifies the selected database.
 when connected and HTTP 503 when configuration or connectivity fails.
 `GET /api/health` remains an independent API liveness check.
 `GET /api/comparison-board` provides the read-only latest or requested batch
-comparison board; `POST /api/review-schedules/default-policy` restores the
+comparison board. Repeated `checks` parameters such as `scene:flagged` and
+`signal:flagged` match any specified check, in addition to the selected view
+and search; counts remain batch-wide. `POST /api/review-schedules/default-policy` restores the
 managed weekly policy idempotently.
 
 Encryption is always enabled. `DB_TRUST_SERVER_CERTIFICATE=true` can be used

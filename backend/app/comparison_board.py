@@ -39,6 +39,12 @@ class BoardBatch(BaseModel):
     failed: int
 
 
+class BoardCheck(BaseModel):
+    category: Literal["signal", "scene", "timestamp"]
+    status: Literal["pass", "flagged", "not_assessed"]
+    explanation: str
+
+
 class BoardItem(BaseModel):
     id: UUID
     shop_code: str
@@ -52,6 +58,8 @@ class BoardItem(BaseModel):
     scene: Literal["pass", "flagged", "not_assessed"]
     timestamp: Literal["pass", "flagged", "not_assessed"]
     outcome: Literal["flagged", "needs_review"]
+    analyzer_version: str
+    checks: list[BoardCheck]
 
 
 class ComparisonBoard(BaseModel):
@@ -76,11 +84,19 @@ def get_comparison_board(
     response: Response,
     batch_id: UUID | None = None,
     view: Literal["changed", "flagged", "all"] = Query("changed", alias="filter"),
+    checks: list[str] = Query(default=[]),
     search: str = Query("", max_length=100),
     page: Annotated[int, Query(ge=1)] = 1,
     page_size: Annotated[int, Query(ge=1, le=100)] = 30,
 ) -> ComparisonBoard:
     response.headers["Cache-Control"] = "no-store"
+    requested_checks = []
+    for check in checks:
+        parts = check.split(":")
+        if (len(parts) != 2 or parts[0] not in ("signal", "scene", "timestamp")
+                or parts[1] not in ("pass", "flagged", "not_assessed")):
+            raise HTTPException(status_code=422, detail="Invalid checks filter.")
+        requested_checks.append((parts[0], parts[1]))
     root = RecorderSettings().snapshot_dir
     if batch_id is not None:
         report = _read_report(root, batch_id)
@@ -134,10 +150,10 @@ def get_comparison_board(
             counts.analysis_failed += 1
             logger.warning("Comparison board skipped corrupt completed job (%s).", type(error).__name__)
             continue
-        checks = {check.category: check.status for check in record.checks}
-        signal = checks.get("signal", "not_assessed")
-        scene = checks.get("scene", "not_assessed")
-        timestamp = checks.get("timestamp", "not_assessed")
+        statuses = {check.category: check.status for check in record.checks}
+        signal = statuses.get("signal", "not_assessed")
+        scene = statuses.get("scene", "not_assessed")
+        timestamp = statuses.get("timestamp", "not_assessed")
         flagged = any(check.status == "flagged" for check in record.checks)
         has_previous = bool(row["has_previous"])
         previous_at = None
@@ -158,6 +174,8 @@ def get_comparison_board(
             captured_at=record.captured_at, previous_captured_at=previous_at,
             has_previous=has_previous, signal=signal, scene=scene, timestamp=timestamp,
             outcome="flagged" if flagged else "needs_review",
+            analyzer_version=record.analyzer_version,
+            checks=[BoardCheck(**check.model_dump()) for check in record.checks],
         ))
 
     if view == "changed":
@@ -167,6 +185,9 @@ def get_comparison_board(
         filtered = [item for item in items if item.outcome == "flagged"]
     else:
         filtered = list(items)
+    if requested_checks:
+        filtered = [item for item in filtered
+                    if any(getattr(item, category) == status for category, status in requested_checks)]
     term = search.strip().lower()
     if term:
         filtered = [

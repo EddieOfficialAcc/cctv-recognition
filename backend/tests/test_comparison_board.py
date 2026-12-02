@@ -1,0 +1,95 @@
+import os
+from datetime import datetime, timezone
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+from uuid import uuid4
+
+from fastapi.testclient import TestClient
+
+from app.auth import require_user
+from app.main import app
+from app.recognition_models import RecognitionCheck, RecognitionRecord
+from app.snapshot_analysis import AnalysisInput, AnalysisQueue
+from app.snapshot_batches import BatchReport
+
+
+@patch.dict(os.environ, {"SNAPSHOT_ANALYSIS_WORKER_ENABLED": "false"})
+class ComparisonBoardTest(unittest.TestCase):
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        root = Path(folder.name)
+        queue = AnalysisQueue(root)
+        batch_id = uuid4()
+        self.batch = BatchReport(id=batch_id, started_at=datetime.now(timezone.utc), status="completed", items=[])
+        jobs = []
+        for index in range(660):
+            item_id = uuid4()
+            captured = datetime.now(timezone.utc)
+            checks = [
+                RecognitionCheck(category=category, status="flagged" if flagged else "pass",
+                                 explanation=f"{category} explanation")
+                for category, flagged in (("signal", index % 3 == 0), ("scene", index % 2 == 0), ("timestamp", False))
+            ]
+            record = RecognitionRecord(
+                id=item_id, shop_code=f"S{index:04}", camera_name=f"Camera {index}", region="Hong Kong",
+                filename="image.jpeg", uploaded_at=captured, captured_at=captured, width=100, height=100,
+                outcome="flagged" if any(check.status == "flagged" for check in checks) else "needs_review",
+                analyzer_version="vision-llm-v1", checks=checks,
+            )
+            input_data = AnalysisInput(id=item_id, shop_code=record.shop_code, region=record.region,
+                                       channel=1, captured_at=captured, path="image.jpeg", digest="digest")
+            jobs.append((str(item_id), f"batch:{batch_id}", input_data.model_dump_json(),
+                         record.model_dump_json(), float(index)))
+        with queue.connection() as db:
+            db.executemany("INSERT INTO jobs(id, source, input, status, result, created) VALUES (?, ?, ?, 'completed', ?, ?)", jobs)
+        for target, value in (("app.comparison_board.RecorderSettings", SimpleNamespace(snapshot_dir=root)),
+                              ("app.comparison_board._reports", [self.batch])):
+            mock = patch(target, return_value=value)
+            mock.start()
+            self.addCleanup(mock.stop)
+        app.dependency_overrides[require_user] = lambda: "operator"
+        self.addCleanup(app.dependency_overrides.pop, require_user, None)
+        self.client = TestClient(app)
+        self.addCleanup(self.client.close)
+
+    def get(self, params=None):
+        response = self.client.get("/api/comparison-board", params=params)
+        self.assertEqual(response.status_code, 200, response.text)
+        return response.json()
+
+    def test_checks_and_analyzer_are_returned(self):
+        item = self.get({"filter": "all"})["items"][0]
+        self.assertEqual(item["analyzer_version"], "vision-llm-v1")
+        self.assertEqual({check["category"] for check in item["checks"]}, {"signal", "scene", "timestamp"})
+        self.assertEqual({check["explanation"] for check in item["checks"]},
+                         {"signal explanation", "scene explanation", "timestamp explanation"})
+
+    def test_filters_are_or_and_counts_remain_batch_wide(self):
+        scene = self.get([("filter", "flagged"), ("checks", "scene:flagged")])
+        self.assertEqual(scene["total"], 330)
+        self.assertTrue(all(item["scene"] == "flagged" for item in scene["items"]))
+        combined = self.get([("filter", "all"), ("checks", "scene:flagged"), ("checks", "signal:flagged")])
+        self.assertEqual(combined["total"], 440)
+        self.assertTrue(all(item["scene"] == "flagged" or item["signal"] == "flagged" for item in combined["items"]))
+        self.assertEqual(scene["counts"], combined["counts"])
+        self.assertEqual(self.get([("filter", "all"), ("checks", "scene:flagged"), ("search", "S0002")])["total"], 1)
+
+    def test_invalid_checks_are_422(self):
+        for invalid in ("scene:broken", "scene", "invalid:pass", "scene:flagged:extra", ""):
+            with self.subTest(invalid=invalid):
+                self.assertEqual(self.client.get("/api/comparison-board", params={"checks": invalid}).status_code, 422)
+
+    def test_pages_are_stable_and_disjoint(self):
+        first = self.get({"filter": "all", "page": 1})
+        second = self.get({"filter": "all", "page": 2})
+        self.assertEqual(first["total"], second["total"])
+        self.assertEqual(first["total"], 660)
+        self.assertTrue({item["id"] for item in first["items"]}.isdisjoint(item["id"] for item in second["items"]))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -538,9 +538,8 @@ textarea { resize: vertical; min-height: 85px; }
 .compare-placeholder { aspect-ratio: 16 / 9; display: grid; place-items: center; text-align: center; color: #718095; background: #f7f6f4; border: 1px dashed #e1e7ef; border-radius: 6px; }
 .compare-figure .evidence-thumbnail, .summary-card .evidence-thumbnail { width: 100%; height: auto; aspect-ratio: 16 / 9; }
 .compare-figure .evidence-thumbnail img, .summary-card .evidence-thumbnail img { width: 100%; height: 100%; object-fit: cover; }
-.compare-badges { display: flex; flex-wrap: wrap; gap: 6px; margin: 14px 0 12px; }
-.compare-badges .mini-check { gap: 6px; min-width: 0; font-size: 11px; }
-.compare-badges .mini-check span { overflow-wrap: anywhere; }
+.compare-reasons { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; overflow-wrap: anywhere; margin: 14px 0 12px; font-size: 12px; }
+.compare-reasons span { display: block; }
 .compare-meta { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
 .compare-meta strong { font-size: 15px; }
 .compare-meta .badge { white-space: nowrap; }
@@ -551,6 +550,9 @@ textarea { resize: vertical; min-height: 85px; }
 .compare-meta span:not(.badge) { color: #718095; font-size: 11px; }
 .compare-filters { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 16px 18px; border-top: 1px solid #e1e7ef; border-bottom: 1px solid #e1e7ef; }
 .compare-filters .search-field { margin-left: auto; min-width: 240px; }
+.compare-tag-filters { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; border-left: 1px solid #e1e7ef; padding-left: 8px; }
+.compare-new-results { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 20px; background: #edf5ff; }
+.compare-sentinel { padding: 0 20px; }
 .compare-pager { display: flex; justify-content: space-between; align-items: center; border-top: 1px solid #e1e7ef; padding: 14px 18px; color: #718095; }
 .compare-pager > div { display: flex; gap: 6px; }
 @media (max-width: 640px) {
@@ -568,6 +570,18 @@ textarea { resize: vertical; min-height: 85px; }
 .stat-detail, .cell-subtitle, .camera-cell > div:last-child > span, .table-footer,
 .workspace-footer, .empty-state p, .muted, .field-hint, .optional, .analyzer-label,
 .record-id, .evidence-caption { color: #65758a; }
+.image-zoom-trigger { display: block; border: 0; padding: 0; background: transparent; cursor: zoom-in; }
+.image-lightbox { position: fixed; inset: 0; width: 100vw; height: 100dvh; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; overflow: hidden; background: rgba(10,18,28,.92); color: #fff; }
+.image-lightbox::backdrop { background: rgba(10,18,28,.92); }
+.image-lightbox-stage { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; overflow: hidden; touch-action: none; cursor: grab; }
+.image-lightbox-stage:active { cursor: grabbing; }
+.image-lightbox-stage img { flex: none; max-width: none; max-height: none; width: auto; height: auto; user-select: none; }
+.image-lightbox-toolbar { position: absolute; left: 50%; bottom: 20px; transform: translateX(-50%); display: flex; align-items: center; gap: 4px; max-width: calc(100% - 20px); overflow-x: auto; padding: 6px; border-radius: 24px; background: #1d2b3d; white-space: nowrap; }
+.image-lightbox-toolbar button, .image-lightbox-toolbar a { flex: none; display: grid; place-items: center; min-width: 36px; height: 36px; border: 0; border-radius: 18px; padding: 0 8px; color: #fff; background: transparent; font-size: 18px; cursor: pointer; text-decoration: none; }
+.image-lightbox-toolbar button:hover, .image-lightbox-toolbar a:hover { background: #40526a; }
+.image-lightbox-toolbar span { min-width: 45px; text-align: center; font-size: 12px; }
+.image-lightbox-hint { position: absolute; top: 16px; left: 16px; color: #fff; font-size: 12px; pointer-events: none; }
+.image-lightbox-error { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); color: #fff; }
 .check-not_assessed { color: #65758a; }
 .stat-top, .date-cell, th { color: #596d84; }
 .count-badge { color: #596d84; }

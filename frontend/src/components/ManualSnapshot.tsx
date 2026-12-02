@@ -118,7 +118,7 @@ export function ManualSnapshot({ recorder, onClose }: {
       {error && <p className="error-message" role="alert">{t(error === 'configuration' ? 'snapshotConfigurationError' :
         error === 'capture' ? 'snapshotCaptureError' : 'snapshotSaveError')}</p>}
       {preview && <div>
-        <EvidenceImage key={preview.url} src={preview.url} alt={t('evidenceAlt', { camera: preview.camera })} />
+        <EvidenceImage key={preview.url} src={preview.url} alt={t('evidenceAlt', { camera: preview.camera })} zoomable />
         <a className="text-button" href={preview.url} download={preview.filename}>{t('reportEvidence')}</a>
       </div>}
     </form>

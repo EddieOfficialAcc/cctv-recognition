@@ -1,56 +1,202 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
-  checkKeys, comparisonEvidenceUrl, fetchComparisonBoard, fetchRecord,
-  type ComparisonBoard as Board, type ComparisonBoardItem,
+  comparisonEvidenceUrl, fetchComparisonBoard, fetchRecord,
+  type ComparisonBoard as Board, type ComparisonBoardItem, type RecognitionCheck,
 } from '../api'
+import { mergeComparisonItems } from '../comparisonPaging'
 import { useLocale } from '../localization'
 import { shopKey, useReportShops } from '../reportShops'
 import { EvidenceImage } from './EvidenceImage'
 import { Icon } from './Icon'
 import { RecordDrawer } from './RecordDrawer'
 
+type Category = RecognitionCheck['category']
+const categories = ['signal', 'scene', 'timestamp'] as const
+const categoryKeys = {
+  signal: 'comparisonBadgeSignal', scene: 'comparisonBadgeScene', timestamp: 'comparisonBadgeTimestamp',
+} as const
+
+export function ComparisonTagFilters({ selected, onChange }: {
+  selected: Category[]; onChange: (selected: Category[]) => void
+}) {
+  const { t } = useLocale()
+  return <div className="compare-tag-filters">
+    {categories.map(category => <button key={category} type="button"
+      className={`button ${selected.includes(category) ? 'primary' : 'secondary'} compact`}
+      aria-pressed={selected.includes(category)}
+      onClick={() => onChange(selected.includes(category) ? selected.filter(value => value !== category) : [...selected, category])}>
+      {t(categoryKeys[category])}
+    </button>)}
+    {selected.length > 0 && <button type="button" className="text-button" onClick={() => onChange([])}>{t('reset')}</button>}
+  </div>
+}
+
+export function ComparisonCard({ item, shop, onOpen }: {
+  item: ComparisonBoardItem; shop?: string | null; onOpen: (id: string) => void
+}) {
+  const { t, checkExplanation } = useLocale()
+  const days = item.has_previous && item.previous_captured_at && item.captured_at
+    ? Math.max(0, Math.round((Date.parse(item.captured_at) - Date.parse(item.previous_captured_at)) / 86400000)) : null
+  const flagged = item.checks.filter(check => check.status === 'flagged')
+  const reasons = flagged.length ? flagged.map(check => {
+    const translated = checkExplanation({ analyzer_version: item.analyzer_version, captured_at: item.captured_at },
+      check, 'comparisonReasonUnavailable')
+    return `${t(categoryKeys[check.category])} · ${translated}`
+  }) : [t(!item.has_previous ? 'comparisonReasonNoBaseline' :
+    item.scene === 'not_assessed' ? 'comparisonReasonNotAssessed' : 'comparisonFilterChanged')]
+  return <article className="compare-card">
+    <header className="compare-meta">
+      <div><strong>{shop || item.shop_code}</strong><span>{item.shop_code} / {item.channel}</span></div>
+      <span className={`badge ${item.outcome === 'flagged' ? 'flagged' : 'needs_review'}`}>
+        {t(item.outcome === 'flagged' ? 'issuesFlagged' : 'comparisonFilterChanged')}
+      </span>
+    </header>
+    <p className="compare-camera-name" title={item.camera_name}>{item.camera_name.replace(/\s*\[[^\]]+\]\s*$/, '')}</p>
+    {days !== null && <p className="compare-gap">{t('comparisonGap', { days })}</p>}
+    <div className="compare-pair">
+      <figure className="compare-figure"><figcaption>{t('comparisonPreviousCapture')}</figcaption>
+        {item.has_previous ? <EvidenceImage src={comparisonEvidenceUrl(item.id)} alt={t('comparisonPreviousCapture')} thumbnail /> :
+          <div className="compare-placeholder">{t('comparisonNoBaseline')}</div>}
+      </figure>
+      <figure className="compare-figure"><figcaption>{t('comparisonCurrentCapture')}</figcaption>
+        <EvidenceImage id={item.id} alt={t('comparisonCurrentCapture')} thumbnail /></figure>
+    </div>
+    <p className="compare-reasons" title={reasons.join('\n')}>{reasons.map((reason, index) =>
+      <span key={index}>{reason}</span>)}</p>
+    <button className="row-action" onClick={() => onOpen(item.id)}>{t('comparisonOpenRecord')}<Icon name="chevron" size={14} /></button>
+  </article>
+}
+
 export function ComparisonBoard({ onOpenReports, onOpenRecord }: {
-  onOpenReports: (batchId?: string) => void
-  onOpenRecord: (id: string) => void
+  onOpenReports: (batchId?: string) => void; onOpenRecord: (id: string) => void
 }) {
   const { t, formatDate, errorMessage } = useLocale()
   const shopDetails = useReportShops(true)
   const [board, setBoard] = useState<Board | null>(null)
+  const [loadingInitial, setLoadingInitial] = useState(true)
   const [error, setError] = useState<Error | null>(null)
+  const [moreError, setMoreError] = useState<Error | null>(null)
+  const [loadingMore, setLoadingMore] = useState(false)
+  const [polling, setPolling] = useState(false)
+  const [newResults, setNewResults] = useState(false)
   const [filter, setFilter] = useState<'changed' | 'flagged' | 'all'>('changed')
+  const [tags, setTags] = useState<Category[]>([])
   const [search, setSearch] = useState('')
   const [debouncedSearch, setDebouncedSearch] = useState('')
-  const [page, setPage] = useState(1)
   const [refresh, setRefresh] = useState(0)
   const [drawerId, setDrawerId] = useState<string | null>(null)
   const [drawerRecord, setDrawerRecord] = useState<Awaited<ReturnType<typeof fetchRecord>> | null>(null)
+  const gridRef = useRef<HTMLDivElement>(null)
+  const sentinelRef = useRef<HTMLDivElement>(null)
+  const boardRef = useRef<Board | null>(null)
+  const requestRef = useRef<AbortController | null>(null)
+  const sequenceRef = useRef(0)
 
-  useEffect(() => {
-    const timer = setTimeout(() => { setDebouncedSearch(search); setPage(1) }, 250)
-    return () => clearTimeout(timer)
-  }, [search])
+  const invalidate = useCallback(() => {
+    sequenceRef.current += 1
+    requestRef.current?.abort()
+    requestRef.current = null
+  }, [])
+  const reset = useCallback((scroll: boolean) => {
+    invalidate()
+    boardRef.current = null
+    setBoard(previous => previous ? { ...previous, items: [], total: 0, page: 1 } : null)
+    setLoadingInitial(true)
+    setError(null)
+    setMoreError(null)
+    setLoadingMore(false)
+    setPolling(false)
+    setNewResults(false)
+    if (scroll) gridRef.current?.scrollIntoView({ block: 'start' })
+  }, [invalidate])
+  const paramsFor = useCallback((page: number) => {
+    const params = new URLSearchParams({ filter, page: String(page), page_size: '30', search: debouncedSearch })
+    tags.forEach(category => params.append('checks', `${category}:flagged`))
+    return params
+  }, [filter, debouncedSearch, tags])
 
-  useEffect(() => {
+  const load = useCallback(async (mode: 'initial' | 'more' | 'poll') => {
+    if (requestRef.current) return
+    const current = boardRef.current
+    if (mode !== 'initial' && !current) return
+    const page = mode === 'more' && current ? current.page + 1 : 1
     const controller = new AbortController()
-    let timer: ReturnType<typeof setTimeout>
-    const load = async () => {
-      const params = new URLSearchParams({ filter, page: String(page), page_size: '30', search: debouncedSearch })
-      try {
-        const result = await fetchComparisonBoard(params, controller.signal)
-        if (!controller.signal.aborted) {
-          setBoard(result); setError(null)
-          const polling = result.batch?.status === 'running' ||
-            result.counts.analyzing + result.counts.queued > 0
-          timer = setTimeout(() => setRefresh(value => value + 1), polling ? 10000 : 60000)
-        }
-      } catch (cause) {
-        if (!controller.signal.aborted) setError(cause instanceof Error ? cause : new Error(String(cause)))
+    requestRef.current = controller
+    const sequence = ++sequenceRef.current
+    try {
+      const params = paramsFor(page)
+      if (mode === 'more' && current?.batch) params.set('batch_id', current.batch.id)
+      const result = await fetchComparisonBoard(params, controller.signal)
+      if (controller.signal.aborted || sequence !== sequenceRef.current) return
+      if (mode === 'poll' && current && current.page > 1) {
+        const fingerprint = (value: Board) => JSON.stringify([value.batch, value.counts, value.total, value.items.slice(0, value.page_size)])
+        if (fingerprint(current) !== fingerprint(result)) setNewResults(true)
+      } else if (mode === 'more' && current && result.batch?.id !== current.batch?.id) {
+        setNewResults(true)
+        setMoreError(new Error('The comparison batch changed.'))
+      } else if (mode === 'more' && current && result.items.length === 0 && current.items.length < result.total) {
+        setNewResults(true)
+        setMoreError(new Error('The comparison results changed while loading.'))
+      } else {
+        const next = mode === 'more' && current
+          ? { ...result, items: mergeComparisonItems(current.items, result.items) } : result
+        boardRef.current = next
+        setBoard(next)
+        setError(null)
+        if (mode === 'initial') setLoadingInitial(false)
+      }
+    } catch (cause) {
+      if (!controller.signal.aborted && sequence === sequenceRef.current) {
+        const failure = cause instanceof Error ? cause : new Error(String(cause))
+        if (mode === 'more') setMoreError(failure)
+        else if (mode === 'initial') { setError(failure); setLoadingInitial(false) }
+        else console.error('Comparison board refresh failed:', failure)
+      }
+    } finally {
+      if (sequence === sequenceRef.current) {
+        requestRef.current = null
+        if (mode === 'more') setLoadingMore(false)
+        if (mode === 'poll') setPolling(false)
       }
     }
-    void load()
-    return () => { controller.abort(); clearTimeout(timer) }
-  }, [filter, debouncedSearch, page, refresh])
+  }, [paramsFor])
+  const loadMore = useCallback(() => {
+    if (requestRef.current || !boardRef.current) return
+    setLoadingMore(true)
+    setMoreError(null)
+    void load('more')
+  }, [load])
 
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      if (search !== debouncedSearch) { reset(true); setDebouncedSearch(search) }
+    }, 250)
+    return () => clearTimeout(timer)
+  }, [search, debouncedSearch, reset])
+  useEffect(() => {
+    void load('initial')
+    return invalidate
+  }, [load, refresh, invalidate])
+  useEffect(() => {
+    if (!board) return
+    const polling = board.batch?.status === 'running' || board.counts.analyzing + board.counts.queued > 0
+    const timer = setInterval(() => {
+      if (!requestRef.current && boardRef.current) { setPolling(true); void load('poll') }
+    }, polling ? 10000 : 60000)
+    return () => clearInterval(timer)
+  }, [board, load])
+  useEffect(() => {
+    const sentinel = sentinelRef.current
+    if (!sentinel || !board || loadingInitial || board.items.length >= board.total || loadingMore || polling || moreError || error ||
+        typeof IntersectionObserver === 'undefined') return
+    const observer = new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting)) loadMore()
+    }, { rootMargin: '400px 0px' })
+    observer.observe(sentinel)
+    return () => observer.disconnect()
+  }, [board, loadingInitial, loadingMore, polling, moreError, error, loadMore])
+
+  function reload(scroll: boolean) { reset(scroll); setRefresh(value => value + 1) }
   async function openRecord(id: string) {
     onOpenRecord(id)
     setDrawerId(id)
@@ -59,20 +205,12 @@ export function ComparisonBoard({ onOpenReports, onOpenRecord }: {
       setError(cause instanceof Error ? cause : new Error(String(cause)))
     }
   }
-
-  function gap(item: ComparisonBoardItem) {
-    if (!item.has_previous || !item.previous_captured_at || !item.captured_at) return null
-    return Math.max(0, Math.round((Date.parse(item.captured_at) - Date.parse(item.previous_captured_at)) / 86400000))
-  }
-
-  const totalPages = board ? Math.max(1, Math.ceil(board.total / board.page_size)) : 1
   return <div className="compare-panel">
     <div className="page-heading">
       <div><p className="eyebrow">{t('comparisonBoard')}</p><h1>{t('comparisonBoard')}</h1>
         <p className="page-description">{t('comparisonBoardDescription')}</p></div>
       {board?.batch && <button className="button secondary" onClick={() => onOpenReports(board.batch?.id)}>
-        {t('comparisonOpenBatch')}<Icon name="chevron" size={15} />
-      </button>}
+        {t('comparisonOpenBatch')}<Icon name="chevron" size={15} /></button>}
     </div>
     {error ? <div className="error-message" role="alert">{errorMessage(error)}</div> : !board ? null :
       board.batch === null ? <div className="empty-state"><span className="empty-icon"><Icon name="camera" size={28} /></span>
@@ -80,10 +218,7 @@ export function ComparisonBoard({ onOpenReports, onOpenRecord }: {
         <button className="button primary" onClick={() => onOpenReports(undefined)}>{t('comparisonStartCapture')}</button></div> :
         <>
           <div className="compare-batch-summary">
-            <div>
-              <span>{t('comparisonLatest')}</span>
-              <strong>{board.batch.started_at ? formatDate(board.batch.started_at, true) : t('notProvided')}</strong>
-            </div>
+            <div><span>{t('comparisonLatest')}</span><strong>{formatDate(board.batch.started_at, true)}</strong></div>
             <div><span>{t('comparisonFilterAll')}</span><strong>{board.counts.total}</strong></div>
             <div><span>{t('issuesFlagged')}</span><strong>{board.counts.flagged}</strong></div>
             <div><span>{t('comparisonFilterChanged')}</span><strong>{board.counts.not_assessed + board.counts.no_baseline}</strong></div>
@@ -91,56 +226,33 @@ export function ComparisonBoard({ onOpenReports, onOpenRecord }: {
           <div className="compare-filters">
             {(['changed', 'flagged', 'all'] as const).map(value => <button key={value}
               className={`button ${filter === value ? 'primary' : 'secondary'} compact`}
-              onClick={() => { setFilter(value); setPage(1) }}>{t(value === 'changed' ? 'comparisonFilterChanged' :
+              onClick={() => { if (filter !== value) { reset(true); setFilter(value) } }}>{t(value === 'changed' ? 'comparisonFilterChanged' :
                 value === 'flagged' ? 'comparisonFilterFlagged' : 'comparisonFilterAll')}</button>)}
+            <ComparisonTagFilters selected={tags} onChange={value => { reset(true); setTags(value) }} />
             <label className="search-field"><Icon name="search" size={17} /><input
               value={search} maxLength={100} placeholder={t('comparisonSearchPlaceholder')}
-              onChange={event => setSearch(event.target.value)} /></label>
-            <button className="icon-button" aria-label={t('refresh')} onClick={() => setRefresh(value => value + 1)}>
-              <Icon name="refresh" size={16} />
-            </button>
+              onChange={event => { setSearch(event.target.value) }} /></label>
+            <button className="icon-button" aria-label={t('refresh')} onClick={() => reload(false)}><Icon name="refresh" size={16} /></button>
           </div>
-          {board.items.length === 0 ? <div className="empty-state"><h2>{t('comparisonEmptyFiltered')}</h2></div> :
-            <div className="compare-grid">{board.items.map(item => {
-              const shop = shopDetails.shops.get(shopKey(item.shop_code, item.region))?.name
-              const days = gap(item)
-              return <article className="compare-card" key={item.id}>
-                <header className="compare-meta">
-                  <div><strong>{shop || item.shop_code}</strong><span>{item.shop_code} / {item.channel}</span></div>
-                  <span className={`badge ${item.outcome === 'flagged' ? 'flagged' : 'needs_review'}`}>
-                    {t(item.outcome === 'flagged' ? 'issuesFlagged' : 'comparisonFilterChanged')}
-                  </span>
-                </header>
-                <p className="compare-camera-name" title={item.camera_name}>
-                  {item.camera_name.replace(/\s*\[[^\]]+\]\s*$/, '')}
-                </p>
-                {days !== null && <p className="compare-gap">{t('comparisonGap', { days })}</p>}
-                <div className="compare-pair">
-                  <figure className="compare-figure"><figcaption>{t('comparisonPreviousCapture')}</figcaption>
-                    {item.has_previous ? <EvidenceImage src={comparisonEvidenceUrl(item.id)} alt={t('comparisonPreviousCapture')} thumbnail /> :
-                      <div className="compare-placeholder">{t('comparisonNoBaseline')}</div>}
-                  </figure>
-                  <figure className="compare-figure"><figcaption>{t('comparisonCurrentCapture')}</figcaption>
-                    <EvidenceImage id={item.id} alt={t('comparisonCurrentCapture')} thumbnail /></figure>
-                </div>
-                <div className="compare-badges">
-                  {(['signal', 'scene', 'timestamp'] as const).map(category => {
-                    const status = item[category]
-                    const key = category === 'signal' ? 'comparisonBadgeSignal' :
-                      category === 'scene' ? 'comparisonBadgeScene' : 'comparisonBadgeTimestamp'
-                    return <span key={category} className={`mini-check check-${status}`}><strong>{t(key)}</strong><span>{t(checkKeys[status])}</span></span>
-                  })}
-                </div>
-                <button className="row-action" onClick={() => void openRecord(item.id)}>{t('comparisonOpenRecord')}<Icon name="chevron" size={14} /></button>
-              </article>
-            })}</div>}
-          <footer className="compare-pager">
-            <span>{t('comparisonPageInfo', { page: board.page, total: totalPages })}</span>
-            <div><button className="icon-button" disabled={page === 1} onClick={() => setPage(page - 1)}><Icon name="chevron" size={16} style={{ transform: 'rotate(180deg)' }} /></button>
-              <button className="icon-button" disabled={page >= totalPages} onClick={() => setPage(page + 1)}><Icon name="chevron" size={16} /></button></div>
-          </footer>
+          <div ref={gridRef} className="compare-grid-anchor" aria-busy={loadingInitial}>
+            {newResults && <div className="compare-new-results" role="status">{t('comparisonNewResults')}
+              <button className="button secondary compact" onClick={() => reload(true)}>{t('comparisonReload')}</button></div>}
+            {loadingInitial ? null : board.items.length === 0 ? <div className="empty-state"><h2>{t('comparisonEmptyFiltered')}</h2>
+              {tags.length > 0 && <button className="button secondary" onClick={() => { reset(true); setTags([]) }}>{t('reset')}</button>}</div> :
+              <div className="compare-grid">{board.items.map(item => <ComparisonCard key={item.id} item={item}
+                shop={shopDetails.shops.get(shopKey(item.shop_code, item.region))?.name} onOpen={id => void openRecord(id)} />)}</div>}
+            <div ref={sentinelRef} className="compare-sentinel">
+              {moreError && <div className="error-message" role="alert">{t('comparisonLoadMoreError')}{' '}
+                <button className="text-button" onClick={loadMore}>{t('tryAgain')}</button></div>}
+            </div>
+          </div>
+          {!loadingInitial && <footer className="compare-pager">
+            <span>{board.items.length >= board.total ? t('comparisonAllLoaded') : t('comparisonShownOf', { shown: board.items.length, total: board.total })}</span>
+            {board.items.length < board.total && <button className="button secondary compact" disabled={loadingMore || polling}
+              onClick={loadMore}>{loadingMore ? <span role="status">{t('comparisonLoadingMore')}</span> : t('comparisonLoadMore')}</button>}
+          </footer>}
         </>}
     {drawerRecord && drawerId && <RecordDrawer record={drawerRecord} shopDetails={shopDetails}
-      onClose={() => { setDrawerId(null); setDrawerRecord(null); setRefresh(value => value + 1) }} />}
+      onClose={() => { setDrawerId(null); setDrawerRecord(null); reload(false) }} />}
   </div>
 }

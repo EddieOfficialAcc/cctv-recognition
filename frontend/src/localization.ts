@@ -1,6 +1,15 @@
 import { createContext, useContext, useEffect, useState } from 'react'
 import { ApiError, type RecognitionCheck, type RecognitionRecord } from './api'
 import { isLanguage, translate, type Language, type MessageKey } from './messages'
+import { parseTimestampDetails, type TimestampDetails } from './timestamp'
+
+const timestampReasonKeys: Record<TimestampDetails['reason'], MessageKey> = {
+  missing: 'timestampReasonMissing', unreadable: 'timestampReasonUnreadable',
+  ambiguous: 'timestampReasonAmbiguous', invalid: 'timestampReasonInvalid',
+  capture_missing: 'timestampReasonCaptureMissing', boundary: 'timestampReasonBoundary',
+  outside: 'timestampReasonOutside', within: 'timestampReasonWithin',
+  comparison_disagreement: 'timestampReasonComparisonDisagreement', readable: 'timestampReasonReadable',
+}
 
 const STORAGE_KEY = 'cctv-inspection-language'
 const dateLocales = { en: 'en-HK', 'zh-Hant': 'zh-HK', 'zh-Hans': 'zh-CN' } as const
@@ -56,7 +65,9 @@ export function useLanguageState() {
     return t(typeof error === 'string' ? error : error instanceof ApiError ? error.code : 'requestError')
   }
 
-  function checkExplanation(record: RecognitionRecord, check: RecognitionCheck) {
+  function checkExplanation(record: Pick<RecognitionRecord, 'analyzer_version' | 'captured_at'>, check: RecognitionCheck,
+    fallback?: MessageKey) {
+    const untranslated = () => fallback ? t(fallback) : check.explanation
     if (['vision-llm-dual-v1', 'vision-llm-daily-dual-v1'].includes(record.analyzer_version)) {
       try {
         const value: unknown = JSON.parse(check.explanation)
@@ -77,6 +88,10 @@ export function useLanguageState() {
       return t('verificationEvidenceError')
     }
     if (['vision-llm-v1', 'vision-llm-burst-v1', 'vision-llm-v2', 'vision-llm-burst-v2', 'vision-llm-daily-v1'].includes(record.analyzer_version)) {
+      if (check.category === 'timestamp' && ['vision-llm-v2', 'vision-llm-burst-v2', 'vision-llm-daily-v1'].includes(record.analyzer_version)) {
+        const details = parseTimestampDetails(check.explanation)
+        if (details) return t(timestampReasonKeys[details.reason])
+      }
       if (check.category === 'signal' || check.category === 'scene') {
         if (check.explanation === 'Scene comparison requires an approved baseline. Camera movement was not assessed.') {
           return t('visionPreviousCaptureUnavailable')
@@ -98,7 +113,7 @@ export function useLanguageState() {
         } catch (error) {
           console.error('Invalid vision explanation:', error)
         }
-        return check.explanation
+        return untranslated()
       }
       const translations: Record<string, MessageKey> = {
         'Timestamp comparison requires the actual capture time; upload time is not a substitute.': 'timestampCaptureRequired',
@@ -110,9 +125,9 @@ export function useLanguageState() {
       const drift = check.explanation.match(/^Camera timestamp differs from the supplied capture time by approximately (\d+) seconds\.$/)
         ?? check.explanation.match(/^Camera timestamp is within the configured drift threshold \(approximately (\d+) seconds\)\.$/)
       if (drift) return t(check.status === 'flagged' ? 'timestampOcrFlag' : 'timestampOcrPass', { seconds: drift[1] })
-      return check.explanation
+      return untranslated()
     }
-    if (!['screenshot-statistics-v1', 'screenshot-ocr-v2', 'burst-statistics-v1'].includes(record.analyzer_version)) return check.explanation
+    if (!['screenshot-statistics-v1', 'screenshot-ocr-v2', 'burst-statistics-v1'].includes(record.analyzer_version)) return untranslated()
     if (record.analyzer_version !== 'burst-statistics-v1' && check.category === 'signal' && check.status !== 'not_assessed') {
       return t(check.status === 'flagged' ? 'signalFlagExplanation' : 'signalPassExplanation')
     }
@@ -142,7 +157,7 @@ export function useLanguageState() {
       if (drift) return t(check.status === 'flagged' ? 'timestampOcrFlag' : 'timestampOcrPass', { seconds: drift[1] })
     }
     if (check.category === 'scene' && check.status === 'not_assessed') return t('sceneExplanation')
-    return check.explanation
+    return untranslated()
   }
 
   return { language, setLanguage, storageError, t, formatDate, errorMessage, checkExplanation }

@@ -337,7 +337,7 @@ export function InspectionReports({ onSelect, onSchedules, initialBatch, initial
     </Dialog>}
     {preview && <Dialog title={t('snapshotPreview')} subtitle={preview.name} onClose={() => setPreview(null)}>
       <div className="dialog-body" id="dialog-description">
-        <EvidenceImage src={preview.url} alt={t('evidenceAlt', { camera: preview.name })} />
+        <EvidenceImage src={preview.url} alt={t('evidenceAlt', { camera: preview.name })} zoomable />
         <a className="text-button" href={preview.url} download={preview.filename}>{t('reportEvidence')}</a>
       </div>
     </Dialog>}

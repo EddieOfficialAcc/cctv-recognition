@@ -121,7 +121,7 @@ export function RecordDrawer({ record, shopDetails, onClose }: {
       <p id="dialog-description" className="muted">{t(isDaily ? 'dailyReviewDescription' : 'reviewDescription')}</p>
       <ReportShopNotice error={shopDetails.error} retry={shopDetails.retry} />
       {isDaily && <div className="section-heading"><h3>{t('currentCaptureTitle')}</h3></div>}
-      <EvidenceImage key={`${record.id}-${frameIndex}`} id={record.id} frameIndex={frameIndex}
+      <EvidenceImage id={record.id} frameIndex={frameIndex} zoomable
         alt={t(isDaily ? 'currentCaptureAlt' : 'evidenceAlt', { camera })} />
       <div className="evidence-caption"><span title={record.filename}>{record.filename}</span><span>{record.width} × {record.height}</span></div>
       {burst && <div>

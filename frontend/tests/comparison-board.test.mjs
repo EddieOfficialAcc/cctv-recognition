@@ -1,0 +1,71 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import React from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { createServer } from 'vite'
+import { mergeComparisonItems } from '../src/comparisonPaging.ts'
+
+test('pagination merges without mutating or duplicating items', () => {
+  const first = [{ id: 'a' }, { id: 'b' }]
+  assert.deepEqual(mergeComparisonItems(first, [{ id: 'b' }, { id: 'c' }, { id: 'c' }]),
+    [{ id: 'a' }, { id: 'b' }, { id: 'c' }])
+  assert.equal(first.length, 2)
+})
+
+test('cards, filters, and lightbox render localized accessible controls', async () => {
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom' })
+  const oldStorage = globalThis.localStorage
+  try {
+    const { ComparisonCard, ComparisonTagFilters } = await server.ssrLoadModule('/src/components/ComparisonBoard.tsx')
+    const { ImageLightbox } = await server.ssrLoadModule('/src/components/ImageLightbox.tsx')
+    const { LocaleContext, useLanguageState } = await server.ssrLoadModule('/src/localization.ts')
+    const { isComparisonBoard } = await server.ssrLoadModule('/src/api.ts')
+    const item = {
+      id: 'id', shop_code: 'S', region: 'Hong Kong', channel: 1, camera_name: 'Camera',
+      captured_at: null, previous_captured_at: null, has_previous: false, outcome: 'flagged',
+      analyzer_version: 'vision-llm-v2', signal: 'flagged', scene: 'pass', timestamp: 'pass',
+      checks: [
+        { category: 'signal', status: 'flagged', explanation: JSON.stringify({ en: 'Black feed', zh_hant: '黑畫面', zh_hans: '黑画面' }) },
+        { category: 'scene', status: 'pass', explanation: '' },
+        { category: 'timestamp', status: 'pass', explanation: '' },
+      ],
+    }
+    for (const [language, reason, label] of [['en', 'Black feed', 'Signal'], ['zh-Hant', '黑畫面', '訊號'], ['zh-Hans', '黑画面', '信号']]) {
+      globalThis.localStorage = { getItem: () => language }
+      function Provider({ children }) {
+        return React.createElement(LocaleContext.Provider, { value: useLanguageState() }, children)
+      }
+      const render = element => renderToStaticMarkup(React.createElement(Provider, null, element))
+      const card = render(React.createElement(ComparisonCard, { item, onOpen() {} }))
+      assert.ok(card.includes(reason))
+      assert.ok(card.includes(label))
+      assert.doesNotMatch(card, /mini-check/)
+      const old = { ...item, analyzer_version: 'vision-llm-v1', checks: [
+        { category: 'timestamp', status: 'flagged', explanation: 'Camera timestamp differs from the supplied capture time by approximately 300 seconds.' },
+        { category: 'signal', status: 'pass', explanation: '' },
+        { category: 'scene', status: 'pass', explanation: '' },
+      ] }
+      const oldCard = render(React.createElement(ComparisonCard, { item: old, onOpen() {} }))
+      assert.ok(oldCard.includes({ en: 'approximately 300 seconds', 'zh-Hant': '相差約 300 秒', 'zh-Hans': '相差约 300 秒' }[language]))
+      const filters = render(React.createElement(ComparisonTagFilters, { selected: ['scene'], onChange() {} }))
+      assert.equal((filters.match(/aria-pressed="true"/g) ?? []).length, 1)
+      assert.equal((filters.match(/aria-pressed="false"/g) ?? []).length, 2)
+      const lightbox = render(React.createElement(ImageLightbox, { src: '/evidence', alt: 'Camera evidence', onClose() {} }))
+      assert.match(lightbox, /alt="Camera evidence"/)
+      assert.equal((lightbox.match(/<button/g) ?? []).length, 7)
+      assert.match(lightbox, /download=""/)
+    }
+    const board = {
+      batch: null, counts: Object.fromEntries(['total', 'analyzed', 'flagged', 'not_assessed', 'no_baseline', 'analyzing', 'queued', 'analysis_failed', 'stopped'].map(key => [key, 0])),
+      items: [item], total: 1, page: 1, page_size: 30, generated_at: '2026-12-01T00:00:00Z',
+    }
+    assert.equal(isComparisonBoard(board), true)
+    assert.equal(isComparisonBoard({ ...board, items: [{ ...item, checks: [item.checks[0], item.checks[0], item.checks[2]] }] }), false)
+    assert.equal(isComparisonBoard({ ...board, items: [{ ...item, checks: [{ ...item.checks[0], status: ['flagged'] }, ...item.checks.slice(1)] }] }), false)
+    assert.equal(isComparisonBoard({ ...board, items: [{ ...item, analyzer_version: null }] }), false)
+  } finally {
+    if (oldStorage === undefined) delete globalThis.localStorage
+    else globalThis.localStorage = oldStorage
+    await server.close()
+  }
+})

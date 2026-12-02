@@ -18,7 +18,7 @@ export function DailyComparisonView({ recordId, state }: { recordId: string; sta
     {state.status === 'error' && <p className="error-message" role="alert">{t('comparisonError')}</p>}
     {state.status === 'available' && <>
       <p className="field-hint">{t('comparisonCapturedAt', { date: formatDate(state.comparison.captured_at, true) })}</p>
-      <EvidenceImage src={comparisonEvidenceUrl(recordId)} alt={t('comparisonEvidenceAlt')} errorText={t('comparisonEvidenceError')} />
+      <EvidenceImage src={comparisonEvidenceUrl(recordId)} alt={t('comparisonEvidenceAlt')} errorText={t('comparisonEvidenceError')} zoomable />
     </>}
   </section>
 }

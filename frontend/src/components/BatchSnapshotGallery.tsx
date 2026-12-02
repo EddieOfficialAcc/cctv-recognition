@@ -187,7 +187,7 @@ export function BatchSnapshotGallery({ run, onSelect }: {
     </footer>
     {preview && <Dialog wide className="batch-preview" title={t('snapshotPreview')} subtitle={`${preview.shop_code} · ${preview.camera_name}`} onClose={() => setPreviewId(null)}>
       <div className="dialog-body" id="dialog-description">
-        <EvidenceImage key={preview.id} src={snapshotUrl(run.id, preview.id)} alt={t('evidenceAlt', { camera: preview.camera_name })} />
+        <EvidenceImage key={preview.id} src={snapshotUrl(run.id, preview.id)} alt={t('evidenceAlt', { camera: preview.camera_name })} zoomable />
         <p>{formatDate(preview.captured_at, true)} · {preview.region === 'Hong Kong' || preview.region === 'Macau' ?
           t(regionKeys[preview.region]) : preview.region} · {t('aiChannelNumber', { number: preview.channel })}
           {preview.recorder_index !== undefined && ` · ${t('aiRecorder', { number: preview.recorder_index })}`}</p>{badges(preview)}
