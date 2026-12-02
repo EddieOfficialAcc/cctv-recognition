@@ -635,10 +635,10 @@ configuration, API and response failures are reported in the analysis result.
 
 The frontend and backend run in separate containers. The existing
 `sqlserver-db` container remains independent; Compose does not create, stop,
-or delete it. Restrict port 8080
-to trusted internal users or a VPN and configure HTTPS at a trusted ingress.
-Do not expose it directly to the internet. Also restrict the already
-published SQL Server port 1433 using appropriate network controls.
+or delete it. Nginx terminates HTTPS on port 443 and redirects port 80 to
+HTTPS. Do not expose the application directly to the internet; restrict access
+to trusted internal users or a VPN. Also restrict the already published SQL
+Server port 1433 using appropriate network controls.
 
 Install Docker Engine, a recent Docker Compose plugin supporting `up --wait`,
 Git and curl on the Linux server. The examples below assume the existing
@@ -668,6 +668,23 @@ the certificate and reachable on the shared network. Set
 `DB_TRUST_SERVER_CERTIFICATE=true` only when accepting the security risks of a
 self-signed certificate on a trusted network.
 
+Before starting Compose, provide a certificate and private key for the address
+users will open in their browsers:
+
+```sh
+sudo install -d -o "$USER" -g 101 -m 750 deploy/tls
+install -m 644 /path/to/fullchain.pem deploy/tls/fullchain.pem
+sudo install -o "$USER" -g 101 -m 640 /path/to/privkey.pem deploy/tls/privkey.pem
+```
+
+The certificate must include that exact DNS name or IP address in its Subject
+Alternative Name (SAN). For a LAN IP such as `192.168.101.250`, use a
+certificate issued by your organization's internal CA with that IP in its SAN,
+and install the CA certificate as trusted on every client device. For a public
+hostname, use a certificate from a publicly trusted CA. A self-signed or
+mismatched certificate will show browser warnings and does not provide
+authenticated HTTPS. Keep the private key out of Git; `deploy/tls/` is ignored.
+
 Create a dedicated network and attach the existing SQL container once:
 
 ```sh
@@ -688,7 +705,7 @@ Build and start the application:
 export BACKEND_ENV_FILE=/opt/cctv-recognition/backend.env
 docker compose -p cctv-recognition -f compose.yaml -f compose.server.yaml up -d --build --wait
 docker compose -p cctv-recognition -f compose.yaml -f compose.server.yaml ps
-curl -fsS http://127.0.0.1:8080/api/health/database
+curl -fsS https://YOUR_HOST/api/health/database
 ```
 
 The database health check verifies connectivity, not the recognition schema.
@@ -710,12 +727,14 @@ Create an application account interactively with
 `docker compose -p cctv-recognition -f compose.yaml -f compose.server.yaml run --rm --no-deps backend python -m app.create_user operator`.
 Keep `AUTH_COOKIE_SECURE=true` and access the app through HTTPS.
 
-Visit the application through the HTTPS ingress on the restricted internal network.
-Nginx serves the frontend and proxies `/api/` to the backend; only the frontend
-port is published by Compose. For logs or shutdown, run the same Compose command
-with `logs -f` or `down` instead of `up ...`. `down` does not stop the
-independently managed SQL Server container. The API liveness check is
-`/api/health`; `/api/health/database` checks database connectivity.
+Visit `https://YOUR_HOST/` on the restricted internal network. Nginx serves the
+frontend and proxies `/api/` to the backend; only ports 80 and 443 on the
+frontend are published by Compose, and HTTP is redirected to HTTPS. After
+renewing the certificate, restart the frontend container so Nginx loads it.
+For logs or shutdown, run the same Compose command with `logs -f` or `down`
+instead of `up ...`. `down` does not stop the independently managed SQL Server
+container. The API liveness check is `/api/health`; `/api/health/database`
+checks database connectivity.
 
 ### GitHub Actions CI
 

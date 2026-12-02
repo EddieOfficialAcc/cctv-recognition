@@ -2,6 +2,8 @@
 /Project Description/
 /Sample Camera Photos/
 /camera-snapshots/
+/deploy/tls/
+/.workbuddy-ai/
 
 # Frontend
 /frontend/node_modules/
