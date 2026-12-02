@@ -253,6 +253,6 @@ export function ComparisonBoard({ onOpenReports, onOpenRecord }: {
           </footer>}
         </>}
     {drawerRecord && drawerId && <RecordDrawer record={drawerRecord} shopDetails={shopDetails}
-      onClose={() => { setDrawerId(null); setDrawerRecord(null); reload(false) }} />}
+      onClose={() => { setDrawerId(null); setDrawerRecord(null) }} />}
   </div>
 }
