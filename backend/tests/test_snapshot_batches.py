@@ -15,8 +15,9 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 from app import snapshot_batches as batches
+from app import channel_management as channels
 from app.auth import SessionUser, require_superuser, require_user
-from app.channel_exclusions import ChannelExclusions, recorder_key
+from app.channel_exclusions import ChannelExclusions, ChannelObservation, recorder_key
 from app.main import app
 from app.recorder import Recorder, RecorderAuthenticationError, RecorderChannelNotFoundError, RecorderError, RecorderSettings
 from app import scheduled_inspection as worker
@@ -40,6 +41,13 @@ class SnapshotBatchesTest(unittest.TestCase):
             mock = patch(f"app.snapshot_batches.{target}", return_value=value)
             self.addCleanup(mock.stop)
             setattr(self, target, mock.start())
+        for target, value in (
+            ("RecorderSettings", self.RecorderSettings),
+            ("_eligible_recorders", self._eligible_recorders),
+        ):
+            mock = patch(f"app.channel_management.{target}", value)
+            self.addCleanup(mock.stop)
+            mock.start()
         app.dependency_overrides[require_user] = lambda: "operator"
         self.addCleanup(app.dependency_overrides.pop, require_user, None)
         app.dependency_overrides[require_superuser] = lambda: SessionUser(username="admin", is_superuser=True)
@@ -714,6 +722,118 @@ class SnapshotBatchesTest(unittest.TestCase):
             with self.assertRaises(RecorderChannelNotFoundError):
                 recorder.snapshot(2)
 
+    def test_channel_audit_discovers_sparse_numbers_without_ai_and_preserves_manual_exclusions(self) -> None:
+        self._eligible_recorders.return_value = [("001", "Hong Kong", "192.0.2.1:81", 2)]
+        key = recorder_key("001", "Hong Kong", "http://192.0.2.1:81")
+        store = ChannelExclusions(self.root)
+        store.set_skipped(key, 2, True)
+        AnalysisQueue(self.root).set_auto_analyze(True)
+        with TestClient(app) as client, patch(
+            "app.snapshot_batches.Recorder.snapshot",
+            side_effect=[RecorderChannelNotFoundError("Recorder returned HTTP 404."), self.image,
+                         RecorderError("Recorder request failed or timed out."), self.image,
+                         RecorderChannelNotFoundError("Recorder returned HTTP 404.")],
+        ) as snapshot, patch("app.snapshot_batches._enqueue_item") as enqueue:
+            response = client.post("/api/snapshot-batches?channel_audit_max=5")
+            self.assertEqual(response.status_code, 202)
+            self.assertEqual(response.json()["channel_audit_max"], 5)
+            self.assertEqual(snapshot.call_args_list, [call(i, canonical_only=True) for i in range(1, 6)])
+            enqueue.assert_not_called()
+            report = client.get(f"/api/snapshot-batches/{response.json()['id']}/report").json()
+            self.assertFalse(report["auto_analyze"])
+            self.assertEqual([item["channel"] for item in report["items"]], [1, 2, 3, 4, 5])
+            self.assertEqual(store.get(key), {1: "not_found", 2: "user", 5: "not_found"})
+            inventory = client.get("/api/camera-channels").json()["items"]
+            self.assertEqual([item["status"] for item in inventory],
+                             ["not_found", "available", "unverified", "available", "not_found"])
+        planned, _ = batches._plan_batch("test-only", self.root)
+        self.assertEqual([(item.channel, item.status) for item in planned.items],
+                         [(1, "skipped"), (2, "skipped"), (4, "pending")])
+        with patch("app.scheduled_inspection._recorder_identifier", return_value=str(uuid4())), patch(
+            "app.scheduled_inspection._add_item", side_effect=lambda *args: uuid4(),
+        ) as add:
+            plan = worker._prepare_recorder(
+                batches._utc_now().date(), 1, self._eligible_recorders.return_value[0],
+                set(), "test-only", store,
+            )
+        self.assertEqual([entry[0] for entry in plan.items], [4])
+        self.assertEqual([entry.args[4] for entry in add.call_args_list], [1, 2, 4])
+
+    def test_channel_inventory_imports_old_reports_filters_and_validates_exclusion_identity(self) -> None:
+        report, _ = batches._plan_batch("test-only", self.root)
+        report.status = "completed"
+        report.finished_at = batches._utc_now()
+        report.items[0].status = "completed"
+        report.items[0].has_evidence = True
+        report.items[1].status = "failed"
+        report.items[1].message = "Recorder returned HTTP 404."
+        report.items[2].status = "failed"
+        report.items[2].message = "Recorder request failed or timed out."
+        batches._write_report(self.root, report)
+        with TestClient(app) as client:
+            result = client.get("/api/camera-channels?status=not_found&search=2").json()
+            self.assertEqual(result["total"], 1)
+            self.assertEqual(result["items"][0]["channel"], 2)
+            self.assertFalse(result["items"][0]["excluded"])
+            key = result["items"][0]["recorder_key"]
+            self.assertEqual(client.patch(f"/api/camera-channels/{key}/2", json={"skip": True}).status_code, 200)
+            page = client.get("/api/camera-channels?excluded_only=true&search=001&page_size=1").json()
+            self.assertEqual(page["total"], 1)
+            self.assertEqual(page["items"][0]["exclusion_reason"], "user")
+            self.assertEqual(client.patch(f"/api/camera-channels/{key}/2", json={"skip": False}).status_code, 200)
+            self.assertEqual(client.get("/api/camera-channels?excluded_only=true").json()["total"], 0)
+            self.assertEqual(client.patch(f"/api/camera-channels/{key}/257", json={"skip": True}).status_code, 422)
+            self.assertEqual(client.patch(f"/api/camera-channels/{key}/2", json={"skip": "yes"}).status_code, 422)
+            self._eligible_recorders.return_value = [("001", "Hong Kong", "192.0.2.99", 3)]
+            self.assertEqual(client.patch(f"/api/camera-channels/{key}/2", json={"skip": True}).status_code, 404)
+            self.assertEqual(client.get("/api/camera-channels").json()["items"][0]["status"], "unchecked")
+
+    def test_whole_recorder_404_and_timeouts_remain_unexcluded_after_audit(self) -> None:
+        key = recorder_key("001", "Hong Kong", "http://192.0.2.1:81")
+        for error, status in (
+            (RecorderChannelNotFoundError("Recorder returned HTTP 404."), "not_found"),
+            (RecorderError("Recorder request failed or timed out."), "unverified"),
+        ):
+            with self.subTest(status=status), TestClient(app) as client, patch(
+                "app.snapshot_batches.Recorder.snapshot", side_effect=error,
+            ):
+                response = client.post("/api/snapshot-batches?channel_audit_max=4")
+                self.assertEqual(response.status_code, 202)
+                self.assertEqual(ChannelExclusions(self.root).get(key), {})
+                inventory = client.get("/api/camera-channels").json()["items"]
+                self.assertTrue(all(item["status"] == status and not item["excluded"] for item in inventory))
+
+    def test_channel_observations_keep_newest_result_and_older_discovered_numbers(self) -> None:
+        from datetime import timedelta
+        store = ChannelExclusions(self.root)
+        now = batches._utc_now()
+        store.record_observations({"key": [ChannelObservation(
+            channel=8, status="unverified", message="Timed out", checked_at=now,
+        )]})
+        store.record_observations({"key": [ChannelObservation(
+            channel=8, status="available", message="", checked_at=now - timedelta(days=1),
+        )]})
+        restored = ChannelExclusions(self.root)
+        self.assertEqual(restored.observations("key")[8].status, "unverified")
+        self.assertEqual(restored.channels("key", 2), [1, 2, 8])
+
+    def test_channel_audit_rejects_invalid_ranges_and_capture_limit_combination(self) -> None:
+        with TestClient(app) as client:
+            for value in ("0", "257", "-1", "1.5"):
+                self.assertEqual(client.post(f"/api/snapshot-batches?channel_audit_max={value}").status_code, 422)
+            self.assertEqual(client.post("/api/snapshot-batches?channel_audit_max=4&capture_limit=2").status_code, 422)
+        self._acquire_lock.assert_not_called()
+
+    def test_hikvision_audit_does_not_alias_channel_101_to_channel_one(self) -> None:
+        recorder = Recorder("192.0.2.1", "admin", "test-only", "HIKVISION")
+        with patch.object(
+            recorder, "_get", side_effect=RecorderChannelNotFoundError("Recorder returned HTTP 404."),
+        ) as get:
+            with self.assertRaises(RecorderChannelNotFoundError):
+                recorder.snapshot(101, canonical_only=True)
+            self.assertEqual([entry.args[0] for entry in get.call_args_list],
+                             ["/ISAPI/Streaming/channels/10101/picture"])
+
     def test_start_releases_session_lock_after_planning_failure(self) -> None:
         self._eligible_recorders.side_effect = RuntimeError("Unexpected planning error")
         connection = self._acquire_lock.return_value
@@ -726,6 +846,8 @@ class SnapshotBatchesTest(unittest.TestCase):
         app.dependency_overrides.pop(require_user)
         with TestClient(app) as client:
             self.assertEqual(client.get("/api/snapshot-batches").status_code, 401)
+            self.assertEqual(client.get("/api/camera-channels").status_code, 401)
+            self.assertEqual(client.patch("/api/camera-channels/key/1", json={"skip": True}).status_code, 403)
             self.assertEqual(client.post("/api/snapshot-batches").status_code, 403)
             self.assertEqual(client.post("/api/snapshot-batches", headers={
                 "X-Requested-With": "XMLHttpRequest",

@@ -22,12 +22,13 @@ import { ReportShopNotice } from './components/ReportShopDetails'
 import { cameraLabel } from './recordCamera'
 import { ComparisonBoard } from './components/ComparisonBoard'
 import { StorageManagement } from './components/StorageManagement'
+import { ChannelManagement } from './components/ChannelManagement'
 
 const viewLabels = {
   overview: 'monitoringOverview', rules: 'checkingRules',
   records: 'recognitionRecords', configuration: 'cameraConfiguration',
   reports: 'inspectionReports', worker: 'snapshotWorker', vision: 'visionSettings', users: 'userManagement',
-  compare: 'comparisonBoard', storage: 'storageManagement',
+  compare: 'comparisonBoard', storage: 'storageManagement', channels: 'channelManagement',
 } as const
 
 export function RecognitionWorkspace({ apiStatus, user, onLogout }: { apiStatus: string; user: SessionUser; onLogout: () => void }) {
@@ -187,7 +188,7 @@ export function RecognitionWorkspace({ apiStatus, user, onLogout }: { apiStatus:
       <nav aria-label={t('mainNavigation')}>
         {([
           ['overview', 'grid'], ['compare', 'shield'], ['reports', 'file'], ['records', 'shield'],
-          ['rules', 'sliders'], ['configuration', 'camera'], ['worker', 'clock'], ['storage', 'image'], ['vision', 'sliders'], ['users', 'shield'],
+          ['rules', 'sliders'], ['configuration', 'camera'], ['channels', 'camera'], ['worker', 'clock'], ['storage', 'image'], ['vision', 'sliders'], ['users', 'shield'],
         ] as const).filter(([item]) => (item !== 'rules' && item !== 'users' && item !== 'vision') || user.is_superuser).map(([item, icon]) => <a key={item} className={`nav-item${view === item ? ' active' : ''}`} href="#main-content"
           aria-current={view === item ? 'page' : undefined} title={t(viewLabels[item])}
           onClick={() => {
@@ -258,7 +259,9 @@ export function RecognitionWorkspace({ apiStatus, user, onLogout }: { apiStatus:
           view === 'rules' && user.is_superuser ? <CheckingRules /> :
           view === 'vision' && user.is_superuser ? <VisionConfiguration /> :
           view === 'users' && user.is_superuser ? <UserManagement currentUsername={user.username} /> :
-          view === 'configuration' ? <CameraConfiguration /> : view === 'reports' ? <InspectionReports onSelect={setSelected} onSchedules={() => setView('worker')} initialBatch={reportBatch} initialTab={reportTab} /> :
+          view === 'configuration' ? <CameraConfiguration /> :
+          view === 'channels' ? <ChannelManagement onOpenBatch={id => openReports(id, 'capture')} /> :
+          view === 'reports' ? <InspectionReports onSelect={setSelected} onSchedules={() => setView('worker')} initialBatch={reportBatch} initialTab={reportTab} /> :
           view === 'worker' ? <SnapshotWorker onOpenReports={batch => openReports(batch, 'capture')} /> : <>
         <div className="page-heading">
           <div><p className="eyebrow">{t('qualityAssurance')}</p><h1>{t('recognitionRecords')}</h1>

@@ -22,7 +22,7 @@ from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from app.auth import require_user
-from app.channel_exclusions import ChannelExclusions, exclusion_message, recorder_key
+from app.channel_exclusions import ChannelExclusions, ChannelObservation, exclusion_message, recorder_key
 from app.database import DatabaseSettings, connect
 from app.inspection import InvalidScreenshot, prepare_screenshot
 from app.inspection_reports import Item, ItemPage, Run
@@ -58,6 +58,7 @@ class BatchRun(Run):
     capture_brands: list[Literal["DAHAU", "HIKVISION"]] = Field(default_factory=list)
     stop_requested: list[Literal["DAHAU", "HIKVISION"]] = Field(default_factory=list)
     brand_progress: list[BrandProgress] = Field(default_factory=list)
+    channel_audit_max: int | None = None
 
 
 class BatchReport(BaseModel):
@@ -73,6 +74,7 @@ class BatchReport(BaseModel):
     auto_analyze: bool = False
     analysis_error: str = ""
     schedule_name: str = ""
+    channel_audit_max: int | None = None
 
     def summary(self) -> BatchRun:
         counts = {status: sum(item.status == status for item in self.items)
@@ -97,7 +99,7 @@ class BatchReport(BaseModel):
             status=self.status, started_at=self.started_at, finished_at=self.finished_at,
             total=len(self.items), saved=sum(item.has_evidence for item in self.items),
             error=self.error, analysis_error=self.analysis_error, schedule_name=self.schedule_name,
-            capture_brands=brands, brand_progress=progress, **counts,
+            capture_brands=brands, brand_progress=progress, channel_audit_max=self.channel_audit_max, **counts,
         )
 
 
@@ -223,10 +225,12 @@ def storage_errors(response: Response):
 
 def _plan_batch(password: str, root: Path | None = None,
                 recheck_skipped: bool = False, hikvision_password: str = "",
-                *, brand_filter: Literal["DAHAU", "HIKVISION"] | None = None) -> tuple[BatchReport, dict[int, Recorder]]:
+                *, brand_filter: Literal["DAHAU", "HIKVISION"] | None = None,
+                channel_audit_max: int | None = None) -> tuple[BatchReport, dict[int, Recorder]]:
     root = root if root is not None else RecorderSettings().snapshot_dir
     exclusions = ChannelExclusions(root)
-    report = BatchReport(id=uuid4(), started_at=_utc_now(), items=[], recheck_skipped=recheck_skipped)
+    report = BatchReport(id=uuid4(), started_at=_utc_now(), items=[], recheck_skipped=recheck_skipped,
+                         channel_audit_max=channel_audit_max)
     recorders: dict[int, Recorder] = {}
     seen: set[tuple[str, str, str]] = set()
     rows = (_eligible_recorders(include_missing_addresses=True, brand=brand_filter)
@@ -249,7 +253,7 @@ def _plan_batch(password: str, root: Path | None = None,
         try:
             if not shop or len(shop) > 50 or region not in ("Hong Kong", "Macau"):
                 raise RecorderError("Shop code or region is invalid.")
-            if not isinstance(quantity, int) or not 1 <= quantity <= MAX_CHANNELS:
+            if channel_audit_max is None and (not isinstance(quantity, int) or not 1 <= quantity <= MAX_CHANNELS):
                 raise RecorderError(f"Configured camera count must be between 1 and {MAX_CHANNELS}.")
             if not isinstance(address, str) or not address.strip():
                 raise RecorderError("Recorder internal IP address is missing.")
@@ -267,18 +271,21 @@ def _plan_batch(password: str, root: Path | None = None,
             recorders[index] = recorder
             report.recorder_brands[index] = "HIKVISION" if recorder.brand == "HIKVISION" else "DAHAU"
             report.recorder_keys[index] = recorder_key(shop, region, recorder.base)
-            if not recheck_skipped:
+            if not recheck_skipped and channel_audit_max is None:
                 excluded = exclusions.get(report.recorder_keys[index])
         except RecorderError as error:
             message = str(error)
-        channels = range(1, quantity + 1) if not message else (0,)
+        channels = ((range(1, channel_audit_max + 1) if channel_audit_max is not None
+                     else exclusions.channels(report.recorder_keys[index], quantity)) if not message else (0,))
         for channel in channels:
             skipped_channel = channel in excluded
             report.items.append(Item(
                 id=uuid4(), recorder_index=index, shop_code=shop[:50], region=region[:20],
                 channel=channel, camera_name=f"Channel {channel}" if channel else "",
                 status="skipped" if message or skipped_channel else "pending",
-                coverage_method="none" if message else "excluded" if skipped_channel else "configured_count",
+                coverage_method=("none" if message else "excluded" if skipped_channel else
+                                 "channel_audit" if channel_audit_max else
+                                 "discovered_channel" if channel > quantity else "configured_count"),
                 message=exclusion_message(excluded[channel]) if skipped_channel else message,
                 captured_at=None, has_evidence=False, has_record=False,
                 excluded=skipped_channel, can_exclude=not bool(message),
@@ -326,13 +333,22 @@ def _failure_reason(error: Exception) -> str:
     return f"Unexpected batch processing error ({type(error).__name__}). Check backend logs."
 
 
-def _download_snapshot(recorder: Recorder, channel: int) -> tuple[bytes, datetime]:
-    image = recorder.snapshot(channel)
+def _download_snapshot(recorder: Recorder, channel: int, canonical_only: bool = False) -> tuple[bytes, datetime]:
+    image = recorder.snapshot(channel, canonical_only=True) if canonical_only else recorder.snapshot(channel)
     return image, _utc_now()
 
 
 def _capture_batch(root: Path, report: BatchReport, recorders: dict[int, Recorder], connection,
                    *, stopped: Event | None = None) -> None:
+    last_progress_write = clock.monotonic()
+
+    def write_progress() -> None:
+        nonlocal last_progress_write
+        # Full-range audits can contain tens of thousands of channels.
+        if report.channel_audit_max is None or clock.monotonic() - last_progress_write >= 2:
+            _write_report(root, report)
+            last_progress_write = clock.monotonic()
+
     try:
         exclusions = ChannelExclusions(root)
         queue = AnalysisQueue(root)
@@ -376,13 +392,14 @@ def _capture_batch(root: Path, report: BatchReport, recorders: dict[int, Recorde
                     if index in rejected:
                         item.status = "failed"
                         item.message = "Not attempted: recorder authentication failed on a previous channel."
-                        _write_report(root, report)
+                        write_progress()
                         if items:
                             ready.append(index)
                         continue
                     item.status = "capturing"
-                    _write_report(root, report)
-                    active[pool.submit(_download_snapshot, recorders[index], item.channel)] = item
+                    write_progress()
+                    active[pool.submit(_download_snapshot, recorders[index], item.channel,
+                                       report.channel_audit_max is not None)] = item
                     stopping = stopped is not None and stopped.is_set()
                 if not active:
                     if stopping:
@@ -392,6 +409,7 @@ def _capture_batch(root: Path, report: BatchReport, recorders: dict[int, Recorde
                 for future in completed:
                     item = active.pop(future)
                     index = item.recorder_index
+                    observation_status: Literal["available", "not_found", "unverified"] = "available"
                     try:
                         content, captured_at = future.result()
                         image = prepare_screenshot(content)
@@ -408,9 +426,13 @@ def _capture_batch(root: Path, report: BatchReport, recorders: dict[int, Recorde
                             rejected.add(index)
                         if isinstance(error, RecorderChannelNotFoundError):
                             not_found.setdefault(index, set()).add(item.channel)
+                        observation_status = "not_found" if isinstance(error, RecorderChannelNotFoundError) else "unverified"
                         item.status = "failed"
                         item.message = str(error)[:1000]
-                    _write_report(root, report)
+                    exclusions.record_observations({report.recorder_keys[index]: [ChannelObservation(
+                        channel=item.channel, status=observation_status, message=item.message, checked_at=_utc_now(),
+                    )]})
+                    write_progress()
                     if item.has_evidence and item.captured_at:
                         queue.register_capture(
                             item.id, _evidence_path(root, report, item),
@@ -427,7 +449,8 @@ def _capture_batch(root: Path, report: BatchReport, recorders: dict[int, Recorde
                         ready.append(index)
         for index, key in report.recorder_keys.items():
             exclusions.record_results(
-                key, present.get(index, set()), not_found.get(index, set()), recheck=report.recheck_skipped,
+                key, present.get(index, set()), not_found.get(index, set()),
+                recheck=report.recheck_skipped and report.channel_audit_max is None,
             )
         report.status = "stopped" if any(item.status == "stopped" for item in report.items) else "completed"
         report.finished_at = _utc_now()
@@ -456,26 +479,32 @@ router = APIRouter(prefix="/api/snapshot-batches", tags=["snapshot batches"],
 @router.post("", response_model=BatchRun, status_code=202)
 def start_batch(background: BackgroundTasks, recheck_skipped: bool = False,
                 brand: Literal["DAHAU", "HIKVISION"] | None = None,
-                capture_limit: Annotated[int | None, Query(ge=1, le=2147483647)] = None) -> BatchRun:
+                capture_limit: Annotated[int | None, Query(ge=1, le=2147483647)] = None,
+                channel_audit_max: Annotated[int | None, Query(ge=1, le=MAX_CHANNELS)] = None) -> BatchRun:
     settings = RecorderSettings()
     password = settings.dahau_password.get_secret_value()
     hikvision_password = settings.hikvision_password.get_secret_value()
     if not password.strip() and not hikvision_password.strip():
         raise HTTPException(503, "Manual snapshot capture is not configured.")
+    if capture_limit is not None and channel_audit_max is not None:
+        raise HTTPException(422, "A channel audit cannot be combined with a capture limit.")
     if capture_limit is not None:
         require_vision()
     try:
         ensure_snapshot_capacity(settings.snapshot_dir)
     except SnapshotStorageError as error:
         raise HTTPException(503, str(error)) from None
-    auto_analyze = capture_limit is not None or AnalysisQueue(settings.snapshot_dir).auto_analyze()
+    auto_analyze = channel_audit_max is None and (
+        capture_limit is not None or AnalysisQueue(settings.snapshot_dir).auto_analyze()
+    )
     connection = _acquire_lock()
     if connection is None:
         raise HTTPException(409, "A manual snapshot batch is already running.")
     try:
         _recover_interrupted(settings.snapshot_dir)
         report, recorders = _plan_batch(
-            password, settings.snapshot_dir, recheck_skipped, hikvision_password, brand_filter=brand,
+            password, settings.snapshot_dir, recheck_skipped, hikvision_password,
+            brand_filter=brand, channel_audit_max=channel_audit_max,
         )
         if not report.items:
             raise HTTPException(422, "No recorders match the selected brand for batch capture.")

@@ -281,6 +281,8 @@ export function InspectionReports({ onSelect, onSchedules, initialBatch, initial
             <td>{item.coverage_method === 'recorder_titles' ? t('coverageTitles') :
               item.coverage_method === 'count_fallback' ? t('coverageFallback') :
               item.coverage_method === 'configured_count' ? t('coverageConfiguredCount') :
+              item.coverage_method === 'channel_audit' ? t('coverageChannelAudit') :
+              item.coverage_method === 'discovered_channel' ? t('coverageDiscoveredChannel') :
               item.coverage_method === 'excluded' ? t('coverageExcluded') : t('coverageNone')}
               {item.message && <span className="cell-subtitle">{item.message}</span>}</td><td>
               {item.can_exclude && <button className="text-button" disabled={exclusionBusy !== null || run.status === 'running'}

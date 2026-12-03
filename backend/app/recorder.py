@@ -99,14 +99,15 @@ class Recorder:
         except (URLError, OSError, ValueError):
             raise RecorderError("Recorder request failed or timed out.") from None
 
-    def snapshot(self, channel: int) -> bytes:
+    def snapshot(self, channel: int, *, canonical_only: bool = False) -> bytes:
         if not 1 <= channel <= MAX_CHANNELS:
             raise RecorderError("Invalid channel number.")
         if self.brand == "HIKVISION":
-            for path in (
+            paths = (
                 f"/ISAPI/Streaming/channels/{channel * 100 + 1}/picture",
                 f"/ISAPI/Streaming/channels/{channel}/picture",
-            ):
+            )
+            for path in paths[:1] if canonical_only else paths:
                 try:
                     return self._get(path, MAX_UPLOAD_BYTES)
                 except RecorderChannelNotFoundError:

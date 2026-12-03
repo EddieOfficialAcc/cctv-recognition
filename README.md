@@ -105,7 +105,9 @@ The application database login requires SELECT permission on `dbo.cctv_config`.
 ### Recorder snapshots
 
 Manual batches and scheduled checks select `DAHAU` and `HIKVISION` rows in
-`dbo.cctv_config` and request channels 1 through `cam_qty`. Dahua uses its CGI
+`dbo.cctv_config` and request channels 1 through `cam_qty`, plus any higher
+channel numbers previously discovered by a channel audit. Excluded channels
+are skipped; channel numbers are never renumbered to close gaps. Dahua uses its CGI
 snapshot endpoint; Hikvision uses ISAPI. Both use HTTP Digest authentication
 and the port embedded in `internal_ip` (default 81). The separate `port` field
 is not used for capture.
@@ -186,6 +188,48 @@ The workbook is not automatically imported. Check network access, credentials,
 camera compatibility, archive permissions and storage capacity before enabling
 capture. HTTP does not encrypt snapshots; use a trusted network. API login
 success does not guarantee that every recorder or channel supports snapshots.
+
+### Channel management
+
+**Channel management** lists current Dahua and Hikvision recorders and their
+individual channels, including gaps and channels observed beyond `cam_qty`.
+Existing completed/interrupted batch reports are imported once into a persistent
+local inventory. Search by shop, region, brand or exact channel number; filter
+by last observed result or show excluded channels only. Invalid recorder
+configuration remains visible as an unverified recorder entry. Snapshot
+availability means that an image was returned, not that a physical camera is
+healthy or even connected: recorders can return placeholder images.
+
+Use **Scan recorder channels** to request every number from 1 to an explicit
+upper limit (default and supported maximum: 256), independent of `cam_qty`.
+Choose one brand or both. The audit retries excluded channels, archives valid
+snapshots, records individual outcomes and never automatically queues AI review,
+even when automatic analysis is enabled. It uses the existing capture lock,
+bounded recorder concurrency and per-brand stop controls; open **View progress /
+stop capture** to stop it. Unreachable recorders can make a full audit take
+hours. A finite scan only covers its chosen range. Hikvision discovery uses
+canonical ISAPI IDs (`channel * 100 + 1`); the legacy raw-ID fallback is not
+used during discovery because, for example, stream ID 101 can mean camera 1
+rather than camera 101.
+
+**HTTP 404 / suspected absent** is evidence, not proof of a nonexistent camera.
+A channel is automatically excluded only when another channel on the same
+recorder returns a valid image during that capture. Whole-recorder 404 failures,
+timeouts, HTTP 400/503, login failures and black images are not automatically
+excluded. Use **Skip next time** only for channels known not to exist; use
+**Re-enable channel** to restore them. Manual exclusions survive audits,
+including successful rechecks. Ordinary batch **Recheck skipped channels**
+retains its existing behavior of clearing exclusions after a successful retry.
+Settings apply to future manual batches and scheduled checks, not plans already
+running. Newly discovered working channel numbers are added to future plans
+without treating `cam_qty` as the highest possible channel; invalid camera-count
+configuration must still be corrected before ordinary captures can run.
+
+Inventory, discovery history and exclusions are kept in
+`channel-exclusions.sqlite3` under the snapshot archive, independently of capture
+report retention. Changing a recorder's shop, region or normalized address gives
+it a new identity; old exclusions and observations do not transfer. No camera
+or SQL Server configuration is rewritten by a scan.
 
 ### Storage management
 

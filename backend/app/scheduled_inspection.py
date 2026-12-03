@@ -134,15 +134,17 @@ def _prepare_recorder(run_date: date, recorder_index: int, row,
         return None
 
     recorder_id = _recorder_identifier(shop, region, recorder.base)
-    excluded = exclusions.get(recorder_key(shop, region, recorder.base)) if exclusions is not None else {}
+    key = recorder_key(shop, region, recorder.base)
+    excluded = exclusions.get(key) if exclusions is not None else {}
     items = []
-    for channel in range(1, quantity + 1):
+    channels = exclusions.channels(key, quantity) if exclusions is not None else range(1, quantity + 1)
+    for channel in channels:
         name = f"Channel {channel}"
         identity = f"{name} [{recorder_id}]"
         item_id = _add_item(
             run_date, recorder_index, shop, region, channel, name,
             "skipped" if channel in excluded else "pending",
-            "excluded" if channel in excluded else "configured_count",
+            "excluded" if channel in excluded else "discovered_channel" if channel > quantity else "configured_count",
             exclusion_message(excluded[channel]) if channel in excluded else "",
         )
         if channel not in excluded:

@@ -127,6 +127,7 @@ export interface InspectionRun {
   capture_brands?: Array<Exclude<CameraBrandFilter, ''>>
   stop_requested?: Array<Exclude<CameraBrandFilter, ''>>
   brand_progress?: BrandProgress[]
+  channel_audit_max?: number | null
 }
 
 export interface InspectionItem {
@@ -304,6 +305,9 @@ function isInspectionRun(value: unknown): value is InspectionRun {
 function isSnapshotBatch(value: unknown): value is InspectionRun & { id: string } {
   return isInspectionRun(value) && typeof value.id === 'string' &&
     (value.stopped === undefined || typeof value.stopped === 'number') &&
+    (value.channel_audit_max === undefined || value.channel_audit_max === null ||
+      (typeof value.channel_audit_max === 'number' && Number.isInteger(value.channel_audit_max) &&
+        value.channel_audit_max >= 1 && value.channel_audit_max <= 256)) &&
     (value.brand_progress === undefined || (Array.isArray(value.brand_progress) && value.brand_progress.every(group =>
       isObject(group) && ['DAHAU', 'HIKVISION', 'UNKNOWN'].includes(String(group.brand)) &&
       ['total', 'completed', 'failed', 'skipped', 'interrupted', 'stopped', 'saved']
@@ -574,13 +578,60 @@ export async function captureCameraSnapshot(shop_code: string, region: string, c
   return image
 }
 
-export function startSnapshotBatch(recheckSkipped = false, brand: CameraBrandFilter = '', captureLimit?: number) {
+export function startSnapshotBatch(recheckSkipped = false, brand: CameraBrandFilter = '', captureLimit?: number, channelAuditMax?: number) {
   const params = new URLSearchParams({ recheck_skipped: String(recheckSkipped) })
   if (brand) params.set('brand', brand)
   if (captureLimit !== undefined) params.set('capture_limit', String(captureLimit))
+  if (channelAuditMax !== undefined) params.set('channel_audit_max', String(channelAuditMax))
   return request(`/api/snapshot-batches?${params}`, isSnapshotBatch, {
     method: 'POST', headers: { 'X-Requested-With': 'XMLHttpRequest' },
   })
+}
+
+export const channelStatusKeys = {
+  available: 'channelAvailable', not_found: 'channelNotFound',
+  unverified: 'channelUnverified', unchecked: 'channelUnchecked',
+} as const satisfies Record<string, MessageKey>
+
+export interface ManagedChannel {
+  recorder_key: string | null
+  shop_code: string
+  region: string
+  brand: string
+  channel: number
+  configured_count: number | null
+  status: keyof typeof channelStatusKeys
+  message: string
+  checked_at: string | null
+  excluded: boolean
+  exclusion_reason: string | null
+}
+
+export interface ChannelPage {
+  items: ManagedChannel[]
+  total: number
+  page: number
+  page_size: number
+}
+
+export function fetchChannels(params: URLSearchParams, signal?: AbortSignal) {
+  return request(`/api/camera-channels?${params}`, (value): value is ChannelPage =>
+    isObject(value) && typeof value.total === 'number' && typeof value.page === 'number' &&
+    typeof value.page_size === 'number' && Array.isArray(value.items) && value.items.every(item =>
+      isObject(item) && (item.recorder_key === null || typeof item.recorder_key === 'string') &&
+      typeof item.shop_code === 'string' && typeof item.region === 'string' && typeof item.brand === 'string' &&
+      typeof item.channel === 'number' && (item.configured_count === null || typeof item.configured_count === 'number') &&
+      typeof item.status === 'string' && Object.hasOwn(channelStatusKeys, item.status) &&
+      typeof item.message === 'string' && (item.checked_at === null || typeof item.checked_at === 'string') &&
+      typeof item.excluded === 'boolean' && (item.exclusion_reason === null || typeof item.exclusion_reason === 'string')),
+    { signal, cache: 'no-store' })
+}
+
+export function setManagedChannelExclusion(key: string, channel: number, skip: boolean) {
+  return request(`/api/camera-channels/${encodeURIComponent(key)}/${channel}`,
+    (value): value is { skip: boolean } => isObject(value) && typeof value.skip === 'boolean',
+    { method: 'PATCH', headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+      body: JSON.stringify({ skip }) })
 }
 
 export function stopSnapshotBatchBrand(id: string, brand: Exclude<CameraBrandFilter, ''>) {
