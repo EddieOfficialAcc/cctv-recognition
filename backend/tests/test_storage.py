@@ -80,6 +80,39 @@ class StorageTest(unittest.TestCase):
                 self.assertEqual(response.status_code, 503)
                 self.assertNotIn("private path", response.text)
 
+    def test_archive_cache_refresh_expiry_and_live_capacity(self) -> None:
+        image = self.root / "manual" / "image.jpeg"
+        image.parent.mkdir()
+        image.write_bytes(b"one")
+        settings = RecorderSettings(_env_file=None, snapshot_dir=self.root)
+        app.dependency_overrides[require_user] = lambda: "operator"
+        self.addCleanup(app.dependency_overrides.pop, require_user, None)
+        with patch("app.storage_api._archive_cache", None), patch(
+            "app.storage_api.RecorderSettings", return_value=settings,
+        ), patch("app.storage_api.monotonic", return_value=100) as clock, patch(
+            "app.snapshot_storage._disk_usage", return_value=Usage(2000, 0, 500),
+        ) as usage, patch("app.storage_api.storage_status", wraps=storage_status) as scan, TestClient(app) as client:
+            first = client.get("/api/storage").json()
+            self.assertEqual((first["archive_bytes"], first["free_bytes"]), (3, 500))
+            image.write_bytes(b"longer")
+            usage.return_value = Usage(2000, 0, 100)
+            cached = client.get("/api/storage").json()
+            self.assertEqual((cached["archive_bytes"], cached["free_bytes"], cached["status"]), (3, 100, "critical"))
+            self.assertEqual(scan.call_count, 1)
+            refreshed = client.get("/api/storage?refresh=true").json()
+            self.assertEqual(refreshed["archive_bytes"], 6)
+            self.assertEqual(scan.call_count, 2)
+            image.write_bytes(b"latest!")
+            clock.return_value = 130
+            self.assertEqual(client.get("/api/storage").json()["archive_bytes"], 7)
+            self.assertEqual(scan.call_count, 3)
+
+            scan.side_effect = OSError("private path")
+            failed = client.get("/api/storage?refresh=true")
+            self.assertEqual(failed.status_code, 503)
+            self.assertNotIn("private path", failed.text)
+            self.assertEqual(client.get("/api/storage").status_code, 503)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,28 +1,44 @@
-import { useEffect, useRef, useState } from 'react'
+import { Component, lazy, Suspense, useEffect, useRef, useState, type ErrorInfo, type ReactNode } from 'react'
 import {
   authRequest, categoryKeys, checkKeys, deleteRecords, fetchRecords, fetchStorageCapacity, regionKeys,
   type RecognitionPage, type RecognitionRecord, type SessionUser, type StorageCapacity,
 } from './api'
 import { EvidenceImage } from './components/EvidenceImage'
 import { Dialog } from './components/Dialog'
-import { CameraConfiguration } from './components/CameraConfiguration'
-import { InspectionReports } from './components/InspectionReports'
 import { Icon } from './components/Icon'
 import { RecordDrawer } from './components/RecordDrawer'
-import { SnapshotWorker } from './components/SnapshotWorker'
 import { MonitoringOverview } from './components/MonitoringOverview'
-import { CheckingRules } from './components/CheckingRules'
-import { VisionConfiguration } from './components/VisionConfiguration'
-import { UserManagement } from './components/UserManagement'
 import { Brand } from './components/Brand'
 import { useLocale } from './localization'
 import { isLanguage } from './messages'
 import { shopKey, useReportShops } from './reportShops'
 import { ReportShopNotice } from './components/ReportShopDetails'
 import { cameraLabel } from './recordCamera'
-import { ComparisonBoard } from './components/ComparisonBoard'
-import { StorageManagement } from './components/StorageManagement'
-import { ChannelManagement } from './components/ChannelManagement'
+
+const CameraConfiguration = lazy(() => import('./components/CameraConfiguration').then(module => ({ default: module.CameraConfiguration })))
+const InspectionReports = lazy(() => import('./components/InspectionReports').then(module => ({ default: module.InspectionReports })))
+const SnapshotWorker = lazy(() => import('./components/SnapshotWorker').then(module => ({ default: module.SnapshotWorker })))
+const CheckingRules = lazy(() => import('./components/CheckingRules').then(module => ({ default: module.CheckingRules })))
+const VisionConfiguration = lazy(() => import('./components/VisionConfiguration').then(module => ({ default: module.VisionConfiguration })))
+const UserManagement = lazy(() => import('./components/UserManagement').then(module => ({ default: module.UserManagement })))
+const ComparisonBoard = lazy(() => import('./components/ComparisonBoard').then(module => ({ default: module.ComparisonBoard })))
+const StorageManagement = lazy(() => import('./components/StorageManagement').then(module => ({ default: module.StorageManagement })))
+const ChannelManagement = lazy(() => import('./components/ChannelManagement').then(module => ({ default: module.ChannelManagement })))
+
+class PageErrorBoundary extends Component<{ children: ReactNode; message: string; reloadLabel: string }, { failed: boolean }> {
+  state = { failed: false }
+
+  static getDerivedStateFromError() { return { failed: true } }
+
+  componentDidCatch(error: Error, info: ErrorInfo) { console.error('Page failed to load:', error, info) }
+
+  render() {
+    if (this.state.failed) return <div className="error-message" role="alert">
+      {this.props.message} <button className="text-button" onClick={() => window.location.reload()}>{this.props.reloadLabel}</button>
+    </div>
+    return this.props.children
+  }
+}
 
 const viewLabels = {
   overview: 'monitoringOverview', rules: 'checkingRules',
@@ -37,6 +53,7 @@ export function RecognitionWorkspace({ apiStatus, user, onLogout }: { apiStatus:
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<Error | null>(null)
   const [search, setSearch] = useState('')
+  const lastRequestedSearch = useRef('')
   const [outcome, setOutcome] = useState('')
   const [region, setRegion] = useState('')
   const [page, setPage] = useState(1)
@@ -110,6 +127,7 @@ export function RecognitionWorkspace({ apiStatus, user, onLogout }: { apiStatus:
     if (view !== 'records') return
     const controller = new AbortController()
     const timer = setTimeout(() => {
+      lastRequestedSearch.current = search
       setLoading(true); setError(null)
       const params = new URLSearchParams({ page: String(page), page_size: '20', search })
       if (outcome) params.set('outcome', outcome)
@@ -127,7 +145,7 @@ export function RecognitionWorkspace({ apiStatus, user, onLogout }: { apiStatus:
           setLoading(false)
         }
       })
-    }, 250)
+    }, search === lastRequestedSearch.current ? 0 : 250)
     return () => { clearTimeout(timer); controller.abort() }
   }, [view, page, search, outcome, region, refresh])
 
@@ -250,6 +268,8 @@ export function RecognitionWorkspace({ apiStatus, user, onLogout }: { apiStatus:
             <p>{t(capacityError ? 'storageMonitoringError' : capacity?.status === 'critical' ? 'storageCriticalHint' : 'storageWarningHint')}</p>
             {view !== 'storage' && <button className="text-button" onClick={() => setView('storage')}>{t('storageManagement')}</button>}</div>
         </div>}
+        <PageErrorBoundary key={view} message={t('pageLoadError')} reloadLabel={t('reloadApp')}>
+        <Suspense fallback={<div className="empty-state" role="status"><span className="spinner large" /><p>{t('loadingTitle')}</p></div>}>
         {view === 'overview' ? <MonitoringOverview onSchedules={() => setView('worker')} onReports={openReports}
           onManualCapture={() => openReports(undefined, 'capture')}
           onCameras={() => setView('configuration')} onRecords={() => setView('records')}
@@ -357,6 +377,8 @@ export function RecognitionWorkspace({ apiStatus, user, onLogout }: { apiStatus:
         </section>
         <footer className="workspace-footer"><span><Icon name="shield" size={14} />{t('evidenceStored')}</span><span>{t('datesHkt')}</span></footer>
         </>}
+        </Suspense>
+        </PageErrorBoundary>
       </main>
     </div>
     {user.is_superuser && deleting && <Dialog title={t(deleting === 'all' ? 'deleteAllRecords' : 'deleteRecord')}

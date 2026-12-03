@@ -413,8 +413,8 @@ export function fetchStorageCapacity(signal: AbortSignal) {
   return request('/api/storage/capacity', isStorageCapacity, { signal })
 }
 
-export function fetchStorageStatus(signal: AbortSignal) {
-  return request('/api/storage', (value): value is StorageStatus => isStorageCapacity(value) && isObject(value) &&
+export function fetchStorageStatus(signal: AbortSignal, refresh = false) {
+  return request(refresh ? '/api/storage?refresh=true' : '/api/storage', (value): value is StorageStatus => isStorageCapacity(value) && isObject(value) &&
     ['archive_bytes', 'batch_bytes', 'manual_bytes', 'other_bytes', 'file_count'].every(key =>
       typeof value[key] === 'number' && Number.isSafeInteger(value[key]) && value[key] >= 0), { signal })
 }

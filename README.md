@@ -235,8 +235,9 @@ or SQL Server configuration is rewritten by a scan.
 
 **Storage management** shows the snapshot filesystem's total and available space,
 the archive's logical file sizes and a breakdown of batches, single-camera
-captures and other files (including local SQLite databases). Refresh the page to
-update the figures. While users are signed in, a lightweight filesystem check
+captures and other files (including local SQLite databases). Archive figures are
+cached for up to 30 seconds per backend process; the Refresh button forces a new
+scan. Available space and reserve checks are always current. While users are signed in, a lightweight filesystem check
 also runs once per minute and displays warnings throughout the application.
 SQL Server data, backups, other filesystems and other
 applications are not included in the archive breakdown.

@@ -20,7 +20,7 @@ export function StorageManagement({ onReports, onRecords }: { onReports: () => v
 
   useEffect(() => {
     const controller = new AbortController()
-    void fetchStorageStatus(controller.signal).then(result => {
+    void fetchStorageStatus(controller.signal, refresh > 0).then(result => {
       if (!controller.signal.aborted) { setData(result); setError(null); setLoading(false) }
     }).catch(cause => {
       if (!controller.signal.aborted) {
@@ -65,6 +65,7 @@ export function StorageManagement({ onReports, onRecords }: { onReports: () => v
             <p>{t('storageOther')}: <strong>{bytes(data.other_bytes)}</strong></p>
             <p>{t('storageFiles', { count: data.file_count.toLocaleString(language) })}</p>
             <p>{t('storageWarningThreshold', { size: bytes(data.warning_bytes) })}</p>
+            <p>{t('storageCacheHint')}</p>
             <p>{t('storageScope')}</p>
             <p>{t('storageNoCleanup')}</p>
             <div className="configuration-actions">
