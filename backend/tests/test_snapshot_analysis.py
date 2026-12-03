@@ -25,6 +25,7 @@ from app.recorder import RecorderSettings
 from app.vision_analysis import AnalysisError, RetryableAnalysisError, VisionResponse, VisionSettings
 from app.vision_config import VisionConnection
 from app.checking_rules import RuleValues
+from app.timestamp_ocr import TimestampOcrFallback
 
 
 @patch.dict(os.environ, {"SNAPSHOT_ANALYSIS_WORKER_ENABLED": "false"})
@@ -49,6 +50,7 @@ class SnapshotAnalysisTest(unittest.TestCase):
             ("repository.get_record", None), ("repository.recorder_identifier", "stable-recorder"),
             ("repository.save_record", None),
             ("analyze_screenshot", self.result),
+            ("read_timestamp_fallback", TimestampOcrFallback(state="unreadable")),
         ):
             mock = patch(f"app.snapshot_analysis.{target}", return_value=result)
             self.addCleanup(mock.stop)
@@ -83,6 +85,90 @@ class SnapshotAnalysisTest(unittest.TestCase):
         self.assertEqual((report.summary.total, report.summary.completed, report.summary.flagged), (1, 1, 1))
         self.assertEqual(report.items[0].record.id, item_id)
         self.assertEqual(report.items[0].record.captured_at, self.captured)
+        self.read_timestamp_fallback.assert_not_called()
+
+    def test_terminal_ai_failure_keeps_failed_status_and_persists_timestamp_candidate(self):
+        self.enqueue()
+        self.analyze_screenshot.side_effect = AnalysisError("Vision analysis service rejected the request.")
+        fallback = TimestampOcrFallback(state="readable", reading="2026-11-26 09:30:00", difference_seconds=0)
+        self.read_timestamp_fallback.return_value = fallback
+        self.process()
+        self.read_timestamp_fallback.assert_called_once_with(self.image, self.captured)
+        self.save_record.assert_not_called()
+        reopened = analysis.AnalysisQueue(self.root)
+        report = reopened.page(self.source, status="failed")
+        self.assertEqual((report.summary.completed, report.summary.failed), (0, 1))
+        self.assertEqual(report.items[0].timestamp_fallback, fallback)
+        self.assertIsNone(report.items[0].record)
+        self.assertIn("rejected", report.items[0].message)
+        reopened.retry_failed(self.source)
+        self.assertIsNone(reopened.page(self.source).items[0].timestamp_fallback)
+        self.analyze_screenshot.side_effect = None
+        self.process()
+        self.assertEqual(reopened.page(self.source).summary.completed, 1)
+        self.read_timestamp_fallback.assert_called_once()
+
+    def test_timestamp_fallback_waits_until_transient_ai_retries_are_exhausted(self):
+        self.enqueue()
+        self.analyze_screenshot.side_effect = RetryableAnalysisError("HTTP 503")
+        for index in range(3):
+            with self.queue.connection() as db:
+                db.execute("UPDATE jobs SET available=0")
+            self.process()
+            self.assertEqual(self.read_timestamp_fallback.call_count, 1 if index == 2 else 0)
+        self.assertEqual(self.queue.page(self.source).summary.failed, 1)
+
+    def test_local_signal_survives_ai_failure_and_is_cleared_on_retry(self):
+        self.enqueue()
+        error = AnalysisError("Provider rejected request.")
+        error.local_signal = RecognitionCheck(
+            category="signal", status="flagged", explanation='{"source":"local-pixels-v1","reason":"black"}',
+        )
+        self.analyze_screenshot.side_effect = error
+        self.process()
+        report = analysis.AnalysisQueue(self.root).page(self.source)
+        self.assertEqual(report.items[0].local_signal, error.local_signal)
+        self.assertEqual(report.items[0].status, "failed")
+        self.save_record.assert_not_called()
+        self.queue.retry_failed(self.source)
+        self.assertIsNone(self.queue.page(self.source).items[0].local_signal)
+
+    def test_changed_capture_does_not_trigger_ocr(self):
+        _, path = self.enqueue()
+        path.write_bytes(b"changed")
+        self.process()
+        self.read_timestamp_fallback.assert_not_called()
+        self.analyze_screenshot.assert_not_called()
+        self.assertEqual(self.queue.page(self.source).summary.failed, 1)
+
+    def test_existing_failed_ocr_does_not_replay_ai_or_change_attempts(self):
+        item_id, _ = self.enqueue()
+        row = self.queue.claim(self.owner)
+        self.queue.fail(row, "Provider rejected request.")
+        fallback = TimestampOcrFallback(state="readable", reading="2026-11-26 09:30:00", difference_seconds=0)
+        self.read_timestamp_fallback.return_value = fallback
+        for _ in range(2):
+            self.assertEqual(self.queue.ocr_failed_item(self.source, item_id), fallback)
+        self.analyze_screenshot.assert_not_called()
+        self.read_timestamp_fallback.assert_called_once_with(self.image, self.captured)
+        item = self.queue.page(self.source).items[0]
+        self.assertEqual((item.status, item.attempts, item.message), ("failed", 1, "Provider rejected request."))
+        with self.assertRaises(analysis.TimestampFallbackConflict):
+            self.queue.ocr_failed_item(f"batch:{uuid4()}", item_id)
+        self.queue.retry_failed(self.source)
+        with self.assertRaises(analysis.TimestampFallbackConflict):
+            self.queue.ocr_failed_item(self.source, item_id)
+
+    def test_ocr_result_is_discarded_if_ai_state_changes_while_ocr_runs(self):
+        item_id, _ = self.enqueue()
+        self.queue.fail(self.queue.claim(self.owner), "Provider rejected request.")
+        def read(*args):
+            self.queue.retry_failed(self.source)
+            return TimestampOcrFallback(state="unreadable")
+        self.read_timestamp_fallback.side_effect = read
+        with self.assertRaises(analysis.TimestampFallbackConflict):
+            self.queue.ocr_failed_item(self.source, item_id)
+        self.assertIsNone(self.queue.page(self.source).items[0].timestamp_fallback)
 
     def test_comparison_selects_latest_strictly_earlier_capture_for_same_recorder_and_channel(self):
         item_id, _ = self.enqueue()
@@ -677,6 +763,80 @@ class SnapshotAnalysisTest(unittest.TestCase):
                 self.assertEqual(client.patch("/api/snapshot-analysis/settings", json={"auto_analyze": False}).status_code, 200)
             snapshot.assert_not_called()
         self.analyze_screenshot.assert_not_called()
+
+    def test_api_existing_failed_timestamp_ocr_needs_no_vision_credentials(self):
+        report = self.api_setup(1)
+        base = f"/api/snapshot-analysis/batch/{report.id}"
+        with TestClient(app) as client:
+            client.post(f"/api/snapshot-batches/{report.id}/analysis", json={"limit": None})
+            item_id = report.items[0].id
+            endpoint = f"{base}/items/{item_id}/timestamp-fallback"
+            self.assertEqual(client.post(endpoint).status_code, 409)
+            row = self.queue.claim(self.owner)
+            self.queue.fail(row, "Provider rejected request.")
+            with patch("app.snapshot_analysis_api.vision_configured", return_value=False):
+                response = client.post(endpoint)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json()["state"], "unreadable")
+            item = client.get(base).json()["items"][0]
+            self.assertEqual((item["status"], item["attempts"]), ("failed", 1))
+            self.assertEqual(item["timestamp_fallback"], response.json())
+            self.assertEqual(response.headers["cache-control"], "no-store")
+        self.analyze_screenshot.assert_not_called()
+
+    def test_api_failed_local_signal_does_not_contact_ai_or_run_ocr(self):
+        buffer = BytesIO()
+        Image.new("RGB", (640, 360), "black").save(buffer, "JPEG")
+        self.image = buffer.getvalue()
+        report = self.api_setup(1)
+        base = f"/api/snapshot-analysis/batch/{report.id}"
+        with TestClient(app) as client:
+            client.post(f"/api/snapshot-batches/{report.id}/analysis", json={"limit": None})
+            item_id = report.items[0].id
+            endpoint = f"{base}/items/{item_id}/local-signal"
+            self.assertEqual(client.post(endpoint).status_code, 409)
+            self.queue.fail(self.queue.claim(self.owner), "AI review rejected.")
+            with patch("app.snapshot_analysis_api.vision_configured", return_value=False):
+                result = client.post(endpoint)
+            self.assertEqual(result.status_code, 200)
+            self.assertEqual(result.json()["status"], "flagged")
+            self.assertEqual(result.headers["cache-control"], "no-store")
+            item = client.get(base).json()["items"][0]
+            self.assertEqual((item["status"], item["attempts"]), ("failed", 1))
+            self.assertEqual(item["message"], "AI review rejected.")
+            self.assertEqual(item["local_signal"], result.json())
+            self.assertIsNone(item["timestamp_fallback"])
+            self.assertEqual(client.post(endpoint).json(), result.json())
+        self.analyze_screenshot.assert_not_called()
+        self.read_timestamp_fallback.assert_not_called()
+        self.save_record.assert_not_called()
+
+    def test_failed_local_signal_inconclusive_and_changed_evidence(self):
+        item_id, path = self.enqueue()
+        self.queue.fail(self.queue.claim(self.owner), "AI review rejected.")
+        check = self.queue.check_failed_signal(self.source, item_id)
+        self.assertEqual(check.status, "not_assessed")
+        with self.assertRaises(analysis.TimestampFallbackConflict):
+            self.queue.check_failed_signal(f"batch:{uuid4()}", item_id)
+        with self.queue.connection() as db:
+            db.execute("UPDATE jobs SET local_signal=NULL WHERE id=?", (str(item_id),))
+        path.write_bytes(b"changed")
+        with self.assertRaises(analysis.QueueError):
+            self.queue.check_failed_signal(self.source, item_id)
+        self.assertIsNone(self.queue.page(self.source).items[0].local_signal)
+
+    def test_failed_local_signal_discards_result_after_concurrent_ai_retry(self):
+        item_id, _ = self.enqueue()
+        self.queue.fail(self.queue.claim(self.owner), "AI review rejected.")
+        def check(image):
+            self.queue.retry_failed(self.source)
+            return None
+        with patch("app.snapshot_analysis.local_signal_check", side_effect=check):
+            with self.assertRaises(analysis.TimestampFallbackConflict):
+                self.queue.check_failed_signal(self.source, item_id)
+        item = self.queue.page(self.source).items[0]
+        self.assertEqual(item.status, "queued")
+        self.assertIsNone(item.local_signal)
 
     def test_api_selects_only_requested_saved_snapshots_without_recapture(self):
         report = self.api_setup(26)

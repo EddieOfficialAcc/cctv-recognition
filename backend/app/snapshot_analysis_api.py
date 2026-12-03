@@ -7,10 +7,15 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field, ValidationError
 
 from app.auth import require_user
+from app.inspection import InvalidScreenshot
 from app.recorder import RecorderSettings
-from app.snapshot_analysis import AnalysisPage, AnalysisQueue, AnalysisStatus, QueueError, QueueSettings
+from app.recognition_models import RecognitionCheck
+from app.snapshot_analysis import (
+    AnalysisPage, AnalysisQueue, AnalysisStatus, QueueError, QueueSettings, TimestampFallbackConflict,
+)
 from app.vision_analysis import load_vision_settings
 from app.vision_config import VisionConfigError
+from app.timestamp_ocr import TimestampOcrFallback
 
 logger = logging.getLogger(__name__)
 
@@ -103,6 +108,32 @@ def stop_analysis(kind: Literal["batch", "scheduled"], source_id: str) -> Analys
     source = _source(kind, source_id)
     queue.stop_source(source)
     return queue.page(source)
+
+
+@router.post("/{kind}/{source_id}/items/{item_id}/timestamp-fallback", response_model=TimestampOcrFallback)
+def timestamp_fallback(kind: Literal["batch", "scheduled"], source_id: str, item_id: UUID) -> TimestampOcrFallback:
+    queue = AnalysisQueue(RecorderSettings().snapshot_dir)
+    source = _source(kind, source_id)
+    try:
+        return queue.ocr_failed_item(source, item_id)
+    except TimestampFallbackConflict as error:
+        logger.warning("Timestamp fallback rejected (%s).", type(error).__name__)
+        raise HTTPException(409, str(error)) from None
+
+
+@router.post("/{kind}/{source_id}/items/{item_id}/local-signal", response_model=RecognitionCheck)
+def local_signal(kind: Literal["batch", "scheduled"], source_id: str, item_id: UUID) -> RecognitionCheck:
+    queue = AnalysisQueue(RecorderSettings().snapshot_dir)
+    source = _source(kind, source_id)
+    try:
+        return queue.check_failed_signal(source, item_id)
+    except TimestampFallbackConflict as error:
+        logger.warning("Local signal check rejected (%s).", type(error).__name__)
+        raise HTTPException(409, str(error)) from None
+    except InvalidScreenshot as error:
+        logger.warning("Local signal image is invalid.")
+        raise HTTPException(422, str(error)) from None
+
 
 
 @router.post("/{kind}/{source_id}/resume", response_model=AnalysisPage, status_code=202)

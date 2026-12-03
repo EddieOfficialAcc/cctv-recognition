@@ -625,6 +625,19 @@ export interface AnalysisItem {
   message: string
   retry_at: string | null
   record: RecognitionRecord | null
+  timestamp_fallback?: {
+    state: 'readable' | 'unreadable' | 'ambiguous' | 'unavailable'
+    reading: string | null
+    difference_seconds: number | null
+  } | null
+  local_signal?: RecognitionCheck | null
+}
+
+function isTimestampFallback(value: unknown): value is NonNullable<AnalysisItem['timestamp_fallback']> {
+  return isObject(value) && ['readable', 'unreadable', 'ambiguous', 'unavailable'].includes(String(value.state)) &&
+    (value.state === 'readable' ? typeof value.reading === 'string' : value.reading === null) &&
+    (value.difference_seconds === null ||
+      (typeof value.difference_seconds === 'number' && Number.isSafeInteger(value.difference_seconds)))
 }
 
 export interface AnalysisPage {
@@ -653,6 +666,10 @@ function isAnalysisPage(value: unknown): value is AnalysisPage {
       ['queued', 'analyzing', 'completed', 'failed', 'stopped'].includes(String(item.status)) &&
       (item.retry_at === null || typeof item.retry_at === 'string') &&
       (item.record === null || isRecord(item.record)) &&
+      (item.timestamp_fallback === undefined || item.timestamp_fallback === null ||
+        isTimestampFallback(item.timestamp_fallback)) &&
+      (item.local_signal === undefined || item.local_signal === null ||
+        (isChecks([item.local_signal]) && isObject(item.local_signal) && item.local_signal.category === 'signal')) &&
       (item.status !== 'completed' || isRecord(item.record)))
 }
 
@@ -783,6 +800,19 @@ export function retryAnalysis(id: string) {
   return request(`${analysisSource(id)}/retry`, isAnalysisPage, {
     method: 'POST', headers: { 'X-Requested-With': 'XMLHttpRequest' },
   })
+}
+
+export function readFailedTimestamp(id: string, itemId: string) {
+  return request(`${analysisSource(id)}/items/${encodeURIComponent(itemId)}/timestamp-fallback`, isTimestampFallback, {
+    method: 'POST', headers: { 'X-Requested-With': 'XMLHttpRequest' },
+  })
+}
+
+export function checkFailedSignal(id: string, itemId: string) {
+  return request(`${analysisSource(id)}/items/${encodeURIComponent(itemId)}/local-signal`,
+    (value): value is RecognitionCheck => isChecks([value]) && isObject(value) && value.category === 'signal', {
+      method: 'POST', headers: { 'X-Requested-With': 'XMLHttpRequest' },
+    })
 }
 
 export function setAnalysisStopped(id: string, stopped: boolean) {

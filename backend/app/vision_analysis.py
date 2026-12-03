@@ -23,7 +23,7 @@ HONG_KONG = timezone(timedelta(hours=8))
 
 
 class AnalysisError(RuntimeError):
-    pass
+    local_signal: RecognitionCheck | None = None
 
 
 class RetryableAnalysisError(AnalysisError):
