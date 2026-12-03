@@ -6,8 +6,7 @@ import warnings
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 from app.recognition_models import RecognitionCheck, VerificationEvidence
-from app.signal_analysis import local_signal_check
-from app.vision_analysis import AnalysisError, analyze
+from app.vision_analysis import analyze
 
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 MAX_IMAGE_PIXELS = 20_000_000
@@ -77,17 +76,10 @@ def analyze_screenshot(
 ) -> ScreenshotAnalysis:
     image = _decode_screenshot(content)
     evidence = content if daily else _jpeg(image)
-    local_signal = local_signal_check(image)
-    try:
-        result = analyze(
-            evidence, [], captured_at, None, previous_capture=previous_capture, daily=daily,
-            timestamp_details=_timestamp_details(image),
-        )
-    except AnalysisError as error:
-        error.local_signal = local_signal
-        raise
-    if local_signal is not None:
-        result.checks = [local_signal if check.category == "signal" else check for check in result.checks]
+    result = analyze(
+        evidence, [], captured_at, None, previous_capture=previous_capture, daily=daily,
+        timestamp_details=_timestamp_details(image),
+    )
     version = "vision-llm-daily-v1" if daily else ANALYZER_VERSION
     if result.verification is not None:
         version = "vision-llm-daily-dual-v1" if daily else "vision-llm-dual-v1"

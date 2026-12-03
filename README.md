@@ -153,6 +153,20 @@ queued images are not analyzed again; use **Retry failed analyses** for failed
 jobs. The selection applies to one batch and does not change future schedules.
 Selected IDs are validated against that batch before any are queued.
 
+In **View AI results**, a failed row offers **Retry this AI review**. It requeues
+only that snapshot in the selected report; completed reviews and other failed,
+queued or in-progress snapshots are untouched. The bulk **Retry failed analyses**
+action still retries only failed jobs in that report, never completed ones.
+Retries use the archived image and pinned comparison, without camera recapture.
+If a complete AI result was cached before a database failure, it is reused rather
+than requesting the model again. Otherwise the snapshot's combined AI review is
+resent (not just one detection goal), which may incur provider charges. Each
+manual retry uses the existing maximum of three attempts for temporary failures;
+permanent rejections are not automatically repeated. Repeated clicks cannot
+reset a queued or in-progress job or create duplicate work. A safety rejection
+may persist after a retry. Signal, timestamp and camera movement checks are
+AI-only; there is no local OCR or pixel-analysis fallback.
+
 For a running batch, **Inspection center** can stop capture separately for each
 brand. All captures and downloads already in flight finish; unstarted channels for that
 brand are marked stopped, while the other brand continues. The selected manual
@@ -577,32 +591,6 @@ The capture index and the exact comparison evidence are stored in the archive's
 `analysis.sqlite3`; back it up with the JPEGs and retain it with the reports.
 The comparison image is selected once and retained across retries.
 
-### Local black/blank signal check
-
-Before calling the vision service, the backend checks the decoded current image
-for an almost uniform background using local Pillow pixel analysis (no LLM).
-It samples at up to 512 x 512 pixels, finds the median RGB background, and flags
-a **suspected black/blank image** only when at least 97% of sampled pixels are
-within 12 levels of that background in every colour channel and at least 60 of
-64 tiles have 90% such pixels. Small timestamp/logo overlays therefore need not
-hide a blank picture. Images smaller than 64 x 64 and all inconclusive images
-defer to the existing AI signal review; local analysis never issues a signal
-pass or claims a working live feed. Dark textured images, large overlays and
-other no-signal screens may require AI or manual review. Thresholds have synthetic
-test coverage, not measured production accuracy.
-
-A local flag takes precedence over the AI signal result, including in dual mode,
-but is labelled as local pixel evidence, not agreement between models. Original
-model reviews are retained. The AI request still runs for timestamp and movement;
-this is not a workaround for provider safety rejection and does not guarantee
-fewer requests. If AI fails, the local flag is retained separately in the queue
-report while the job remains failed/retryable. OCR remains failure-only.
-Existing failed rows offer **Check black/blank locally** without another AI request
-or a change to the AI attempt count. An inconclusive local result is explicitly
-**Not assessed**, never a pass.
-Uniform dark shops and plain walls can also trigger a suspected blank warning:
-verify against the original camera. Existing completed records are unchanged.
-
 ### Timestamp verification
 
 The vision model checks the preferred corner selected in **Checking rules**
@@ -616,33 +604,13 @@ are resized up to three times their original width, capped at 2048 pixels wide;
 they are labeled for timestamp reading only, not as additional captures or scene
 comparison evidence. The original evidence is retained. Conflicting or uncertain
 overlays are not assessed; enlargement cannot recover missing digits or guarantee
-a readable result. In the same call, the LLM receives
+a readable result. No separate OCR library is used. In the same call, the LLM receives
 the actual snapshot capture time normalized to Hong Kong time (UTC+8) and the
 reference drift threshold. It compares the full visible date and time against
 this reference for informational context. Timestamp assessment is based on
 whether a valid overlay is clearly readable, not on the clock difference.
 Capture metadata must never be
 used to guess unreadable digits. Upload time is never substituted.
-
-For saved snapshots in the durable analysis queue only, a terminal AI failure
-(including an exhausted transient retry) triggers local CPU timestamp OCR using
-RapidOCR's bundled ONNX models. Successful AI reviews never invoke OCR.
-Both full-width top and bottom quarter-image strips are searched, covering left
-and right corners. Only complete, valid year-first dates (`YYYY-MM-DD` or
-`YYYY/MM/DD`) with `HH:MM:SS` are supported. A candidate requires recognition
-confidence of at least 0.98 and agreement between colour and grayscale passes;
-conflicting readings are not accepted. These are conservative gates, not a
-validated accuracy guarantee. OCR can still confuse scene text with an overlay.
-Candidates and signed time differences appear separately in the failed AI report
-and are retained in `analysis.sqlite3`. They require manual verification and do
-not mark the AI job completed, replace camera movement analysis, or create a
-passed recognition record. Missing dependencies/runtime failures are reported as
-OCR unavailable and logged. Existing failed rows offer **Read timestamp with OCR**:
-this reads the archived image without contacting the vision provider or changing
-the AI status/attempt count. **Retry failed** remains an independent AI retry and
-clears the old OCR candidate; a subsequent terminal failure runs OCR again.
-No existing queue is automatically replayed.
-Rebuild the backend image/install updated backend requirements to enable OCR.
 
 The backend independently validates the normalized `YYYY-MM-DD HH:MM:SS`
 reading and calculates its difference from the actual capture time when available.

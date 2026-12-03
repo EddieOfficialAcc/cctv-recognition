@@ -68,17 +68,6 @@ export function useLanguageState() {
   function checkExplanation(record: Pick<RecognitionRecord, 'analyzer_version' | 'captured_at'>, check: RecognitionCheck,
     fallback?: MessageKey) {
     const untranslated = () => fallback ? t(fallback) : check.explanation
-    if (check.category === 'signal' && check.explanation.trimStart().startsWith('{')) {
-      try {
-        const value: unknown = JSON.parse(check.explanation)
-        if (typeof value === 'object' && value !== null && 'source' in value &&
-          value.source === 'local-pixels-v1') {
-          return t(check.status === 'flagged' ? 'signalLocalBlank' : 'signalLocalInconclusive')
-        }
-      } catch (error) {
-        console.error('Invalid signal explanation:', error)
-      }
-    }
     if (['vision-llm-dual-v1', 'vision-llm-daily-dual-v1'].includes(record.analyzer_version)) {
       try {
         const value: unknown = JSON.parse(check.explanation)

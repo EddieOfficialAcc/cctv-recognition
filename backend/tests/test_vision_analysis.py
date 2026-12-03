@@ -234,6 +234,21 @@ class VisionAnalysisTest(unittest.TestCase):
                     self.assertEqual(analysis.evidence, current)
                 self.assertEqual((analysis.width, analysis.height), (704, 480))
 
+    def test_uniform_image_uses_ai_signal_result_without_local_override(self):
+        buffer = BytesIO()
+        Image.new("RGB", (640, 360), "black").save(buffer, "JPEG")
+        for status in ("pass", "flagged"):
+            payload = model_result()
+            payload["signal"]["status"] = status
+            with self.subTest(status=status), patch(
+                "app.vision_analysis._request", return_value=VisionResponse.model_validate(payload),
+            ) as request:
+                result = analyze_screenshot(buffer.getvalue(), daily=True)
+            request.assert_called_once()
+            self.assertEqual(result.checks[0].status, status)
+            self.assertEqual(json.loads(result.checks[0].explanation), payload["signal"]["explanation"])
+            self.assertEqual(json.loads(result.checks[1].explanation)["reading"], payload["timestamp"]["reading"])
+
     def test_transient_statuses_preserve_safe_retry_after_without_provider_body(self):
         for status in (429, 503):
             with self.subTest(status=status), patch("app.vision_analysis.HTTPSConnection") as factory:

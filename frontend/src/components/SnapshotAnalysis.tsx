@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import {
   ApiError, analysisSource, analysisStatusKeys, fetchAnalysis, fetchAnalysisReport, fetchAnalysisSettings, fetchRecord, outcomeKeys, regionKeys,
-  checkFailedSignal, readFailedTimestamp, retryAnalysis, setAnalysisStopped, setAutoAnalysis, startBatchAnalysis,
+  retryAnalysis, setAnalysisStopped, setAutoAnalysis, startBatchAnalysis,
   type AnalysisPage, type AnalysisSettings, type AnalysisStatus, type InspectionRun, type RecognitionRecord,
 } from '../api'
 import { useLocale } from '../localization'
@@ -262,28 +262,13 @@ export function SnapshotAnalysis({ run, onSelect }: {
             <td>{t(regionKeys[item.region])}</td><td>{reportCameraName(item.channel, item.record?.camera_name)}</td><td>{t(analysisStatusKeys[item.status])}
               {item.record && <span className="cell-subtitle">{t(outcomeKeys[item.record.outcome])}</span>}</td>
             <td>{item.message}
-              {item.local_signal && <span className="cell-subtitle">
-                {t(item.local_signal.status === 'flagged' ? 'signalLocalBlank' : 'signalLocalInconclusive')}
-              </span>}
-              {item.timestamp_fallback && <span className="cell-subtitle">
-                {item.timestamp_fallback.state === 'readable'
-                  ? t('aiTimestampFallbackReading', { reading: item.timestamp_fallback.reading ?? '—' })
-                  : t(item.timestamp_fallback.state === 'unavailable'
-                    ? 'timestampOcrUnavailable' : 'timestampOcrUnreadable')}
-                {item.timestamp_fallback.difference_seconds !== null && ` ${t('aiTimestampFallbackDifference', {
-                  seconds: item.timestamp_fallback.difference_seconds,
-                })}`}
-              </span>}
               {item.retry_at && <span className="cell-subtitle">{t('aiRetryAt', { time: formatDate(item.retry_at, true) })}</span>}
             </td><td><ReportSnapshotLink id={id} itemId={item.id} />
-              {item.status === 'failed' && !item.local_signal &&
-                <button className="text-button" disabled={busy} onClick={() => {
-                  void mutate(() => checkFailedSignal(id, item.id))
-                }}>{t('signalLocalAction')}</button>}
-              {item.status === 'failed' && (!item.timestamp_fallback || item.timestamp_fallback.state === 'unavailable') &&
-                <button className="text-button" disabled={busy} onClick={() => {
-                  void mutate(() => readFailedTimestamp(id, item.id))
-                }}>{t('aiTimestampFallbackAction')}</button>}
+              {item.status === 'failed' &&
+                <button className="text-button" disabled={busy || !settings?.configured || data?.summary.stop_requested}
+                  title={t('aiRetrySnapshotHint')} onClick={() => {
+                    void mutate(() => retryAnalysis(id, item.id))
+                  }}>{t('aiRetrySnapshot')}</button>}
               {item.record && <button className="text-button" disabled={busy} onClick={() => {
                 void reviewRecord(item.id)
               }}>{t('review')}</button>}

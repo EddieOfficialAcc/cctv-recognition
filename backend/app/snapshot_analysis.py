@@ -23,11 +23,9 @@ from pydantic import BaseModel, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app import recognition_repository as repository
-from app.inspection import MAX_UPLOAD_BYTES, InvalidScreenshot, _decode_screenshot, analyze_screenshot, prepare_screenshot
-from app.recognition_models import RecognitionCheck, RecognitionRecord, Region, VerificationEvidence
-from app.signal_analysis import local_signal_check
+from app.inspection import MAX_UPLOAD_BYTES, InvalidScreenshot, analyze_screenshot, prepare_screenshot
+from app.recognition_models import RecognitionRecord, Region, VerificationEvidence
 from app.snapshot_storage import delete_batch_archives
-from app.timestamp_ocr import TimestampOcrFallback, read_timestamp_fallback
 from app.vision_analysis import AnalysisError, RetryableAnalysisError
 
 logger = logging.getLogger(__name__)
@@ -44,7 +42,7 @@ class JobCancelled(Exception):
     pass
 
 
-class TimestampFallbackConflict(RuntimeError):
+class AnalysisRetryConflict(RuntimeError):
     pass
 
 
@@ -91,8 +89,6 @@ class AnalysisItem(BaseModel):
     message: str
     retry_at: datetime | None
     record: RecognitionRecord | None
-    timestamp_fallback: TimestampOcrFallback | None = None
-    local_signal: RecognitionCheck | None = None
 
 
 class AnalysisSummary(BaseModel):
@@ -167,10 +163,6 @@ class AnalysisQueue:
             if "generation" not in {row["name"] for row in db.execute("PRAGMA table_info(jobs)")}:
                 db.execute("ALTER TABLE jobs ADD COLUMN generation TEXT NOT NULL DEFAULT ''")
                 db.execute("UPDATE jobs SET generation=lower(hex(randomblob(16))) WHERE generation=''")
-            if "timestamp_fallback" not in {row["name"] for row in db.execute("PRAGMA table_info(jobs)")}:
-                db.execute("ALTER TABLE jobs ADD COLUMN timestamp_fallback TEXT")
-            if "local_signal" not in {row["name"] for row in db.execute("PRAGMA table_info(jobs)")}:
-                db.execute("ALTER TABLE jobs ADD COLUMN local_signal TEXT")
 
     @contextmanager
     def connection(self):
@@ -357,9 +349,6 @@ class AnalysisQueue:
                 retry_at=datetime.fromtimestamp(row["available"], timezone.utc) if row["available"] else None,
                 record=RecognitionRecord.model_validate_json(row["result"])
                 if row["status"] == "completed" else None,
-                timestamp_fallback=TimestampOcrFallback.model_validate_json(row["timestamp_fallback"])
-                if row["timestamp_fallback"] else None,
-                local_signal=RecognitionCheck.model_validate_json(row["local_signal"]) if row["local_signal"] else None,
             ) for row in rows],
             summary=AnalysisSummary(
                 total=sum(counts.values()), flagged=flagged,
@@ -370,65 +359,15 @@ class AnalysisQueue:
             total=counts.get(status, 0) if status else sum(counts.values()), page=page, page_size=page_size,
         )
 
-    def retry_failed(self, source: str) -> None:
+    def retry_failed(self, source: str, item_id: UUID | None = None) -> None:
         with self.connection() as db:
-            db.execute("UPDATE jobs SET status=CASE WHEN EXISTS "
+            updated = db.execute("UPDATE jobs SET status=CASE WHEN EXISTS "
                        "(SELECT 1 FROM stopped_sources WHERE source=?) THEN 'stopped' ELSE 'queued' END, "
-                       "attempts=0, available=0, message='', timestamp_fallback=NULL, local_signal=NULL "
-                       "WHERE source=? AND status='failed'", (source, source))
-
-    def ocr_failed_item(self, source: str, item_id: UUID) -> TimestampOcrFallback:
-        with self.connection() as db:
-            row = db.execute("SELECT * FROM jobs WHERE source=? AND id=?", (source, str(item_id))).fetchone()
-        if row is None or row["status"] != "failed":
-            raise TimestampFallbackConflict("Timestamp OCR is only available for failed AI reviews in this report.")
-        if row["timestamp_fallback"]:
-            cached = TimestampOcrFallback.model_validate_json(row["timestamp_fallback"])
-            if cached.state != "unavailable":
-                return cached
-        item = AnalysisInput.model_validate_json(row["input"])
-        image = _read_image(self.root, item.path)
-        if hashlib.sha256(image).hexdigest() != item.digest:
-            raise QueueError("Saved snapshot changed after it was queued. Capture a new batch.")
-        try:
-            fallback = read_timestamp_fallback(image, item.captured_at)
-        except InvalidScreenshot as error:
-            raise QueueError(str(error)) from error
-        with self.connection() as db:
-            updated = db.execute(
-                "UPDATE jobs SET timestamp_fallback=? WHERE id=? AND source=? "
-                "AND generation=? AND status='failed'",
-                (fallback.model_dump_json(), str(item_id), source, row["generation"]),
-            )
-            if not updated.rowcount:
-                raise TimestampFallbackConflict("AI review state changed during OCR. Refresh this report.")
-        return fallback
-
-    def check_failed_signal(self, source: str, item_id: UUID) -> RecognitionCheck:
-        with self.connection() as db:
-            row = db.execute("SELECT * FROM jobs WHERE source=? AND id=?", (source, str(item_id))).fetchone()
-        if row is None or row["status"] != "failed":
-            raise TimestampFallbackConflict("Local signal checking is only available for failed AI reviews in this report.")
-        if row["local_signal"]:
-            return RecognitionCheck.model_validate_json(row["local_signal"])
-        item = AnalysisInput.model_validate_json(row["input"])
-        image = _read_image(self.root, item.path)
-        if hashlib.sha256(image).hexdigest() != item.digest:
-            raise QueueError("Saved snapshot changed after it was queued. Capture a new batch.")
-        check = local_signal_check(_decode_screenshot(image))
-        if check is None:
-            check = RecognitionCheck(
-                category="signal", status="not_assessed",
-                explanation='{"source":"local-pixels-v1","reason":"inconclusive"}',
-            )
-        with self.connection() as db:
-            updated = db.execute(
-                "UPDATE jobs SET local_signal=? WHERE id=? AND source=? AND generation=? AND status='failed'",
-                (check.model_dump_json(), str(item_id), source, row["generation"]),
-            )
-            if not updated.rowcount:
-                raise TimestampFallbackConflict("AI review state changed during local checking. Refresh this report.")
-        return check
+                       "attempts=0, available=0, message='' "
+                       "WHERE source=? AND status='failed'" + (" AND id=?" if item_id is not None else ""),
+                       (source, source, str(item_id)) if item_id is not None else (source, source))
+            if item_id is not None and not updated.rowcount:
+                raise AnalysisRetryConflict("Only a failed AI review in this report can be retried. Refresh the report.")
 
     def stop_source(self, source: str) -> None:
         with self.connection() as db:
@@ -502,25 +441,18 @@ class AnalysisQueue:
                 return
             if image is not None:
                 repository.save_record(record, image)
-            db.execute("UPDATE jobs SET result=?, status='completed', message='', available=0, "
-                       "timestamp_fallback=NULL, local_signal=NULL WHERE id=?",
+            db.execute("UPDATE jobs SET result=?, status='completed', message='', available=0 WHERE id=?",
                        (record.model_dump_json(), row["id"]))
 
-    def fail(self, row, message: str, *, delay: float | None = None, rate_limited: bool = False,
-             timestamp_fallback: TimestampOcrFallback | None = None,
-             local_signal: RecognitionCheck | None = None) -> None:
+    def fail(self, row, message: str, *, delay: float | None = None, rate_limited: bool = False) -> None:
         retry = delay is not None and row["attempts"] + 1 < MAX_ATTEMPTS
         available = time.time() + delay if delay is not None else 0
         with self.connection() as db:
             updated = db.execute("UPDATE jobs SET status=CASE WHEN ? AND EXISTS "
                        "(SELECT 1 FROM stopped_sources WHERE source=jobs.source) THEN 'stopped' "
-                       "WHEN ? THEN 'queued' ELSE 'failed' END, message=?, available=?, timestamp_fallback=?, "
-                       "local_signal=? "
+                       "WHEN ? THEN 'queued' ELSE 'failed' END, message=?, available=? "
                        "WHERE id=? AND generation=? AND status='analyzing'",
-                       (retry, retry, message, available if retry else 0,
-                        timestamp_fallback.model_dump_json() if timestamp_fallback else None,
-                        local_signal.model_dump_json() if local_signal else None,
-                        row["id"], row["generation"]))
+                       (retry, retry, message, available if retry else 0, row["id"], row["generation"]))
             if rate_limited and updated.rowcount:
                 db.execute("UPDATE control SET paused_until=MAX(paused_until, ?) WHERE id=1", (available,))
 
@@ -546,25 +478,9 @@ def process_item(queue: AnalysisQueue, row) -> None:
                 identifier = repository.recorder_identifier(bytes.fromhex(item.recorder_key)) if item.recorder_key else str(item.id)
                 name = f"Channel {item.channel} [{identifier}]"
             comparison = queue.select_comparison(item, row["generation"])
-            try:
-                analysis = analyze_screenshot(
-                    image, item.captured_at, previous_capture=comparison[1] if comparison else None, daily=True,
-                )
-            except AnalysisError as error:
-                if isinstance(error, RetryableAnalysisError) and row["attempts"] + 1 < MAX_ATTEMPTS:
-                    raise
-                fallback = read_timestamp_fallback(image, item.captured_at)
-                delay = max(error.retry_after or 0, 4 * 2 ** row["attempts"]) if isinstance(
-                    error, RetryableAnalysisError,
-                ) else None
-                queue.fail(
-                    row, str(error), delay=delay,
-                    rate_limited=isinstance(error, RetryableAnalysisError) and error.rate_limited,
-                    timestamp_fallback=fallback,
-                    local_signal=error.local_signal,
-                )
-                logger.error("AI review %s failed; timestamp OCR fallback is %s.", row["id"], fallback.state)
-                return
+            analysis = analyze_screenshot(
+                image, item.captured_at, previous_capture=comparison[1] if comparison else None, daily=True,
+            )
             record = RecognitionRecord(
                 id=item.id, shop_code=item.shop_code, camera_name=name, region=item.region,
                 filename=f"channel-{item.channel:03d}.jpeg",
@@ -581,7 +497,7 @@ def process_item(queue: AnalysisQueue, row) -> None:
         return
     except RetryableAnalysisError as error:
         queue.fail(row, str(error), delay=max(error.retry_after or 0, 4 * 2 ** row["attempts"]),
-                   rate_limited=error.rate_limited, local_signal=error.local_signal)
+                   rate_limited=error.rate_limited)
     except pyodbc.Error:
         logger.error("AI result database operation failed for %s.", row["id"])
         queue.fail(row, "Recognition storage unavailable. Retry will reuse any cached AI result.",
