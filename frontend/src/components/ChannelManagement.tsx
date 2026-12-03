@@ -112,7 +112,7 @@ export function ChannelManagement({ onOpenBatch }: { onOpenBatch: (id: string) =
           })}</span>
         </div>
         <button className="text-button" onClick={() => audit.id && onOpenBatch(audit.id)}>{t('channelAuditDetails')}</button>
-      </div>
+      </div>}
       {captureRunning && <p className="channel-notice" role="status">{t('channelCaptureRunning')}</p>}
       {saved && <p className="channel-notice channel-notice-success" role="status">{t('batchExclusionSaved')}</p>}
       {error && <p className="error-message channel-notice-error" role="alert">{errorMessage(error)}</p>}
