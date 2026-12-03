@@ -85,76 +85,93 @@ export function ChannelManagement({ onOpenBatch }: { onOpenBatch: (id: string) =
 
   const totalPages = data ? Math.max(1, Math.ceil(data.total / data.page_size)) : 1
   return <>
-    <div className="page-heading">
-      <div><p className="eyebrow">{t('operations')}</p><h1>{t('channelManagement')}</h1>
-        <p className="page-description">{t('channelDescription')}</p></div>
-      <div className="configuration-actions">
-        <button className="button primary" disabled={busy || captureRunning || loading} onClick={() => setConfirm(true)}>
-          <Icon name="camera" size={16} />{t('channelStartAudit')}
-        </button>
-        <button className="button secondary" disabled={loading} onClick={reload}>
-          <Icon name="refresh" size={16} />{t('refresh')}
-        </button>
-      </div>
-    </div>
-    <p className="field-hint">{t('channelEvidenceHint')}</p>
-    {audit?.id && <div className="panel-heading">
-      <span>{t('channelLatestAudit')} · {audit.status === 'running' ? t('runCapturing') :
-        t(audit.status === 'completed' ? 'runCompleted' : audit.status === 'stopped' ? 'runStopped' : 'runInterrupted')} · {t('captureProgress', {
-          done: audit.completed + audit.failed + audit.skipped, total: audit.total,
-        })}</span>
-      <button className="text-button" onClick={() => audit.id && onOpenBatch(audit.id)}>{t('channelAuditDetails')}</button>
-    </div>}
-    {captureRunning && <p role="status">{t('channelCaptureRunning')}</p>}
-    {saved && <p role="status">{t('batchExclusionSaved')}</p>}
-    {error && <p className="error-message" role="alert">{errorMessage(error)}</p>}
-    <section className="records-panel" aria-label={t('channelManagement')}>
-      <div className="filter-bar">
-        <label>{t('channelSearch')}<input type="search" value={search} onChange={event => {
-          setSearch(event.target.value); setPage(1); setLoading(true); setData(null)
-        }} /></label>
-        <label>{t('scheduleStatus')}<select value={status} onChange={event => {
-          setStatus(event.target.value); setPage(1); setLoading(true); setData(null)
-        }}>
-          <option value="">{t('allResults')}</option>
-          {Object.entries(channelStatusKeys).map(([value, label]) => <option key={value} value={value}>{t(label)}</option>)}
-        </select></label>
-        <label><input type="checkbox" checked={excludedOnly} onChange={event => {
-          setExcludedOnly(event.target.checked); setPage(1); setLoading(true); setData(null)
-        }} />{t('channelExcludedOnly')}</label>
-      </div>
-      <div className="table-container" aria-busy={loading}>
-        {loading && !data ? <div className="empty-state" role="status">{t('loadingTitle')}</div> :
-          error && !data ? <div className="empty-state error-state">{t('loadErrorTitle')}</div> :
-          data?.items.length ? <table>
-            <thead><tr><th scope="col">{t('shopCode')}</th><th scope="col">{t('region')}</th>
-              <th scope="col">{t('configurationBrand')}</th><th scope="col">{t('cameraChannel')}</th>
-              <th scope="col">{t('configurationChannels')}</th><th scope="col">{t('scheduleStatus')}</th>
-              <th scope="col">{t('channelCheckedAt')}</th><th scope="col">{t('actions')}</th></tr></thead>
-            <tbody>{data.items.map((item, index) => <tr key={`${item.recorder_key}-${item.channel}-${index}`}>
-              <td>{item.shop_code}</td><td>{item.region}</td><td>{item.brand}</td>
-              <td>{item.channel || '—'}</td><td>{item.configured_count ?? '—'}</td>
-              <td>{t(channelStatusKeys[item.status])}
-                {item.message && <small className="field-hint">{item.message}</small>}
-                {item.excluded && <div>{t(item.exclusion_reason === 'user' ? 'channelUserExcluded' : 'channelAutoExcluded')}</div>}
-              </td>
-              <td>{item.checked_at ? formatDate(item.checked_at, true) : '—'}</td>
-              <td>{item.recorder_key && item.channel > 0 && <button className="text-button" disabled={busy}
-                onClick={() => { void toggle(item) }}>{t(item.excluded ? 'batchEnableChannel' : 'batchSkipChannel')}</button>}</td>
-            </tr>)}</tbody>
-          </table> : <div className="empty-state">{t('batchReportNoResults')}</div>}
-      </div>
-      <footer className="table-footer">
-        <span>{data ? t('recordCount', { count: data.total }) : ''}</span>
-        <div className="pagination">
-          <button className="icon-button" disabled={loading || page === 1} aria-label={t('previousPage')}
-            onClick={() => { setPage(page - 1); setLoading(true) }}><Icon name="chevron" size={16} style={{ transform: 'rotate(180deg)' }} /></button>
-          <span>{t('pageOf', { page, total: totalPages })}</span>
-          <button className="icon-button" disabled={loading || page >= totalPages} aria-label={t('nextPage')}
-            onClick={() => { setPage(page + 1); setLoading(true) }}><Icon name="chevron" size={16} /></button>
+    <div className="channel-management">
+      <div className="page-heading">
+        <div><p className="eyebrow">{t('operations')}</p><h1>{t('channelManagement')}</h1>
+          <p className="page-description">{t('channelDescription')}</p></div>
+        <div className="configuration-actions">
+          <button className="button primary" disabled={busy || captureRunning || loading} onClick={() => setConfirm(true)}>
+            <Icon name="camera" size={16} />{t('channelStartAudit')}
+          </button>
+          <button className="button secondary" disabled={loading} onClick={reload}>
+            <Icon name="refresh" size={16} />{t('refresh')}
+          </button>
         </div>
-      </footer>
-    </section>
+      </div>
+      <aside className="channel-evidence-note">
+        <span className="channel-note-icon" aria-hidden="true">i</span>
+        <p>{t('channelEvidenceHint')}</p>
+      </aside>
+      {audit?.id && <div className="channel-audit-summary">
+        <div>
+          <strong>{t('channelLatestAudit')}</strong>
+          <span>{audit.status === 'running' ? t('runCapturing') :
+            t(audit.status === 'completed' ? 'runCompleted' : audit.status === 'stopped' ? 'runStopped' : 'runInterrupted')}</span>
+          <span>{t('captureProgress', {
+            done: audit.completed + audit.failed + audit.skipped, total: audit.total,
+          })}</span>
+        </div>
+        <button className="text-button" onClick={() => audit.id && onOpenBatch(audit.id)}>{t('channelAuditDetails')}</button>
+      </div>
+      {captureRunning && <p className="channel-notice" role="status">{t('channelCaptureRunning')}</p>}
+      {saved && <p className="channel-notice channel-notice-success" role="status">{t('batchExclusionSaved')}</p>}
+      {error && <p className="error-message channel-notice-error" role="alert">{errorMessage(error)}</p>}
+      <section className="records-panel channel-records-panel" aria-label={t('channelManagement')}>
+        <div className="channel-table-heading">
+          <h2>{t('cameraChannel')}</h2>
+          {data && <span className="count-badge">{t('recordCount', { count: data.total })}</span>}
+        </div>
+        <div className="filter-bar channel-filters">
+          <label className="channel-search-filter">{t('channelSearch')}<input type="search" value={search} onChange={event => {
+            setSearch(event.target.value); setPage(1); setLoading(true); setData(null)
+          }} /></label>
+          <label className="channel-status-filter">{t('scheduleStatus')}<select value={status} onChange={event => {
+            setStatus(event.target.value); setPage(1); setLoading(true); setData(null)
+          }}>
+            <option value="">{t('allResults')}</option>
+            {Object.entries(channelStatusKeys).map(([value, label]) => <option key={value} value={value}>{t(label)}</option>)}
+          </select></label>
+          <label className="channel-excluded-filter"><input type="checkbox" checked={excludedOnly} onChange={event => {
+            setExcludedOnly(event.target.checked); setPage(1); setLoading(true); setData(null)
+          }} />{t('channelExcludedOnly')}</label>
+        </div>
+        <div className="table-container channel-table-container" aria-busy={loading}>
+          {loading && !data ? <div className="empty-state" role="status">{t('loadingTitle')}</div> :
+            error && !data ? <div className="empty-state error-state">{t('loadErrorTitle')}</div> :
+            data?.items.length ? <table className="channel-table">
+              <thead><tr><th scope="col">{t('shopCode')}</th><th scope="col">{t('region')}</th>
+                <th scope="col">{t('configurationBrand')}</th><th scope="col">{t('cameraChannel')}</th>
+                <th scope="col">{t('configurationChannels')}</th><th scope="col">{t('scheduleStatus')}</th>
+                <th scope="col">{t('channelCheckedAt')}</th><th scope="col">{t('actions')}</th></tr></thead>
+              <tbody>{data.items.map((item, index) => <tr key={`${item.recorder_key}-${item.channel}-${index}`}>
+                <td className="channel-shop-code"><strong>{item.shop_code}</strong></td>
+                <td>{item.region}</td><td><span className="channel-brand">{item.brand}</span></td>
+                <td className="channel-number">{item.channel || '—'}</td>
+                <td className="channel-count">{item.configured_count ?? '—'}</td>
+                <td className="channel-status-cell">
+                  <span className={`channel-status channel-status-${item.status}`}>{t(channelStatusKeys[item.status])}</span>
+                  {item.message && <small className="channel-status-message">{item.message}</small>}
+                  {item.excluded && <small className="channel-exclusion-note">
+                    {t(item.exclusion_reason === 'user' ? 'channelUserExcluded' : 'channelAutoExcluded')}
+                  </small>}
+                </td>
+                <td className="channel-checked-at">{item.checked_at ? formatDate(item.checked_at, true) : '—'}</td>
+                <td>{item.recorder_key && item.channel > 0 && <button className="text-button channel-action" disabled={busy}
+                  onClick={() => { void toggle(item) }}>{t(item.excluded ? 'batchEnableChannel' : 'batchSkipChannel')}</button>}</td>
+              </tr>)}</tbody>
+            </table> : <div className="empty-state">{t('batchReportNoResults')}</div>}
+        </div>
+        <footer className="table-footer channel-table-footer">
+          <div className="pagination">
+            <button className="icon-button" disabled={loading || page === 1} aria-label={t('previousPage')}
+              onClick={() => { setPage(page - 1); setLoading(true) }}><Icon name="chevron" size={16} style={{ transform: 'rotate(180deg)' }} /></button>
+            <span>{t('pageOf', { page, total: totalPages })}</span>
+            <button className="icon-button" disabled={loading || page >= totalPages} aria-label={t('nextPage')}
+              onClick={() => { setPage(page + 1); setLoading(true) }}><Icon name="chevron" size={16} /></button>
+          </div>
+        </footer>
+      </section>
+    </div>
     {confirm && <Dialog title={t('channelStartAudit')} subtitle={t('channelManagement')} onClose={() => setConfirm(false)} busy={busy}>
       <form className="dialog-body" id="dialog-description" onSubmit={event => { void startAudit(event) }}>
         <p>{t('channelAuditHint')}</p>
