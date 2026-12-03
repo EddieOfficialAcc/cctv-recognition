@@ -273,6 +273,11 @@ test('AI review progress, localization, queue API contracts and strict response 
     await api.startBatchAnalysis('batch', { item_ids: ['first', 'second'] })
     assert.deepEqual(JSON.parse(calls[7].options.body), { item_ids: ['first', 'second'] })
     assert.equal(calls[7].options.headers['X-Requested-With'], 'XMLHttpRequest')
+    await api.retryAnalysis('batch', 'failed-item')
+    assert.equal(calls[8].url, '/api/snapshot-analysis/batch/batch/items/failed-item/retry')
+    assert.equal(calls[8].options.method, 'POST')
+    assert.equal(calls[8].options.headers['X-Requested-With'], 'XMLHttpRequest')
+    assert.equal(calls[8].options.body, undefined)
     const completeReport = { ...body, total: 21, page_size: 21,
       items: Array.from({ length: 21 }, (_, index) => ({ ...body.items[0], id: String(index), channel: index + 1 })) }
     globalThis.fetch = async (url, options) => {
@@ -289,6 +294,8 @@ test('AI review progress, localization, queue API contracts and strict response 
     await assert.rejects(api.startBatchAnalysis('batch', 20), { code: 'aiConfigurationError' })
     globalThis.fetch = async () => Response.json({ detail: 'AI review storage or configuration unavailable.' }, { status: 503 })
     await assert.rejects(api.retryAnalysis('batch'), { code: 'aiStorageError' })
+    globalThis.fetch = async () => Response.json({ detail: 'Only a failed AI review in this report can be retried.' }, { status: 409 })
+    await assert.rejects(api.retryAnalysis('batch', 'already-queued-item'))
   } finally {
     globalThis.fetch = oldFetch
     if (oldStorage === undefined) delete globalThis.localStorage

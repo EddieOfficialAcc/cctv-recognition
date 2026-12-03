@@ -30,8 +30,11 @@ from app.vision_analysis import AnalysisError, RetryableAnalysisError
 
 logger = logging.getLogger(__name__)
 LEASE_SECONDS = 60
-MAX_ATTEMPTS = 3
 AnalysisStatus = Literal["queued", "analyzing", "completed", "failed", "stopped"]
+
+
+def _retry_delay(attempts: int) -> int:
+    return min(300, 4 * 2 ** min(attempts, 7))
 
 
 class QueueError(RuntimeError):
@@ -392,10 +395,8 @@ class AnalysisQueue:
                     return False
                 db.execute(
                     "UPDATE jobs SET status=CASE WHEN EXISTS (SELECT 1 FROM stopped_sources s "
-                    "WHERE s.source=jobs.source) THEN 'stopped' "
-                    "WHEN attempts<? OR result IS NOT NULL THEN 'queued' ELSE 'failed' END, "
+                    "WHERE s.source=jobs.source) THEN 'stopped' ELSE 'queued' END, "
                     "message='AI worker was interrupted; unfinished work requires recovery.' WHERE status='analyzing'",
-                    (MAX_ATTEMPTS,),
                 )
             db.execute("UPDATE control SET owner=?, expires=? WHERE id=1", (owner, now + LEASE_SECONDS))
             return True
@@ -445,7 +446,7 @@ class AnalysisQueue:
                        (record.model_dump_json(), row["id"]))
 
     def fail(self, row, message: str, *, delay: float | None = None, rate_limited: bool = False) -> None:
-        retry = delay is not None and row["attempts"] + 1 < MAX_ATTEMPTS
+        retry = delay is not None
         available = time.time() + delay if delay is not None else 0
         with self.connection() as db:
             updated = db.execute("UPDATE jobs SET status=CASE WHEN ? AND EXISTS "
@@ -496,12 +497,12 @@ def process_item(queue: AnalysisQueue, row) -> None:
     except JobCancelled:
         return
     except RetryableAnalysisError as error:
-        queue.fail(row, str(error), delay=max(error.retry_after or 0, 4 * 2 ** row["attempts"]),
+        queue.fail(row, str(error), delay=max(error.retry_after or 0, _retry_delay(row["attempts"])),
                    rate_limited=error.rate_limited)
     except pyodbc.Error:
         logger.error("AI result database operation failed for %s.", row["id"])
         queue.fail(row, "Recognition storage unavailable. Retry will reuse any cached AI result.",
-                   delay=4 * 2 ** row["attempts"])
+                   delay=_retry_delay(row["attempts"]))
     except (AnalysisError, QueueError, OSError, ValueError) as error:
         logger.error("AI review %s failed (%s).", row["id"], type(error).__name__)
         message = str(error) if isinstance(error, (AnalysisError, InvalidScreenshot, QueueError)) else (

@@ -162,8 +162,10 @@ class SnapshotAnalysisTest(unittest.TestCase):
             with self.queue.connection() as db:
                 db.execute("UPDATE jobs SET available=0")
             self.process()
-        self.assertEqual(self.queue.page(self.source).summary.failed, 1)
+        self.assertEqual(self.queue.page(self.source).summary.queued, 1)
         self.analyze_screenshot.assert_called_once()
+        with self.queue.connection() as db:
+            db.execute("UPDATE jobs SET status='failed', available=0 WHERE id=?", (str(selected),))
         self.save_record.side_effect = None
         self.queue.retry_failed(self.source, selected)
         self.process()
@@ -320,15 +322,16 @@ class SnapshotAnalysisTest(unittest.TestCase):
         self.enqueue()
         self.save_record.side_effect = pyodbc.OperationalError("test database outage")
         start = time.time()
-        for index in range(3):
-            with patch("app.snapshot_analysis.time.time", return_value=start + index * 30):
-                self.queue.lead(self.owner, start + index * 30)
+        for index in range(6):
+            with patch("app.snapshot_analysis.time.time", return_value=start + index * 400):
+                self.queue.lead(self.owner, start + index * 400)
                 self.process()
-        self.assertEqual(self.queue.page(self.source).summary.failed, 1)
+        self.assertEqual(self.queue.page(self.source).summary.queued, 1)
         self.analyze_screenshot.assert_called_once()
         self.save_record.side_effect = None
-        self.queue.retry_failed(self.source)
-        self.process()
+        with patch("app.snapshot_analysis.time.time", return_value=start + 2400):
+            self.queue.lead(self.owner, start + 2400)
+            self.process()
         self.assertEqual(self.queue.page(self.source).summary.completed, 1)
         self.analyze_screenshot.assert_called_once()
 
@@ -396,18 +399,50 @@ class SnapshotAnalysisTest(unittest.TestCase):
         self.assertEqual(self.analyze_screenshot.call_count, 2)
         self.assertIsNone(reopened.claim("replacement"))
 
-    def test_retry_after_pauses_queue_and_transient_retries_are_bounded(self):
+    def test_transient_retries_continue_until_success_and_honor_long_retry_after(self):
         self.enqueue()
-        self.analyze_screenshot.side_effect = RetryableAnalysisError("HTTP 429", 120, True)
-        start = time.time()
-        for index in range(3):
-            now = start + 121 * index
+        self.analyze_screenshot.side_effect = RetryableAnalysisError("HTTP 429", 900, True)
+        start = int(time.time())
+        for index in range(12):
+            now = start + 1001 * index
             with patch("app.snapshot_analysis.time.time", return_value=now):
                 self.queue.lead(self.owner, now)
                 self.process()
                 self.assertIsNone(self.queue.claim(self.owner))
-        self.assertEqual(self.analyze_screenshot.call_count, 3)
-        self.assertEqual(self.queue.page(self.source).summary.failed, 1)
+                item = self.queue.page(self.source).items[0]
+                self.assertEqual(item.status, "queued")
+                self.assertEqual(item.retry_at.timestamp(), now + 900)
+        self.assertEqual(self.analyze_screenshot.call_count, 12)
+        self.assertEqual(self.queue.page(self.source).summary.failed, 0)
+        self.analyze_screenshot.side_effect = None
+        with patch("app.snapshot_analysis.time.time", return_value=start + 12012):
+            self.queue.lead(self.owner, start + 12012)
+            self.process()
+            self.assertIsNone(self.queue.claim(self.owner))
+        self.assertEqual(self.queue.page(self.source).summary.completed, 1)
+        self.assertEqual(self.analyze_screenshot.call_count, 13)
+
+    def test_retry_delay_caps_at_five_minutes_and_still_allows_stop_and_restart_recovery(self):
+        self.enqueue()
+        self.analyze_screenshot.side_effect = RetryableAnalysisError("HTTP 503")
+        with self.queue.connection() as db:
+            db.execute("UPDATE jobs SET attempts=1000000")
+        now = int(time.time())
+        with patch("app.snapshot_analysis.time.time", return_value=now):
+            self.process()
+            item = self.queue.page(self.source).items[0]
+            self.assertEqual(item.status, "queued")
+            self.assertEqual(item.attempts, 1000001)
+            self.assertEqual(item.retry_at.timestamp(), now + 300)
+            self.assertIsNone(self.queue.claim(self.owner))
+            self.queue.stop_source(self.source)
+            self.assertEqual(self.queue.page(self.source).summary.stopped, 1)
+            self.queue.resume_source(self.source)
+            self.queue.claim(self.owner)
+            self.queue.release(self.owner)
+            self.assertTrue(self.queue.lead("replacement", now))
+            self.assertEqual(self.queue.page(self.source).summary.queued, 1)
+            self.assertIsNotNone(self.queue.claim("replacement"))
 
     def test_permanent_failure_retry_preserves_other_states(self):
         completed, _ = self.enqueue()

@@ -161,8 +161,11 @@ Retries use the archived image and pinned comparison, without camera recapture.
 If a complete AI result was cached before a database failure, it is reused rather
 than requesting the model again. Otherwise the snapshot's combined AI review is
 resent (not just one detection goal), which may incur provider charges. Each
-manual retry uses the existing maximum of three attempts for temporary failures;
-permanent rejections are not automatically repeated. Repeated clicks cannot
+temporary failure retries without an attempt limit, with exponential delays
+starting at 4 seconds and capped at 5 minutes; longer provider `Retry-After`
+delays are honored. Rate limits pause the queue. Use **Stop** to pause a report;
+in-flight requests finish. Retrying may incur charges indefinitely until recovery
+or an operator stops the report. Permanent rejections are not automatically repeated. Repeated clicks cannot
 reset a queued or in-progress job or create duplicate work. A safety rejection
 may persist after a retry. Signal, timestamp and camera movement checks are
 AI-only; there is no local OCR or pixel-analysis fallback.
@@ -332,7 +335,7 @@ and requires manual review; an individual model's warning is preserved in the
 record's **Independent model findings** even if it is not confirmed by the other
 model. Agreement is per check category, not proof that both identified the same
 underlying defect, and does not guarantee correctness.
-Transient API failures/rate limits use the existing bounded queue retry policy;
+Transient API failures/rate limits use the queue's unlimited-attempt, backoff retry policy;
 neither model alone can supply a dual-verified result. A permanent API failure
 or invalid response is explicitly shown with all aggregate checks **Not assessed**
 and any successful model findings retained for manual review.
