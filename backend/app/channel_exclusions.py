@@ -65,6 +65,20 @@ class ChannelExclusions:
                         (key,),
                     )}
 
+    def inventory(self) -> tuple[dict[str, dict[int, ChannelObservation]], dict[str, dict[int, str]]]:
+        observations: dict[str, dict[int, ChannelObservation]] = {}
+        exclusions: dict[str, dict[int, str]] = {}
+        with self._connection() as connection:
+            for row in connection.execute(
+                "SELECT recorder_key, channel, status, message, checked_at FROM dbo.channel_observations"
+            ):
+                observations.setdefault(row[0], {})[row[1]] = ChannelObservation(
+                    channel=row[1], status=row[2], message=row[3], checked_at=row[4],
+                )
+            for row in connection.execute("SELECT recorder_key, channel, reason FROM dbo.channel_exclusions"):
+                exclusions.setdefault(row[0], {})[row[1]] = row[2]
+        return observations, exclusions
+
     def imported(self, report_id: str) -> bool:
         with self._connection() as connection:
             return connection.execute(

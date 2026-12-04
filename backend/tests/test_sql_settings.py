@@ -88,6 +88,10 @@ class MemoryArchive:
                     return Result()
                 fields = ("status", "message", "checked_at", "available_once")
                 return Result([Row(fields, [row[name] for name in fields])])
+            if not parameters:
+                fields = ("recorder_key", "channel", "status", "message", "checked_at")
+                return Result([Row(fields, [row[name] for name in fields])
+                               for row in self.observations.values()])
             rows = [
                 row for (key, _), row in self.observations.items()
                 if key == parameters[0] and (not "available_once=1" in statement or row["available_once"])
@@ -104,6 +108,9 @@ class MemoryArchive:
             row = self.observations[(parameters[4], parameters[5])]
             row.update(dict(zip(("status", "message", "checked_at", "available_once"), parameters[:4])))
         elif "select" in statement and "from dbo.channel_exclusions" in statement:
+            if not parameters:
+                return Result([Row(("recorder_key", "channel", "reason"), (key, channel, reason))
+                               for (key, channel), reason in self.exclusions.items()])
             key = parameters[0]
             if "and channel=?" in statement:
                 channel = parameters[1]
@@ -214,6 +221,22 @@ class SqlSettingsTest(unittest.TestCase):
         store.record_results("recorder", {5}, set())
         self.assertEqual(store.get("recorder"), {5: "user"})
         self.assertIn("channel_exclusions", self.db.locks)
+
+    def test_inventory_reads_all_recorders_in_two_queries(self):
+        store = ChannelExclusions(Path("unused-local-root"))
+        store.record_observations({
+            "first": [ChannelObservation(channel=2, status="available", message="seen",
+                                          checked_at=datetime(2026, 12, 4, tzinfo=timezone.utc))],
+            "second": [ChannelObservation(channel=3, status="not_found", message="missing",
+                                           checked_at=datetime(2026, 12, 4, tzinfo=timezone.utc))],
+        })
+        store.set_skipped("second", 3, True)
+        self.db.statements.clear()
+        observations, exclusions = store.inventory()
+        self.assertEqual(observations["first"][2].status, "available")
+        self.assertEqual(observations["second"][3].status, "not_found")
+        self.assertEqual(exclusions, {"second": {3: "user"}})
+        self.assertEqual(len(self.db.statements), 2)
 
     def test_database_errors_are_translated_without_exposing_details(self):
         cases = (

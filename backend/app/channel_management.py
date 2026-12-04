@@ -9,7 +9,8 @@ from app.auth import require_user
 from app.channel_exclusions import ChannelExclusions, ChannelObservation, recorder_key
 from app.recorder import MAX_CHANNELS, RecorderError, RecorderSettings, _address
 from app.scheduled_inspection import _eligible_recorders
-from app.snapshot_batches import ChannelExclusionRequest, _reports, storage_errors
+from app.snapshot_batches import ChannelExclusionRequest, _read_report, storage_errors
+from app.snapshot_catalog import SnapshotCatalog
 
 
 class ManagedChannel(BaseModel):
@@ -38,8 +39,10 @@ router = APIRouter(prefix="/api/camera-channels", tags=["camera channels"],
 
 
 def _import_history(store: ChannelExclusions) -> None:
-    for report in _reports(RecorderSettings().snapshot_dir):
-        if report.status == "running" or store.imported(str(report.id)):
+    root = store.root
+    for report_id in SnapshotCatalog(root).unimported_channel_report_ids():
+        report = _read_report(root, report_id)
+        if report.status == "running":
             continue
         observations: dict[str, list[ChannelObservation]] = defaultdict(list)
         for item in report.items:
@@ -76,6 +79,7 @@ def list_channels(
 ) -> ChannelPage:
     store = ChannelExclusions(RecorderSettings().snapshot_dir)
     _import_history(store)
+    all_observations, all_exclusions = store.inventory()
     items: list[ManagedChannel] = []
     seen: set[str] = set()
     term = search.strip().casefold()
@@ -93,8 +97,8 @@ def list_channels(
         if key in seen:
             continue
         seen.add(key)
-        observations = store.observations(key)
-        excluded = store.get(key)
+        observations = all_observations.get(key, {})
+        excluded = all_exclusions.get(key, {})
         configured = range(1, quantity + 1) if isinstance(quantity, int) and 1 <= quantity <= MAX_CHANNELS else ()
         channels = sorted(set(configured) | observations.keys() | excluded.keys())
         if not channels:

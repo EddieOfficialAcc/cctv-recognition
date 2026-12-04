@@ -103,6 +103,14 @@ class SnapshotCatalog:
             return [UUID(row[0]) for row in db.execute(
                 "SELECT id FROM dbo.snapshot_batches WHERE status='running'")]
 
+    def unimported_channel_report_ids(self) -> list[UUID]:
+        self.ensure_imported()
+        with self.queue.connection() as db:
+            return [UUID(row[0]) for row in db.execute(
+                "SELECT b.id FROM dbo.snapshot_batches AS b WHERE b.status<>'running' "
+                "AND NOT EXISTS (SELECT 1 FROM dbo.channel_imports AS i WHERE i.report_id=b.id)"
+            )]
+
     def batches(self, page: int, page_size: int, source: str = "", schedule: str = "",
                 status: str = "", from_date: date | None = None, to_date: date | None = None) -> dict:
         self.ensure_imported()

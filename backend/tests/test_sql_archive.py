@@ -200,6 +200,17 @@ class SqlQueueCatalogTest(unittest.TestCase):
                 catalog.evidence(uuid4(), uuid4())
             self.assertEqual(error.exception.status_code, 404)
 
+    def test_unimported_channel_reports_use_index_and_exclude_running_batches(self):
+        catalog = SnapshotCatalog(self.root)
+        identifier = uuid4()
+        self.db.execute.return_value = result(id=str(identifier))
+        with patch.object(catalog, "ensure_imported"):
+            self.assertEqual(catalog.unimported_channel_report_ids(), [identifier])
+        sql = self.db.execute.call_args.args[0]
+        self.assertIn("b.status<>'running'", sql)
+        self.assertIn("NOT EXISTS", sql)
+        self.assertIn("dbo.channel_imports", sql)
+
     def test_unavailable_sql_server_raises_storage_error_without_local_fallback(self):
         # Exercise the actual connection context, not the test database stub.
         original = self._original_connection

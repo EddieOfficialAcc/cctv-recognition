@@ -934,6 +934,9 @@ class SnapshotBatchesTest(SqlServerArchiveTestCase):
             self.assertEqual(result["total"], 1)
             self.assertEqual(result["items"][0]["channel"], 2)
             self.assertFalse(result["items"][0]["excluded"])
+            with patch("app.channel_management._read_report", side_effect=AssertionError("Already imported")):
+                again = client.get("/api/camera-channels?status=not_found&search=2").json()
+            self.assertEqual(again["items"], result["items"])
             key = result["items"][0]["recorder_key"]
             self.assertEqual(client.patch(f"/api/camera-channels/{key}/2", json={"skip": True}).status_code, 200)
             page = client.get("/api/camera-channels?excluded_only=true&search=001&page_size=1").json()
