@@ -1,12 +1,13 @@
-from contextlib import closing, contextmanager
+from contextlib import contextmanager
 import json
 import logging
-import os
 from pathlib import Path
-import sqlite3
 from urllib.parse import urlsplit
 
+import pyodbc
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError, field_validator
+
+from app.archive_database import ArchiveMigrationRequired, archive_connection, require_archive_migration
 
 logger = logging.getLogger(__name__)
 
@@ -75,52 +76,48 @@ class VisionConfigPage(VisionConnectionPage):
 
 class VisionConfigStore:
     def __init__(self, root: Path):
-        self.path = root / "vision-config.sqlite3"
+        self.root = root
 
     @contextmanager
-    def _connection(self, create: bool = False):
+    def _connection(self):
         try:
-            if create:
-                self.path.parent.mkdir(parents=True, exist_ok=True)
-                fd = os.open(self.path, os.O_CREAT | os.O_WRONLY, 0o600)
-                os.close(fd)
-            with closing(sqlite3.connect(self.path, timeout=5)) as db, db:
-                db.row_factory = sqlite3.Row
-                if create:
-                    db.execute("BEGIN IMMEDIATE")
-                    db.execute("CREATE TABLE IF NOT EXISTS vision_config ("
-                               "id INTEGER PRIMARY KEY CHECK(id=1), endpoint TEXT NOT NULL, "
-                               "deployment TEXT NOT NULL, api_key TEXT, revision INTEGER NOT NULL)")
-                    columns = {row["name"] for row in db.execute("PRAGMA table_info(vision_config)")}
-                    if "dual_verification" not in columns:
-                        db.execute("ALTER TABLE vision_config ADD COLUMN dual_verification INTEGER NOT NULL DEFAULT 0")
-                    if "secondary" not in columns:
-                        db.execute("ALTER TABLE vision_config ADD COLUMN secondary TEXT")
-                    db.commit()
+            require_archive_migration(self.root)
+            with archive_connection() as db:
                 yield db
-        except (OSError, sqlite3.Error, ValidationError) as error:
+        except ArchiveMigrationRequired as error:
+            logger.error("%s", error)
+            raise VisionConfigError(str(error)) from None
+        except (pyodbc.Error, ValidationError) as error:
             logger.error("Vision configuration storage failed (%s).", type(error).__name__)
             raise VisionConfigError("Vision configuration storage unavailable.") from None
 
     def get(self):
-        if not self.path.exists():
-            return None
         with self._connection() as db:
-            row = db.execute("SELECT * FROM vision_config WHERE id=1").fetchone()
+            row = db.execute(
+                "SELECT endpoint, deployment, api_key, revision, dual_verification, secondary "
+                "FROM dbo.vision_config WHERE id=1"
+            ).fetchone()
             if row is None:
                 return None
-            values = dict(row)
-            values.pop("id")
-            secondary = values.pop("secondary", None)
-            values["dual_verification"] = bool(values.get("dual_verification", False))
+            values = {
+                "endpoint": row["endpoint"],
+                "deployment": row["deployment"],
+                "api_key": row["api_key"],
+                "revision": row["revision"],
+                "dual_verification": bool(row["dual_verification"]),
+            }
+            secondary = row["secondary"]
             return VisionConfigUpdate(
                 **values, secondary=VisionConnection.model_validate_json(secondary) if secondary else None,
             )
 
     def save(self, update: VisionConfigUpdate, default_endpoint: str):
-        with self._connection(create=True) as db:
-            db.execute("BEGIN IMMEDIATE")
-            row = db.execute("SELECT * FROM vision_config WHERE id=1").fetchone()
+        with self._connection() as db:
+            db.lock("vision_config")
+            row = db.execute(
+                "SELECT endpoint, deployment, api_key, revision, dual_verification, secondary "
+                "FROM dbo.vision_config WITH (UPDLOCK, HOLDLOCK) WHERE id=1"
+            ).fetchone()
             revision = row["revision"] if row else 0
             if revision != update.revision:
                 raise VisionConfigConflict("Vision configuration changed. Reload before saving.")
@@ -148,14 +145,20 @@ class VisionConfigStore:
                     "endpoint": secondary.endpoint, "deployment": secondary.deployment,
                     "api_key": secondary.api_key.get_secret_value(),
                 })
-            db.execute(
-                "INSERT INTO vision_config(id, endpoint, deployment, api_key, revision, dual_verification, secondary) "
-                "VALUES(1, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET "
-                "endpoint=excluded.endpoint, deployment=excluded.deployment, "
-                "api_key=excluded.api_key, revision=excluded.revision, "
-                "dual_verification=excluded.dual_verification, secondary=excluded.secondary",
-                (update.endpoint, update.deployment, key, revision + 1, dual, secondary_json),
-            )
+            parameters = (update.endpoint, update.deployment, key, revision + 1, dual, secondary_json)
+            if row is None:
+                db.execute(
+                    "INSERT INTO dbo.vision_config "
+                    "(id, endpoint, deployment, api_key, revision, dual_verification, secondary) "
+                    "VALUES (1, ?, ?, ?, ?, ?, ?)",
+                    parameters,
+                )
+            else:
+                db.execute(
+                    "UPDATE dbo.vision_config SET endpoint=?, deployment=?, api_key=?, revision=?, "
+                    "dual_verification=?, secondary=? WHERE id=1",
+                    parameters,
+                )
         return VisionConfigUpdate(endpoint=update.endpoint, deployment=update.deployment,
                                   api_key=key, revision=revision + 1, dual_verification=dual, secondary=secondary)
 

@@ -16,9 +16,13 @@ from app.snapshot_analysis import AnalysisInput, AnalysisQueue
 from app.snapshot_batches import BatchReport
 
 
+from tests.sqlserver_support import SqlServerArchiveTestCase
+
+
 @patch.dict(os.environ, {"SNAPSHOT_ANALYSIS_WORKER_ENABLED": "false"})
-class ComparisonBoardTest(unittest.TestCase):
+class ComparisonBoardTest(SqlServerArchiveTestCase):
     def setUp(self):
+        super().setUp()
         folder = TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         root = Path(folder.name)
@@ -45,7 +49,7 @@ class ComparisonBoardTest(unittest.TestCase):
             jobs.append((str(item_id), f"batch:{batch_id}", input_data.model_dump_json(),
                          record.model_dump_json(), float(index)))
         with queue.connection() as db:
-            db.executemany("INSERT INTO jobs(id, source, input, status, result, created) VALUES (?, ?, ?, 'completed', ?, ?)", jobs)
+            db.executemany("INSERT INTO dbo.snapshot_jobs(id, source, input, status, result, created) VALUES (?, ?, ?, 'completed', ?, ?)", jobs)
         for target, value in (("app.comparison_board.RecorderSettings", SimpleNamespace(snapshot_dir=root)),
                               ("app.comparison_board._reports", [self.batch])):
             mock = patch(target, return_value=value)

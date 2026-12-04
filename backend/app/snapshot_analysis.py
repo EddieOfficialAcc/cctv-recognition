@@ -1,7 +1,7 @@
-"""Durable, capture-independent AI queue in <snapshot_dir>/analysis.sqlite3.
+"""Durable, capture-independent AI queue in SQL Server.
 
 The web backend drains this queue. Scheduled capture only enqueues work, so it
-can finish while the backend is offline. A renewable SQLite leader lease bounds
+can finish while the backend is offline. A renewable SQL Server leader lease bounds
 concurrency across backend processes sharing the archive. Expired work resumes.
 Completed items are never resubmitted; cached model results survive SQL retries.
 """
@@ -12,17 +12,17 @@ from datetime import datetime, timezone
 import hashlib
 import logging
 from pathlib import Path, PurePosixPath
-import sqlite3
 from threading import Event, Thread
 import time
 from typing import Literal
 from uuid import UUID, uuid4
 
 import pyodbc
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app import recognition_repository as repository
+from app.archive_database import ArchiveMigrationRequired, archive_connection, require_archive_migration
 from app.inspection import MAX_UPLOAD_BYTES, InvalidScreenshot, analyze_screenshot, prepare_screenshot
 from app.recognition_models import RecognitionRecord, Region, VerificationEvidence
 from app.snapshot_storage import delete_batch_archives
@@ -129,88 +129,50 @@ def _read_image(root: Path, relative: str) -> bytes:
 class AnalysisQueue:
     def __init__(self, root: Path):
         self.root = root
-        self.path = root / "analysis.sqlite3"
-        with self.connection() as db:
-            db.executescript("""
-                CREATE TABLE IF NOT EXISTS control (
-                    id INTEGER PRIMARY KEY CHECK(id=1), owner TEXT NOT NULL DEFAULT '',
-                    expires REAL NOT NULL DEFAULT 0, paused_until REAL NOT NULL DEFAULT 0,
-                    auto_analyze INTEGER NOT NULL DEFAULT 0
-                );
-                INSERT OR IGNORE INTO control(id) VALUES(1);
-                CREATE TABLE IF NOT EXISTS jobs (
-                    id TEXT PRIMARY KEY, source TEXT NOT NULL, input TEXT NOT NULL,
-                    status TEXT NOT NULL DEFAULT 'queued', attempts INTEGER NOT NULL DEFAULT 0,
-                    available REAL NOT NULL DEFAULT 0, message TEXT NOT NULL DEFAULT '',
-                    result TEXT, created REAL NOT NULL, generation TEXT NOT NULL DEFAULT ''
-                );
-                CREATE INDEX IF NOT EXISTS jobs_source ON jobs(source, created, id);
-                CREATE INDEX IF NOT EXISTS jobs_pending ON jobs(status, available, created);
-                CREATE TABLE IF NOT EXISTS stopped_sources (
-                    source TEXT PRIMARY KEY
-                );
-                CREATE TABLE IF NOT EXISTS capture_stops (
-                    batch_id TEXT NOT NULL, brand TEXT NOT NULL,
-                    PRIMARY KEY(batch_id, brand)
-                );
-                CREATE TABLE IF NOT EXISTS captures (
-                    id TEXT PRIMARY KEY, recorder_key TEXT NOT NULL, channel INTEGER NOT NULL,
-                    captured REAL NOT NULL, path TEXT NOT NULL, digest TEXT NOT NULL
-                );
-                CREATE INDEX IF NOT EXISTS captures_lookup ON captures(recorder_key, channel, captured DESC);
-                CREATE TABLE IF NOT EXISTS comparisons (
-                    job_id TEXT PRIMARY KEY, captured_at TEXT, evidence BLOB
-                );
-            """)
-            db.execute("BEGIN IMMEDIATE")
-            if "generation" not in {row["name"] for row in db.execute("PRAGMA table_info(jobs)")}:
-                db.execute("ALTER TABLE jobs ADD COLUMN generation TEXT NOT NULL DEFAULT ''")
-                db.execute("UPDATE jobs SET generation=lower(hex(randomblob(16))) WHERE generation=''")
 
     @contextmanager
     def connection(self):
-        db = None
         try:
-            self.root.mkdir(parents=True, exist_ok=True)
-            db = sqlite3.connect(self.path, timeout=5)
-            db.row_factory = sqlite3.Row
-            with db:
+            require_archive_migration(self.root)
+            with archive_connection() as db:
                 yield db
-        except (sqlite3.Error, OSError) as error:
+        except ArchiveMigrationRequired as error:
+            logger.error("%s", error)
+            raise QueueError(str(error)) from None
+        except (pyodbc.Error, OSError, ValidationError) as error:
             logger.error("AI queue storage failed (%s).", type(error).__name__)
-            raise QueueError("AI review storage unavailable. Check archive permissions and disk space.") from None
-        finally:
-            if db is not None:
-                db.close()
+            raise QueueError("AI review storage unavailable. Apply the SQL Server schema and check database/archive access.") from None
 
     def auto_analyze(self) -> bool:
         with self.connection() as db:
-            return bool(db.execute("SELECT auto_analyze FROM control WHERE id=1").fetchone()[0])
+            return bool(db.execute("SELECT auto_analyze FROM dbo.snapshot_control WHERE id=1").fetchone()[0])
 
     def set_auto_analyze(self, enabled: bool) -> None:
         with self.connection() as db:
-            db.execute("UPDATE control SET auto_analyze=? WHERE id=1", (enabled,))
+            db.execute("UPDATE dbo.snapshot_control SET auto_analyze=? WHERE id=1", (enabled,))
 
     def request_capture_stop(self, batch_id: UUID, brand: str) -> None:
         with self.connection() as db:
-            db.execute("INSERT OR IGNORE INTO capture_stops(batch_id, brand) VALUES(?, ?)",
-                       (str(batch_id), brand))
+            db.lock("cctv_snapshot_queue")
+            db.execute("IF NOT EXISTS (SELECT 1 FROM dbo.snapshot_capture_stops WHERE batch_id=? AND brand=?) "
+                       "INSERT INTO dbo.snapshot_capture_stops(batch_id, brand) VALUES(?, ?)",
+                       (str(batch_id), brand, str(batch_id), brand))
 
     def capture_stops(self, batch_id: UUID) -> set[str]:
         with self.connection() as db:
             return {row[0] for row in db.execute(
-                "SELECT brand FROM capture_stops WHERE batch_id=?", (str(batch_id),))}
+                "SELECT brand FROM dbo.snapshot_capture_stops WHERE batch_id=?", (str(batch_id),))}
 
     def capture_stops_at_boundary(self, batch_id: UUID) -> set[str]:
         # This transaction defines when the next capture becomes in-flight.
         with self.connection() as db:
-            db.execute("BEGIN IMMEDIATE")
+            db.lock("cctv_snapshot_queue")
             return {row[0] for row in db.execute(
-                "SELECT brand FROM capture_stops WHERE batch_id=?", (str(batch_id),))}
+                "SELECT brand FROM dbo.snapshot_capture_stops WHERE batch_id=?", (str(batch_id),))}
 
     def capture_ids(self) -> set[str]:
         with self.connection() as db:
-            return {row[0] for row in db.execute("SELECT id FROM captures")}
+            return {row[0] for row in db.execute("SELECT id FROM dbo.snapshot_captures")}
 
     def register_capture(self, item_id: UUID, path: Path, recorder_key: str,
                          channel: int, captured_at: datetime, *, historical: bool = False) -> None:
@@ -228,16 +190,18 @@ class AnalysisQueue:
         except (OSError, ValueError):
             raise QueueError("Saved snapshot is missing or outside the archive.") from None
         with self.connection() as db:
+            db.lock("cctv_snapshot_queue")
             db.execute(
-                "INSERT OR IGNORE INTO captures(id, recorder_key, channel, captured, path, digest) "
+                "IF NOT EXISTS (SELECT 1 FROM dbo.snapshot_captures WHERE id=?) "
+                "INSERT INTO dbo.snapshot_captures(id, recorder_key, channel, captured, path, digest) "
                 "VALUES(?,?,?,?,?,?)",
-                (str(item_id), recorder_key, channel, captured_at.timestamp(), relative,
+                (str(item_id), str(item_id), recorder_key, channel, captured_at.timestamp(), relative,
                  hashlib.sha256(content).hexdigest() if content is not None else ""),
             )
 
     def comparison(self, item_id: UUID) -> tuple[datetime, bytes] | None:
         with self.connection() as db:
-            row = db.execute("SELECT captured_at, evidence FROM comparisons WHERE job_id=?",
+            row = db.execute("SELECT captured_at, evidence FROM dbo.snapshot_comparisons WHERE job_id=?",
                              (str(item_id),)).fetchone()
         if row is None or row["evidence"] is None:
             return None
@@ -245,11 +209,11 @@ class AnalysisQueue:
 
     def select_comparison(self, item: AnalysisInput, generation: str) -> tuple[datetime, bytes] | None:
         with self.connection() as db:
-            db.execute("BEGIN IMMEDIATE")
-            if not db.execute("SELECT 1 FROM jobs WHERE id=? AND generation=? AND status='analyzing'",
+            db.lock("cctv_snapshot_queue")
+            if not db.execute("SELECT 1 FROM dbo.snapshot_jobs WHERE id=? AND generation=? AND status='analyzing'",
                               (str(item.id), generation)).fetchone():
                 raise JobCancelled()
-            existing = db.execute("SELECT captured_at, evidence FROM comparisons WHERE job_id=?",
+            existing = db.execute("SELECT captured_at, evidence FROM dbo.snapshot_comparisons WHERE job_id=?",
                                   (str(item.id),)).fetchone()
             if existing is not None:
                 return ((datetime.fromisoformat(existing["captured_at"]), bytes(existing["evidence"]))
@@ -257,8 +221,8 @@ class AnalysisQueue:
             candidate = None
             if item.recorder_key and item.captured_at and item.captured_at.utcoffset() is not None:
                 candidate = db.execute(
-                    "SELECT captured, path, digest FROM captures WHERE recorder_key=? AND channel=? "
-                    "AND captured<? ORDER BY captured DESC, id DESC LIMIT 1",
+                    "SELECT TOP (1) captured, path, digest FROM dbo.snapshot_captures WHERE recorder_key=? AND channel=? "
+                    "AND captured<? ORDER BY captured DESC, id DESC",
                     (item.recorder_key, item.channel, item.captured_at.timestamp()),
                 ).fetchone()
             captured_at, evidence = None, None
@@ -271,7 +235,7 @@ class AnalysisQueue:
                     captured_at = datetime.fromtimestamp(candidate["captured"], timezone.utc)
                 except (OSError, QueueError, InvalidScreenshot) as error:
                     logger.warning("Previous snapshot unavailable for %s (%s).", item.id, type(error).__name__)
-            db.execute("INSERT OR IGNORE INTO comparisons(job_id, captured_at, evidence) VALUES(?,?,?)",
+            db.execute("INSERT INTO dbo.snapshot_comparisons(job_id, captured_at, evidence) VALUES(?,?,?)",
                        (str(item.id), captured_at.isoformat() if captured_at else None, evidence))
         return self.comparison(item.id)
 
@@ -284,7 +248,7 @@ class AnalysisQueue:
 
     def enqueue_many(self, source: str, captures: list[CaptureForAnalysis]) -> None:
         with self.connection() as db:
-            db.execute("BEGIN IMMEDIATE")
+            db.lock("cctv_snapshot_queue")
             entries = []
             for capture in captures:
                 try:
@@ -298,50 +262,55 @@ class AnalysisQueue:
                     "recorder_key": capture.recorder_key, "camera_name": capture.camera_name, "path": relative,
                     "digest": hashlib.sha256(content).hexdigest(),
                 }))
-            stopped = db.execute("SELECT 1 FROM stopped_sources WHERE source=?", (source,)).fetchone()
+            stopped = db.execute("SELECT 1 FROM dbo.snapshot_stopped_sources WHERE source=?", (source,)).fetchone()
             for entry in entries:
-                old = db.execute("SELECT source, input FROM jobs WHERE id=?", (str(entry.id),)).fetchone()
+                old = db.execute("SELECT source, input FROM dbo.snapshot_jobs WHERE id=?", (str(entry.id),)).fetchone()
                 if old is not None:
                     previous = AnalysisInput.model_validate_json(old["input"])
                     if old["source"] != source or previous.digest != entry.digest:
                         raise QueueError("An already queued snapshot changed. Capture a new batch instead.")
                     continue
-                db.execute("INSERT INTO jobs(id, source, input, status, created, generation) VALUES(?,?,?,?,?,?)",
+                db.execute("INSERT INTO dbo.snapshot_jobs(id, source, input, status, created, generation) VALUES(?,?,?,?,?,?)",
                            (str(entry.id), source, entry.model_dump_json(), "stopped" if stopped else "queued",
                             time.time(), uuid4().hex))
 
     def delete_records(self, record_id: UUID | None = None) -> int:
         with self.connection() as db:
-            db.execute("BEGIN IMMEDIATE")
+            db.lock("cctv_snapshot_queue")
             where = " WHERE id=?" if record_id is not None else ""
             comparison_where = " WHERE job_id=?" if record_id is not None else ""
             parameters = (str(record_id),) if record_id is not None else ()
-            db.execute("DELETE FROM jobs" + where, parameters)
-            db.execute("DELETE FROM comparisons" + comparison_where, parameters)
+            db.execute("DELETE FROM dbo.snapshot_jobs" + where, parameters)
+            db.execute("DELETE FROM dbo.snapshot_comparisons" + comparison_where, parameters)
             deleted = repository.delete_records(record_id) if record_id is not None else repository.delete_records()
             if record_id is None:
                 delete_batch_archives(self.root)
-                db.execute("DELETE FROM captures WHERE path LIKE 'batches/%'")
-                db.execute("DELETE FROM stopped_sources WHERE source LIKE 'batch:%'")
+                db.lock("cctv_snapshot_catalog")
+                db.execute("DELETE FROM dbo.snapshot_items")
+                db.execute("DELETE FROM dbo.snapshot_batches")
+                db.execute("DELETE FROM dbo.snapshot_catalog_pending")
+                db.execute("DELETE FROM dbo.snapshot_captures WHERE path LIKE 'batches/%'")
+                db.execute("DELETE FROM dbo.snapshot_stopped_sources WHERE source LIKE 'batch:%'")
             return deleted
 
     def page(self, source: str, page: int = 1, page_size: int = 20,
              status: AnalysisStatus | None = None) -> AnalysisPage:
         with self.connection() as db:
             counts = {row[0]: row[1] for row in db.execute(
-                "SELECT status, COUNT(*) FROM jobs WHERE source=? GROUP BY status", (source,),
+                "SELECT status, COUNT(*) FROM dbo.snapshot_jobs WHERE source=? GROUP BY status", (source,),
             )}
             flagged = db.execute(
-                "SELECT COUNT(*) FROM jobs WHERE source=? AND status='completed' "
-                "AND json_extract(result, '$.outcome')='flagged'", (source,),
+                "SELECT COUNT(*) FROM dbo.snapshot_jobs WHERE source=? AND status='completed' "
+                "AND JSON_VALUE(result, '$.outcome')='flagged'", (source,),
             ).fetchone()[0]
-            control = db.execute("SELECT expires, auto_analyze FROM control WHERE id=1").fetchone()
-            stopped = db.execute("SELECT 1 FROM stopped_sources WHERE source=?", (source,)).fetchone() is not None
+            control = db.execute("SELECT expires, auto_analyze FROM dbo.snapshot_control WHERE id=1").fetchone()
+            stopped = db.execute("SELECT 1 FROM dbo.snapshot_stopped_sources WHERE source=?", (source,)).fetchone() is not None
             clause = "source=?" + (" AND status=?" if status else "")
             parameters = (source, status) if status else (source,)
             rows = db.execute(
-                f"SELECT * FROM jobs WHERE {clause} ORDER BY created, id LIMIT ? OFFSET ?",
-                (*parameters, page_size, (page - 1) * page_size),
+                f"SELECT * FROM dbo.snapshot_jobs WHERE {clause} ORDER BY created, id "
+                "OFFSET ? ROWS FETCH NEXT ? ROWS ONLY",
+                (*parameters, (page - 1) * page_size, page_size),
             ).fetchall()
         return AnalysisPage(
             items=[AnalysisItem(
@@ -364,8 +333,8 @@ class AnalysisQueue:
 
     def retry_failed(self, source: str, item_id: UUID | None = None) -> None:
         with self.connection() as db:
-            updated = db.execute("UPDATE jobs SET status=CASE WHEN EXISTS "
-                       "(SELECT 1 FROM stopped_sources WHERE source=?) THEN 'stopped' ELSE 'queued' END, "
+            updated = db.execute("UPDATE dbo.snapshot_jobs SET status=CASE WHEN EXISTS "
+                       "(SELECT 1 FROM dbo.snapshot_stopped_sources WHERE source=?) THEN 'stopped' ELSE 'queued' END, "
                        "attempts=0, available=0, message='' "
                        "WHERE source=? AND status='failed'" + (" AND id=?" if item_id is not None else ""),
                        (source, source, str(item_id)) if item_id is not None else (source, source))
@@ -374,55 +343,57 @@ class AnalysisQueue:
 
     def stop_source(self, source: str) -> None:
         with self.connection() as db:
-            db.execute("BEGIN IMMEDIATE")
-            db.execute("INSERT OR IGNORE INTO stopped_sources(source) VALUES(?)", (source,))
-            db.execute("UPDATE jobs SET status='stopped', available=0, message='' "
+            db.lock("cctv_snapshot_queue")
+            db.execute("IF NOT EXISTS (SELECT 1 FROM dbo.snapshot_stopped_sources WHERE source=?) "
+                       "INSERT INTO dbo.snapshot_stopped_sources(source) VALUES(?)", (source, source))
+            db.execute("UPDATE dbo.snapshot_jobs SET status='stopped', available=0, message='' "
                        "WHERE source=? AND status='queued'", (source,))
 
     def resume_source(self, source: str) -> None:
         with self.connection() as db:
-            db.execute("BEGIN IMMEDIATE")
-            db.execute("DELETE FROM stopped_sources WHERE source=?", (source,))
-            db.execute("UPDATE jobs SET status='queued', available=0, message='' "
+            db.lock("cctv_snapshot_queue")
+            db.execute("DELETE FROM dbo.snapshot_stopped_sources WHERE source=?", (source,))
+            db.execute("UPDATE dbo.snapshot_jobs SET status='queued', available=0, message='' "
                        "WHERE source=? AND status='stopped'", (source,))
 
     def lead(self, owner: str, now: float) -> bool:
         with self.connection() as db:
-            db.execute("BEGIN IMMEDIATE")
-            control = db.execute("SELECT owner, expires FROM control WHERE id=1").fetchone()
+            db.lock("cctv_snapshot_queue")
+            control = db.execute("SELECT owner, expires FROM dbo.snapshot_control WHERE id=1").fetchone()
             if control["owner"] != owner:
                 if control["expires"] > now:
                     return False
                 db.execute(
-                    "UPDATE jobs SET status=CASE WHEN EXISTS (SELECT 1 FROM stopped_sources s "
-                    "WHERE s.source=jobs.source) THEN 'stopped' ELSE 'queued' END, "
-                    "message='AI worker was interrupted; unfinished work requires recovery.' WHERE status='analyzing'",
+                    "UPDATE j SET status=CASE WHEN EXISTS (SELECT 1 FROM dbo.snapshot_stopped_sources s "
+                    "WHERE s.source=j.source) THEN 'stopped' ELSE 'queued' END, "
+                    "message='AI worker was interrupted; unfinished work requires recovery.' "
+                    "FROM dbo.snapshot_jobs j WHERE j.status='analyzing'",
                 )
-            db.execute("UPDATE control SET owner=?, expires=? WHERE id=1", (owner, now + LEASE_SECONDS))
+            db.execute("UPDATE dbo.snapshot_control SET owner=?, expires=? WHERE id=1", (owner, now + LEASE_SECONDS))
             return True
 
     def release(self, owner: str) -> None:
         with self.connection() as db:
-            db.execute("UPDATE control SET owner='', expires=0 WHERE id=1 AND owner=?", (owner,))
+            db.execute("UPDATE dbo.snapshot_control SET owner='', expires=0 WHERE id=1 AND owner=?", (owner,))
 
     def claim(self, owner: str):
         with self.connection() as db:
-            db.execute("BEGIN IMMEDIATE")
-            control = db.execute("SELECT * FROM control WHERE id=1").fetchone()
+            db.lock("cctv_snapshot_queue")
+            control = db.execute("SELECT * FROM dbo.snapshot_control WHERE id=1").fetchone()
             now = time.time()
             if control["owner"] != owner or control["expires"] <= now or control["paused_until"] > now:
                 return None
             row = db.execute(
-                "SELECT * FROM jobs WHERE status='queued' AND available<=? ORDER BY created, id LIMIT 1", (now,),
+                "SELECT TOP (1) * FROM dbo.snapshot_jobs WHERE status='queued' AND available<=? ORDER BY created, id", (now,),
             ).fetchone()
             if row:
-                db.execute("UPDATE jobs SET status='analyzing', attempts=attempts+1, message='', available=0 WHERE id=?",
+                db.execute("UPDATE dbo.snapshot_jobs SET status='analyzing', attempts=attempts+1, message='', available=0 WHERE id=?",
                            (row["id"],))
             return row
 
     def verification(self, record_id: UUID) -> VerificationEvidence | None:
         with self.connection() as db:
-            row = db.execute("SELECT result FROM jobs WHERE id=?", (str(record_id),)).fetchone()
+            row = db.execute("SELECT result FROM dbo.snapshot_jobs WHERE id=?", (str(record_id),)).fetchone()
         if row is None or row["result"] is None:
             return None
         return RecognitionRecord.model_validate_json(row["result"]).verification
@@ -430,32 +401,33 @@ class AnalysisQueue:
     def cache_result(self, row, record: RecognitionRecord) -> bool:
         with self.connection() as db:
             return db.execute(
-                "UPDATE jobs SET result=? WHERE id=? AND generation=? AND status='analyzing'",
+                "UPDATE dbo.snapshot_jobs SET result=? WHERE id=? AND generation=? AND status='analyzing'",
                 (record.model_dump_json(), row["id"], row["generation"]),
             ).rowcount == 1
 
     def finish(self, row, record: RecognitionRecord, image: bytes | None = None) -> None:
         with self.connection() as db:
-            db.execute("BEGIN IMMEDIATE")
-            if not db.execute("SELECT 1 FROM jobs WHERE id=? AND generation=? AND status='analyzing'",
+            db.lock("cctv_snapshot_queue")
+            if not db.execute("SELECT 1 FROM dbo.snapshot_jobs WHERE id=? AND generation=? AND status='analyzing'",
                               (row["id"], row["generation"])).fetchone():
                 return
             if image is not None:
                 repository.save_record(record, image)
-            db.execute("UPDATE jobs SET result=?, status='completed', message='', available=0 WHERE id=?",
+            db.execute("UPDATE dbo.snapshot_jobs SET result=?, status='completed', message='', available=0 WHERE id=?",
                        (record.model_dump_json(), row["id"]))
 
     def fail(self, row, message: str, *, delay: float | None = None, rate_limited: bool = False) -> None:
         retry = delay is not None
         available = time.time() + delay if delay is not None else 0
         with self.connection() as db:
-            updated = db.execute("UPDATE jobs SET status=CASE WHEN ? AND EXISTS "
-                       "(SELECT 1 FROM stopped_sources WHERE source=jobs.source) THEN 'stopped' "
-                       "WHEN ? THEN 'queued' ELSE 'failed' END, message=?, available=? "
-                       "WHERE id=? AND generation=? AND status='analyzing'",
+            updated = db.execute("UPDATE j SET status=CASE WHEN ?=1 AND EXISTS "
+                       "(SELECT 1 FROM dbo.snapshot_stopped_sources s WHERE s.source=j.source) THEN 'stopped' "
+                       "WHEN ?=1 THEN 'queued' ELSE 'failed' END, message=?, available=? "
+                       "FROM dbo.snapshot_jobs j WHERE j.id=? AND j.generation=? AND j.status='analyzing'",
                        (retry, retry, message, available if retry else 0, row["id"], row["generation"]))
             if rate_limited and updated.rowcount:
-                db.execute("UPDATE control SET paused_until=MAX(paused_until, ?) WHERE id=1", (available,))
+                db.execute("UPDATE dbo.snapshot_control SET paused_until="
+                           "CASE WHEN paused_until>? THEN paused_until ELSE ? END WHERE id=1", (available, available))
 
 
 def process_item(queue: AnalysisQueue, row) -> None:

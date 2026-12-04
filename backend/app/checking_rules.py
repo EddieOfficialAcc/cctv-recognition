@@ -1,12 +1,14 @@
-from contextlib import closing, contextmanager
+from contextlib import contextmanager
 from datetime import datetime, timezone
 import logging
 from pathlib import Path
-import sqlite3
 from typing import Literal
 
+import pyodbc
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from app.archive_database import ArchiveMigrationRequired, archive_connection, require_archive_migration
 
 logger = logging.getLogger(__name__)
 
@@ -66,29 +68,27 @@ class RulesConflict(RuntimeError):
 
 class RulesStore:
     def __init__(self, root: Path, default_drift_seconds: int = 180):
-        self.path = root / "checking-rules.sqlite3"
+        self.root = root
         self.defaults = RuleValues(timestamp_drift_seconds=default_drift_seconds)
-        with self._connection() as db:
-            db.execute(
-                "CREATE TABLE IF NOT EXISTS checking_rules ("
-                "id INTEGER PRIMARY KEY CHECK(id=1), definition TEXT NOT NULL, "
-                "revision INTEGER NOT NULL, updated_at TEXT NOT NULL)"
-            )
 
     @contextmanager
     def _connection(self):
         try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            with closing(sqlite3.connect(self.path, timeout=5)) as db, db:
-                db.row_factory = sqlite3.Row
+            require_archive_migration(self.root)
+            with archive_connection() as db:
                 yield db
-        except (OSError, sqlite3.Error, ValidationError) as error:
+        except ArchiveMigrationRequired as error:
+            logger.error("%s", error)
+            raise RulesStorageError(str(error)) from None
+        except (pyodbc.Error, ValidationError) as error:
             logger.error("Checking rules storage failed (%s).", type(error).__name__)
             raise RulesStorageError("Checking rules storage unavailable.") from None
 
     def get(self) -> CheckingRules:
         with self._connection() as db:
-            row = db.execute("SELECT definition, revision, updated_at FROM checking_rules WHERE id=1").fetchone()
+            row = db.execute(
+                "SELECT definition, revision, updated_at FROM dbo.checking_rules WHERE id=1"
+            ).fetchone()
             if row is None:
                 return CheckingRules(**self.defaults.model_dump())
             values = RuleValues.model_validate_json(row["definition"])
@@ -99,19 +99,27 @@ class RulesStore:
     def save(self, update: RuleUpdate) -> CheckingRules:
         values = RuleValues.model_validate(update.model_dump(exclude={"revision"}))
         with self._connection() as db:
-            db.execute("BEGIN IMMEDIATE")
-            row = db.execute("SELECT revision FROM checking_rules WHERE id=1").fetchone()
+            db.lock("checking_rules")
+            row = db.execute(
+                "SELECT revision FROM dbo.checking_rules WITH (UPDLOCK, HOLDLOCK) WHERE id=1"
+            ).fetchone()
             revision = row["revision"] if row is not None else 0
             if revision != update.revision:
                 raise RulesConflict("Checking rules changed. Reload before saving.")
             updated_at = datetime.now(timezone.utc)
             saved = CheckingRules(**values.model_dump(), revision=revision + 1, updated_at=updated_at)
-            db.execute(
-                "INSERT INTO checking_rules VALUES(1, ?, ?, ?) "
-                "ON CONFLICT(id) DO UPDATE SET definition=excluded.definition, "
-                "revision=excluded.revision, updated_at=excluded.updated_at",
-                (values.model_dump_json(), saved.revision, updated_at.isoformat()),
-            )
+            parameters = (values.model_dump_json(), saved.revision, updated_at.isoformat())
+            if row is None:
+                db.execute(
+                    "INSERT INTO dbo.checking_rules (id, definition, revision, updated_at) "
+                    "VALUES (1, ?, ?, ?)",
+                    parameters,
+                )
+            else:
+                db.execute(
+                    "UPDATE dbo.checking_rules SET definition=?, revision=?, updated_at=? WHERE id=1",
+                    parameters,
+                )
             return saved
 
 

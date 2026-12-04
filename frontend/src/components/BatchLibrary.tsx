@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react'
-import { fetchAnalysis, inspectionStatusKeys, type AnalysisSummary, type InspectionRun } from '../api'
+import { fetchAnalysis, fetchBatchLibrary, inspectionStatusKeys, type AnalysisSummary, type BatchLibraryPage, type InspectionRun } from '../api'
 import { useLocale } from '../localization'
-import { filterBatchRuns } from '../batchBrowsing'
 
 function BatchCard({ run, onOpen }: { run: InspectionRun; onOpen: (id: string) => void }) {
   const { t, formatDate, errorMessage } = useLocale()
@@ -48,21 +47,40 @@ function BatchCard({ run, onOpen }: { run: InspectionRun; onOpen: (id: string) =
   </article>
 }
 
-export function BatchLibrary({ runs, loading, active, onOpen }: {
-  runs: InspectionRun[]; loading: boolean; active: boolean; onOpen: (id: string) => void
+export function BatchLibrary({ revision, active, onOpen }: {
+  revision: number; active: boolean; onOpen: (id: string) => void
 }) {
-  const { t } = useLocale()
+  const { t, errorMessage } = useLocale()
   const [source, setSource] = useState('')
   const [schedule, setSchedule] = useState('')
   const [status, setStatus] = useState('')
   const [from, setFrom] = useState('')
   const [to, setTo] = useState('')
   const [page, setPage] = useState(1)
-  const filtered = filterBatchRuns(runs, source, schedule, status, from, to)
-  const pages = Math.max(1, Math.ceil(filtered.length / 6))
+  const [data, setData] = useState<BatchLibraryPage | null>(null)
+  const [settledKey, setSettledKey] = useState('')
+  const [error, setError] = useState<Error | null>(null)
+  const requestKey = JSON.stringify([page, source, schedule, status, from, to, active])
+  const loading = settledKey !== requestKey
+  useEffect(() => {
+    if (!active) return
+    const controller = new AbortController()
+    void fetchBatchLibrary(page, { source, schedule, status, from, to }, controller.signal).then(result => {
+      if (controller.signal.aborted) return
+      const last = Math.max(1, Math.ceil(result.total / result.page_size))
+      if (page > last) { setPage(last); return }
+      setData(result); setError(null); setSettledKey(requestKey)
+    }).catch(cause => {
+      if (controller.signal.aborted) return
+      console.error('Batch library failed to load:', cause)
+      setError(cause instanceof Error ? cause : new Error(String(cause))); setSettledKey(requestKey)
+    })
+    return () => controller.abort()
+  }, [page, source, schedule, status, from, to, active, revision, requestKey])
+  const pages = Math.max(1, Math.ceil((data?.total ?? 0) / 6))
   const currentPage = Math.min(page, pages)
   return <section className="records-panel batch-library" aria-label={t('batchLibrary')}>
-    <div className="panel-heading"><h2>{t('batchLibrary')}</h2><span>{t('batchCount', { count: filtered.length })}</span></div>
+    <div className="panel-heading"><h2>{t('batchLibrary')}</h2><span>{t('batchCount', { count: data?.total ?? 0 })}</span></div>
     <div className="filter-bar batch-filters">
       <label>{t('batchSource')}<select value={source} onChange={event => {
         setSource(event.target.value); setSchedule(''); setPage(1)
@@ -71,12 +89,12 @@ export function BatchLibrary({ runs, loading, active, onOpen }: {
       <label>{t('scheduleName')}<select value={schedule} disabled={source === 'manual'} onChange={event => {
         setSchedule(event.target.value); setPage(1)
       }}><option value="">{t('batchAllSchedules')}</option>
-        {[...new Set(runs.map(run => run.schedule_name).filter(Boolean))].sort().map(name =>
+        {data?.schedules.map(name =>
           <option key={name} value={name}>{name}</option>)}</select></label>
       <label>{t('scheduleStatus')}<select value={status} onChange={event => {
         setStatus(event.target.value); setPage(1)
       }}><option value="">{t('batchReportAllResults')}</option>
-        {[...new Set(runs.map(run => run.status))].sort().map(value =>
+        {['completed', 'interrupted', 'running', 'stopped'].map(value =>
           <option key={value} value={value}>{t(inspectionStatusKeys[value] ?? 'runUnknown')}</option>)}</select></label>
       <label>{t('batchDateFrom')}<input type="date" value={from} max={to || undefined} onChange={event => {
         setFrom(event.target.value); setPage(1)
@@ -87,14 +105,15 @@ export function BatchLibrary({ runs, loading, active, onOpen }: {
     </div>
     <p className="field-hint batch-library-hint">{t('batchLibraryHint')}</p>
     {loading && <p className="empty-state" role="status">{t('loadingTitle')}</p>}
-    {!loading && !filtered.length && <p className="empty-state">{t('batchNoMatches')}</p>}
-    <div className="batch-cards">{active && filtered.slice((currentPage - 1) * 6, currentPage * 6).map(run =>
+    {error && !loading && <p className="error-message" role="alert">{errorMessage(error)}</p>}
+    {!loading && !error && !data?.items.length && <p className="empty-state">{t('batchNoMatches')}</p>}
+    <div className="batch-cards">{active && !loading && !error && data?.items.map(run =>
       <BatchCard key={run.id} run={run} onOpen={onOpen} />)}</div>
-    <footer className="table-footer"><span>{t('batchCount', { count: filtered.length })}</span>
+    <footer className="table-footer"><span>{t('batchCount', { count: data?.total ?? 0 })}</span>
       <div className="pagination">
-        <button className="text-button" disabled={currentPage === 1} onClick={() => setPage(currentPage - 1)}>{t('previousPage')}</button>
+        <button className="text-button" disabled={loading || currentPage === 1} onClick={() => setPage(currentPage - 1)}>{t('previousPage')}</button>
         <span>{t('pageOf', { page: currentPage, total: pages })}</span>
-        <button className="text-button" disabled={currentPage === pages} onClick={() => setPage(currentPage + 1)}>{t('nextPage')}</button>
+        <button className="text-button" disabled={loading || currentPage === pages} onClick={() => setPage(currentPage + 1)}>{t('nextPage')}</button>
       </div>
     </footer>
   </section>

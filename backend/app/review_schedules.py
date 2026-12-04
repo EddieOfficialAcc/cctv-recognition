@@ -1,7 +1,7 @@
 """Frontend-managed schedules. Times use Hong Kong time (UTC+08:00).
 
-Definitions and occurrence claims share the local analysis SQLite store. Only
-one scheduler owns its renewable lease; each occurrence has a stable batch ID.
+Definitions and occurrence claims share the SQL Server archive store. Only one
+scheduler owns its renewable lease; each occurrence has a stable batch ID.
 Missed slots older than five minutes and overlapping captures are reported, not
 replayed. Captures enqueue AI independently of model latency.
 """
@@ -139,60 +139,34 @@ class ScheduleStore:
     def __init__(self, root: Path):
         self.root = root
         self.queue = AnalysisQueue(root)
-        with self.queue.connection() as db:
-            db.executescript("""
-                CREATE TABLE IF NOT EXISTS review_scheduler (
-                    id INTEGER PRIMARY KEY CHECK(id=1), owner TEXT NOT NULL DEFAULT '',
-                    expires REAL NOT NULL DEFAULT 0
-                );
-                INSERT OR IGNORE INTO review_scheduler(id) VALUES(1);
-                CREATE TABLE IF NOT EXISTS review_schedules (
-                    id TEXT PRIMARY KEY, definition TEXT NOT NULL, enabled INTEGER NOT NULL,
-                    next_run REAL, revision INTEGER NOT NULL, created REAL NOT NULL,
-                    managed INTEGER NOT NULL DEFAULT 0
-                );
-                CREATE TABLE IF NOT EXISTS review_seed (
-                    id INTEGER PRIMARY KEY CHECK(id=1),
-                    seeded_at REAL NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS review_occurrences (
-                    id TEXT PRIMARY KEY, schedule_id TEXT NOT NULL, schedule_name TEXT NOT NULL,
-                    scheduled_at REAL NOT NULL, finished_at REAL, batch_id TEXT NOT NULL,
-                    status TEXT NOT NULL, message TEXT NOT NULL DEFAULT '', owner TEXT NOT NULL,
-                    UNIQUE(schedule_id, scheduled_at)
-                );
-                CREATE INDEX IF NOT EXISTS review_due ON review_schedules(enabled, next_run);
-            """)
-            if "managed" not in {row["name"] for row in db.execute("PRAGMA table_info(review_schedules)")}:
-                db.execute("ALTER TABLE review_schedules ADD COLUMN managed INTEGER NOT NULL DEFAULT 0")
 
     def save(self, selection: ScheduleInput, now: datetime, schedule_id: UUID | None = None,
              revision: int | None = None) -> ReviewSchedule:
         # Validate impossible dates even for disabled drafts.
         following = next_run(selection.cron, now, selection.skip_holidays)
         with self.queue.connection() as db:
-            db.execute("BEGIN IMMEDIATE")
+            db.lock("cctv_review_schedules")
             if schedule_id is None:
-                if db.execute("SELECT COUNT(*) FROM review_schedules").fetchone()[0] >= 100:
+                if db.execute("SELECT COUNT(*) FROM dbo.review_schedules").fetchone()[0] >= 100:
                     raise ValueError("At most 100 review schedules can be stored.")
                 schedule_id = uuid4()
                 db.execute(
-                    "INSERT INTO review_schedules (id, definition, enabled, next_run, revision, created, managed)"
+                    "INSERT INTO dbo.review_schedules (id, definition, enabled, next_run, revision, created, managed)"
                     " VALUES (?, ?, ?, ?, 1, ?, 0)",
                     (str(schedule_id), selection.model_dump_json(), selection.enabled,
                      following.timestamp() if selection.enabled else None, now.timestamp()),
                 )
             else:
-                row = db.execute("SELECT * FROM review_schedules WHERE id=?", (str(schedule_id),)).fetchone()
+                row = db.execute("SELECT * FROM dbo.review_schedules WHERE id=?", (str(schedule_id),)).fetchone()
                 if row is None or row["revision"] != revision:
                     raise ScheduleConflict("Schedule changed or was removed. Refresh before editing.")
                 old = ScheduleInput.model_validate_json(row["definition"])
                 due = following.timestamp() if selection.enabled else None
                 if old.enabled and selection.enabled and old.cron == selection.cron and old.skip_holidays == selection.skip_holidays:
                     due = row["next_run"]
-                db.execute("UPDATE review_schedules SET definition=?, enabled=?, next_run=?, revision=revision+1 WHERE id=?",
+                db.execute("UPDATE dbo.review_schedules SET definition=?, enabled=?, next_run=?, revision=revision+1 WHERE id=?",
                            (selection.model_dump_json(), selection.enabled, due, str(schedule_id)))
-            row = db.execute("SELECT * FROM review_schedules WHERE id=?", (str(schedule_id),)).fetchone()
+            row = db.execute("SELECT * FROM dbo.review_schedules WHERE id=?", (str(schedule_id),)).fetchone()
         return self._schedule(row)
 
     @staticmethod
@@ -205,12 +179,16 @@ class ScheduleStore:
         if not settings.enabled:
             return None
         with self.queue.connection() as db:
-            db.execute("BEGIN IMMEDIATE")
-            if db.execute("SELECT 1 FROM review_seed WHERE id=1").fetchone():
-                row = db.execute("SELECT * FROM review_schedules WHERE managed=1 LIMIT 1").fetchone()
+            db.lock("cctv_review_schedules")
+            if db.execute("SELECT 1 FROM dbo.review_seed WHERE id=1").fetchone():
+                row = db.execute("SELECT TOP (1) * FROM dbo.review_schedules WHERE managed=1").fetchone()
                 return self._schedule(row) if row else None
-            if db.execute("SELECT 1 FROM review_schedules LIMIT 1").fetchone():
-                db.execute("INSERT OR IGNORE INTO review_seed(id, seeded_at) VALUES(1,?)", (now.timestamp(),))
+            if db.execute("SELECT TOP (1) 1 FROM dbo.review_schedules").fetchone():
+                db.execute(
+                    "IF NOT EXISTS (SELECT 1 FROM dbo.review_seed WHERE id=1) "
+                    "INSERT INTO dbo.review_seed(id, seeded_at) VALUES(1,?)",
+                    (now.timestamp(),),
+                )
                 return None
             try:
                 selection = ScheduleInput(name=settings.name, enabled=True, cron=settings.cron,
@@ -221,19 +199,23 @@ class ScheduleStore:
                 return None
             enabled = inspection_ready()
             db.execute(
-                "INSERT INTO review_schedules (id, definition, enabled, next_run, revision, created, managed)"
+                "INSERT INTO dbo.review_schedules (id, definition, enabled, next_run, revision, created, managed)"
                 " VALUES (?, ?, ?, ?, 1, ?, 1)",
                 (str(DEFAULT_SCHEDULE_ID), selection.model_dump_json(), enabled,
                  following.timestamp() if enabled else None, now.timestamp()),
             )
-            db.execute("INSERT INTO review_seed(id, seeded_at) VALUES(1,?)", (now.timestamp(),))
-            row = db.execute("SELECT * FROM review_schedules WHERE id=?", (str(DEFAULT_SCHEDULE_ID),)).fetchone()
+            db.execute(
+                "IF NOT EXISTS (SELECT 1 FROM dbo.review_seed WHERE id=1) "
+                "INSERT INTO dbo.review_seed(id, seeded_at) VALUES(1,?)",
+                (now.timestamp(),),
+            )
+            row = db.execute("SELECT * FROM dbo.review_schedules WHERE id=?", (str(DEFAULT_SCHEDULE_ID),)).fetchone()
         return self._schedule(row)
 
     def restore_default_policy(self, now: datetime, settings: AutomationSettings) -> ReviewSchedule:
         with self.queue.connection() as db:
-            db.execute("BEGIN IMMEDIATE")
-            row = db.execute("SELECT * FROM review_schedules WHERE managed=1").fetchone()
+            db.lock("cctv_review_schedules")
+            row = db.execute("SELECT TOP (1) * FROM dbo.review_schedules WHERE managed=1").fetchone()
             if row:
                 return self._schedule(row)
             selection = ScheduleInput(name=settings.name, enabled=True, cron=settings.cron,
@@ -241,25 +223,27 @@ class ScheduleStore:
             following = next_run(selection.cron, now, selection.skip_holidays)
             enabled = inspection_ready()
             db.execute(
-                "INSERT OR IGNORE INTO review_schedules (id, definition, enabled, next_run, revision, created, managed)"
+                "IF NOT EXISTS (SELECT 1 FROM dbo.review_schedules WHERE id=?) "
+                "INSERT INTO dbo.review_schedules (id, definition, enabled, next_run, revision, created, managed)"
                 " VALUES (?, ?, ?, ?, 1, ?, 1)",
-                (str(DEFAULT_SCHEDULE_ID), selection.model_dump_json(), enabled,
+                (str(DEFAULT_SCHEDULE_ID), str(DEFAULT_SCHEDULE_ID), selection.model_dump_json(), enabled,
                  following.timestamp() if enabled else None, now.timestamp()),
             )
-            row = db.execute("SELECT * FROM review_schedules WHERE id=?", (str(DEFAULT_SCHEDULE_ID),)).fetchone()
+            row = db.execute("SELECT * FROM dbo.review_schedules WHERE id=?", (str(DEFAULT_SCHEDULE_ID),)).fetchone()
         return self._schedule(row)
 
     def delete(self, schedule_id: UUID, revision: int) -> None:
         with self.queue.connection() as db:
-            deleted = db.execute("DELETE FROM review_schedules WHERE id=? AND revision=?", (str(schedule_id), revision))
+            db.lock("cctv_review_schedules")
+            deleted = db.execute("DELETE FROM dbo.review_schedules WHERE id=? AND revision=?", (str(schedule_id), revision))
             if deleted.rowcount != 1:
                 raise ScheduleConflict("Schedule changed or was removed. Refresh before editing.")
 
     def page(self) -> SchedulePage:
         with self.queue.connection() as db:
-            schedules = db.execute("SELECT * FROM review_schedules ORDER BY created, id").fetchall()
-            history = db.execute("SELECT * FROM review_occurrences ORDER BY scheduled_at DESC, id LIMIT 100").fetchall()
-            expires = db.execute("SELECT expires FROM review_scheduler WHERE id=1").fetchone()[0]
+            schedules = db.execute("SELECT * FROM dbo.review_schedules ORDER BY created, id").fetchall()
+            history = db.execute("SELECT TOP (100) * FROM dbo.review_occurrences ORDER BY scheduled_at DESC, id").fetchall()
+            expires = db.execute("SELECT expires FROM dbo.review_scheduler WHERE id=1").fetchone()[0]
         return SchedulePage(
             schedules=[self._schedule(row) for row in schedules],
             history=[self._occurrence(row).model_copy(update={
@@ -274,12 +258,12 @@ class ScheduleStore:
 
     def lead(self, owner: str, now: datetime) -> bool:
         with self.queue.connection() as db:
-            db.execute("BEGIN IMMEDIATE")
-            control = db.execute("SELECT * FROM review_scheduler WHERE id=1").fetchone()
+            db.lock("cctv_review_schedules")
+            control = db.execute("SELECT * FROM dbo.review_scheduler WHERE id=1").fetchone()
             if control["owner"] != owner:
                 if control["expires"] > now.timestamp():
                     return False
-                rows = db.execute("SELECT id, batch_id FROM review_occurrences WHERE status='running'").fetchall()
+                rows = db.execute("SELECT id, batch_id FROM dbo.review_occurrences WHERE status='running'").fetchall()
                 for row in rows:
                     status = "interrupted"
                     message = "Scheduler restarted. Open the saved batch report for capture and AI details."
@@ -293,24 +277,25 @@ class ScheduleStore:
                     except (OSError, ValidationError) as error:
                         logger.error("Scheduled batch recovery failed (%s).", type(error).__name__)
                         message = "Scheduler restarted and the batch report could not be read. Check backend logs."
-                    db.execute("UPDATE review_occurrences SET status=?, message=?, finished_at=? WHERE id=?",
+                    db.execute("UPDATE dbo.review_occurrences SET status=?, message=?, finished_at=? WHERE id=?",
                                (status, message, now.timestamp(), row["id"]))
-            db.execute("UPDATE review_scheduler SET owner=?, expires=? WHERE id=1",
+            db.execute("UPDATE dbo.review_scheduler SET owner=?, expires=? WHERE id=1",
                        (owner, now.timestamp() + LEASE_SECONDS))
         return True
 
     def release(self, owner: str) -> None:
         with self.queue.connection() as db:
-            db.execute("UPDATE review_scheduler SET owner='', expires=0 WHERE id=1 AND owner=?", (owner,))
+            db.lock("cctv_review_schedules")
+            db.execute("UPDATE dbo.review_scheduler SET owner='', expires=0 WHERE id=1 AND owner=?", (owner,))
 
     def due(self, owner: str, now: datetime, busy: bool) -> list[Occurrence]:
         ready = []
         with self.queue.connection() as db:
-            db.execute("BEGIN IMMEDIATE")
-            control = db.execute("SELECT * FROM review_scheduler WHERE id=1").fetchone()
+            db.lock("cctv_review_schedules")
+            control = db.execute("SELECT * FROM dbo.review_scheduler WHERE id=1").fetchone()
             if control["owner"] != owner or control["expires"] <= now.timestamp():
                 return []
-            rows = db.execute("SELECT * FROM review_schedules WHERE enabled=1 AND next_run<=? ORDER BY next_run, created, id",
+            rows = db.execute("SELECT * FROM dbo.review_schedules WHERE enabled=1 AND next_run<=? ORDER BY next_run, created, id",
                               (now.timestamp(),)).fetchall()
             for row in rows:
                 definition = ScheduleInput.model_validate_json(row["definition"])
@@ -324,20 +309,23 @@ class ScheduleStore:
                 elif busy:
                     status, message = "skipped", "Another scheduled capture is still running. This slot was not queued."
                 db.execute(
-                    "INSERT INTO review_occurrences VALUES(?,?,?,?,?,?,?,?,?)",
+                    "INSERT INTO dbo.review_occurrences"
+                    " (id, schedule_id, schedule_name, scheduled_at, finished_at, batch_id, status, message, owner)"
+                    " VALUES(?,?,?,?,?,?,?,?,?)",
                     (str(occurrence_id), row["id"], definition.name, planned.timestamp(),
                      None if status == "running" else now.timestamp(), str(occurrence_id), status, message, owner),
                 )
-                db.execute("UPDATE review_schedules SET next_run=? WHERE id=?", (following.timestamp(), row["id"]))
+                db.execute("UPDATE dbo.review_schedules SET next_run=? WHERE id=?", (following.timestamp(), row["id"]))
                 if status == "running":
                     busy = True
-                    saved = db.execute("SELECT * FROM review_occurrences WHERE id=?", (str(occurrence_id),)).fetchone()
+                    saved = db.execute("SELECT * FROM dbo.review_occurrences WHERE id=?", (str(occurrence_id),)).fetchone()
                     ready.append(self._occurrence(saved))
         return ready
 
     def finish(self, occurrence: Occurrence, owner: str, status: OccurrenceStatus, message: str) -> None:
         with self.queue.connection() as db:
-            db.execute("UPDATE review_occurrences SET status=?, message=?, finished_at=? "
+            db.lock("cctv_review_schedules")
+            db.execute("UPDATE dbo.review_occurrences SET status=?, message=?, finished_at=? "
                        "WHERE id=? AND owner=? AND status='running'",
                        (status, message[:1000], time.time(), str(occurrence.id), owner))
 
@@ -345,27 +333,27 @@ class ScheduleStore:
         if not enabled:
             return None
         with self.queue.connection() as db:
-            db.execute("BEGIN IMMEDIATE")
-            control = db.execute("SELECT * FROM review_scheduler WHERE id=1").fetchone()
+            db.lock("cctv_review_schedules")
+            control = db.execute("SELECT * FROM dbo.review_scheduler WHERE id=1").fetchone()
             if control["owner"] != owner or control["expires"] <= now.timestamp():
                 return None
             row = db.execute(
-                "SELECT * FROM review_schedules WHERE managed=1 AND enabled=1 "
-                "ORDER BY created, id LIMIT 1"
+                "SELECT TOP (1) * FROM dbo.review_schedules WHERE managed=1 AND enabled=1 "
+                "ORDER BY created, id"
             ).fetchone()
             if row is None:
                 return None
-            if db.execute("SELECT 1 FROM review_occurrences WHERE status='running' LIMIT 1").fetchone():
+            if db.execute("SELECT TOP (1) 1 FROM dbo.review_occurrences WHERE status='running'").fetchone():
                 return None
             if any(report.status == "running" for report in batches._reports(self.root)):
                 return None
             success = db.execute(
-                "SELECT MAX(finished_at) FROM review_occurrences "
+                "SELECT MAX(finished_at) FROM dbo.review_occurrences "
                 "WHERE schedule_id=? AND status IN ('completed','stopped')",
                 (row["id"],),
             ).fetchone()[0]
             attempt = db.execute(
-                "SELECT MAX(scheduled_at) FROM review_occurrences WHERE schedule_id=?",
+                "SELECT MAX(scheduled_at) FROM dbo.review_occurrences WHERE schedule_id=?",
                 (row["id"],),
             ).fetchone()[0]
             if success is not None and now.timestamp() - success < CATCH_UP_AFTER_SECONDS:
@@ -378,11 +366,13 @@ class ScheduleStore:
             )
             definition = ScheduleInput.model_validate_json(row["definition"])
             db.execute(
-                "INSERT INTO review_occurrences VALUES(?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO dbo.review_occurrences"
+                " (id, schedule_id, schedule_name, scheduled_at, finished_at, batch_id, status, message, owner)"
+                " VALUES(?,?,?,?,?,?,?,?,?)",
                 (str(occurrence_id), row["id"], definition.name, now.timestamp(), None,
                  str(occurrence_id), "running", "", owner),
             )
-            saved = db.execute("SELECT * FROM review_occurrences WHERE id=?", (str(occurrence_id),)).fetchone()
+            saved = db.execute("SELECT * FROM dbo.review_occurrences WHERE id=?", (str(occurrence_id),)).fetchone()
         return self._occurrence(saved)
 
 

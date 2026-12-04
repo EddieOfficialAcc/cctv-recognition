@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
 from io import BytesIO
 from pathlib import Path
 import os
@@ -22,12 +23,15 @@ from app.main import app
 from app.recorder import Recorder, RecorderAuthenticationError, RecorderChannelNotFoundError, RecorderError, RecorderSettings
 from app import scheduled_inspection as worker
 from app.snapshot_storage import SnapshotCapacityError, SnapshotStorageError, save_snapshot
-from app.snapshot_analysis import AnalysisQueue
+from app.snapshot_analysis import AnalysisInput, AnalysisQueue, QueueError
+from app.snapshot_catalog import SnapshotCatalog
+from tests.sqlserver_support import SqlServerArchiveTestCase
 
 
 @patch.dict(os.environ, {"SNAPSHOT_ANALYSIS_WORKER_ENABLED": "false"})
-class SnapshotBatchesTest(unittest.TestCase):
+class SnapshotBatchesTest(SqlServerArchiveTestCase):
     def setUp(self) -> None:
+        super().setUp()
         folder = TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
@@ -55,6 +59,161 @@ class SnapshotBatchesTest(unittest.TestCase):
         image = BytesIO()
         Image.new("RGB", (4, 3)).save(image, format="PNG")
         self.image = image.getvalue()
+
+    def catalog_report(self, count=3):
+        report, _ = batches._plan_batch("test-only")
+        template = report.items[0]
+        report.items = [template.model_copy(update={
+            "id": uuid4(), "channel": index + 1, "camera_name": f"Camera {index + 1}",
+            "status": "completed", "has_evidence": True, "captured_at": report.started_at,
+        }) for index in range(count)]
+        report.status = "completed"
+        report.finished_at = report.started_at
+        return report
+
+    def test_catalog_backfills_once_and_pages_beyond_one_hundred_without_reading_reports(self) -> None:
+        identifiers = []
+        for index in range(102):
+            report = self.catalog_report()
+            report.started_at = datetime(2026, 11, 1, tzinfo=timezone.utc) + timedelta(hours=index)
+            directory = self.root / "batches" / str(report.id)
+            directory.mkdir(parents=True)
+            (directory / "report.json").write_text(report.model_dump_json(), encoding="utf-8")
+            identifiers.append(str(report.id))
+        with TestClient(app) as client:
+            first = client.get("/api/snapshot-batches/library").json()
+            self.assertEqual((first["total"], len(first["items"])), (102, 6))
+            self.assertEqual(first["items"][0]["id"], identifiers[-1])
+            with patch.object(Path, "read_text", side_effect=AssertionError("Must use indexed metadata")):
+                last = client.get("/api/snapshot-batches/library?page=17").json()
+                self.assertEqual([row["id"] for row in last["items"]], list(reversed(identifiers[:6])))
+                self.assertEqual(client.get(f"/api/snapshot-batches/{identifiers[0]}").json()["id"], identifiers[0])
+                gallery = client.get(f"/api/snapshot-batches/{identifiers[0]}/gallery").json()
+                self.assertEqual((gallery["total"], len(gallery["items"])), (3, 3))
+                self.assertEqual(len(client.get("/api/snapshot-batches").json()), 100)
+
+    def test_catalog_filters_before_pagination_and_uses_inclusive_hong_kong_dates(self) -> None:
+        reports = [self.catalog_report() for _ in range(3)]
+        for report, hour in zip(reports, (15, 16, 17)):
+            report.started_at = datetime(2026, 11, 30, hour, tzinfo=timezone.utc)
+        reports[1].schedule_name = reports[2].schedule_name = "Weekly"
+        reports[2].status = "stopped"
+        for report in reports:
+            batches._write_report(self.root, report)
+        with TestClient(app) as client:
+            response = client.get("/api/snapshot-batches/library", params={
+                "source": "scheduled", "schedule": "Weekly", "status": "completed",
+                "from_date": "2026-12-01", "to_date": "2026-12-01", "page_size": 1,
+            })
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json()["total"], 1)
+            self.assertEqual(response.json()["items"][0]["id"], str(reports[1].id))
+            self.assertEqual(response.json()["schedules"], ["Weekly"])
+            self.assertEqual(client.get("/api/snapshot-batches/library?page_size=101").status_code, 422)
+            self.assertEqual(client.get("/api/snapshot-batches/library?from_date=2026-12-02&to_date=2026-12-01").status_code, 422)
+
+    def test_gallery_paginates_saved_and_unsaved_items_and_filters_joined_ai_status(self) -> None:
+        report = self.catalog_report(32)
+        report.items[-1].has_evidence = False
+        report.items[-1].status = "failed"
+        batches._write_report(self.root, report)
+        queue = AnalysisQueue(self.root)
+        with queue.connection() as db:
+            for item, status, outcome in zip(report.items, ("completed", "completed", "failed", "queued"),
+                                              ("flagged", "needs_review", None, None)):
+                entry = AnalysisInput(id=item.id, shop_code=item.shop_code, region=item.region,
+                                      channel=item.channel, captured_at=item.captured_at,
+                                      path="test.jpeg", digest="test")
+                record = batches.RecognitionRecord(
+                    id=item.id, shop_code=item.shop_code, camera_name=item.camera_name, region=item.region,
+                    filename="test.jpeg", uploaded_at=report.started_at, captured_at=item.captured_at,
+                    width=4, height=3, outcome=outcome, analyzer_version="test", checks=[],
+                ) if outcome else None
+                db.execute("INSERT INTO dbo.snapshot_jobs(id, source, input, status, result, created) VALUES(?,?,?,?,?,?)",
+                           (str(item.id), f"batch:{report.id}", entry.model_dump_json(), status,
+                            record.model_dump_json() if record else None, item.channel))
+        with TestClient(app) as client:
+            url = f"/api/snapshot-batches/{report.id}/gallery"
+            first = client.get(url).json()
+            second = client.get(url, params={"page": 2}).json()
+            self.assertEqual((first["total"], first["saved"], first["unsaved"], first["shops"]), (31, 31, 1, 1))
+            self.assertEqual((len(first["items"]), len(second["items"])), (24, 7))
+            self.assertFalse({row["id"] for row in first["items"]} & {row["id"] for row in second["items"]})
+            self.assertEqual([row["channel"] for row in second["items"]], list(range(25, 32)))
+            self.assertEqual(len(first["jobs"]), 4)
+            self.assertEqual(first["summary"]["flagged"], 1)
+            self.assertEqual(client.get(url, params={"status": "not_analyzed"}).json()["total"], 27)
+            self.assertEqual(client.get(url, params={"status": "flagged"}).json()["items"][0]["channel"], 1)
+            self.assertEqual(client.get(url, params={"status": "failed"}).json()["items"][0]["channel"], 3)
+            unsaved = client.get(url, params={"saved": "false"}).json()
+            self.assertEqual((unsaved["total"], unsaved["items"][0]["channel"]), (1, 32))
+            self.assertEqual(client.get(url, params={"search": "2"}).json()["total"], 1)
+            self.assertEqual(client.get(url, params={"search": "001"}).json()["total"], 31)
+            self.assertEqual(client.get(url, params={"page": 0}).status_code, 422)
+            self.assertEqual(client.get(f"/api/snapshot-batches/{uuid4()}/gallery").status_code, 404)
+            with patch("app.snapshot_batches._matching_snapshot_shops", return_value=[]):
+                self.assertEqual(client.get(url, params={"search": "recorder 1"}).json()["total"], 31)
+                self.assertEqual(client.get(url, params={"search": "rec"}).json()["total"], 31)
+                self.assertEqual(client.get(url, params={"search": "recorder 10"}).json()["total"], 0)
+                self.assertEqual(client.get(url, params={"search": "Camera 31"}).json()["total"], 1)
+            with patch("app.snapshot_batches._matching_snapshot_shops",
+                       return_value=[("001", "Hong Kong")]):
+                self.assertEqual(client.get(url, params={"search": "Central"}).json()["total"], 31)
+
+    def test_gallery_search_resolves_only_unambiguous_current_shop_names(self) -> None:
+        with patch("app.snapshot_batches.connect") as connect, patch("app.snapshot_batches.DatabaseSettings"):
+            connect.return_value.cursor.return_value.execute.return_value.fetchall.return_value = [
+                ("001", "Hong Kong", "Central"), ("001", "Hong Kong", " Central "),
+                ("001", "Macau", "Other"), ("002", "Hong Kong", "Central"),
+                ("002", "Hong Kong", None), ("003", "Hong Kong", "Central"),
+                ("003", "Hong Kong", "Conflict"), (" ", "Hong Kong", "Central"),
+            ]
+            self.assertEqual(batches._matching_snapshot_shops(" Central "), [("001", "Hong Kong")])
+            connect.reset_mock()
+            self.assertEqual(batches._matching_snapshot_shops("001"), [])
+            connect.assert_not_called()
+
+    def test_thumbnail_is_small_generated_once_and_evidence_uses_index(self) -> None:
+        report = self.catalog_report(1)
+        original = BytesIO()
+        Image.effect_noise((1920, 1080), 80).convert("RGB").save(original, format="JPEG", quality=95)
+        path = batches._evidence_path(self.root, report, report.items[0])
+        path.parent.mkdir(parents=True)
+        path.write_bytes(original.getvalue())
+        batches._write_report(self.root, report)
+        SnapshotCatalog(self.root).ensure_imported()
+        url = f"/api/snapshot-batches/{report.id}/items/{report.items[0].id}"
+        with TestClient(app) as client, patch.object(
+            Path, "read_text", side_effect=AssertionError("Evidence must not parse batch reports"),
+        ):
+            response = client.get(url + "/thumbnail")
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.headers["content-type"], "image/webp")
+            self.assertLess(len(response.content), len(original.getvalue()) // 4)
+            with Image.open(BytesIO(response.content)) as thumbnail:
+                self.assertEqual(thumbnail.size, (480, 270))
+            with patch("app.snapshot_storage.Image.open", side_effect=AssertionError("Thumbnail must be reused")):
+                self.assertEqual(client.get(url + "/thumbnail").content, response.content)
+            self.assertEqual(client.get(url + "/evidence").content, original.getvalue())
+            self.assertEqual(client.get(f"/api/snapshot-batches/{uuid4()}/items/{report.items[0].id}/thumbnail").status_code, 404)
+        app.dependency_overrides.pop(require_user)
+        with TestClient(app) as client:
+            self.assertEqual(client.get(url + "/thumbnail").status_code, 401)
+
+    def test_catalog_repairs_metadata_after_file_write_succeeds_but_index_commit_fails(self) -> None:
+        report = self.catalog_report(1)
+        batches._write_report(self.root, report)
+        catalog = SnapshotCatalog(self.root)
+        catalog.ensure_imported()
+        report.items[0].status = "failed"
+        with patch.object(SnapshotCatalog, "_store", side_effect=QueueError("Index temporarily unavailable")):
+            with self.assertRaises(QueueError):
+                batches._write_report(self.root, report)
+        recovered = catalog.gallery(report.id, 1, 24)
+        self.assertEqual(recovered["items"][0].status, "failed")
+        batches._write_report(self.root, report)
+        with patch.object(Path, "read_text", side_effect=AssertionError("Journal should be cleared")):
+            self.assertEqual(catalog.gallery(report.id, 1, 24)["items"][0].status, "failed")
 
     def test_batch_saves_jpeg_reports_missing_channel_and_keeps_repeated_runs(self) -> None:
         with TestClient(app) as client, patch(
@@ -145,7 +304,7 @@ class SnapshotBatchesTest(unittest.TestCase):
             self.assertFalse((self.root / "batches" / batch_id).exists())
             self.assertTrue(unrelated.is_file())
             with AnalysisQueue(self.root).connection() as db:
-                self.assertEqual(db.execute("SELECT COUNT(*) FROM captures").fetchone()[0], 0)
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM dbo.snapshot_captures").fetchone()[0], 0)
         with TestClient(app) as client:
             self.assertEqual(client.get("/api/snapshot-batches").json(), [])
 

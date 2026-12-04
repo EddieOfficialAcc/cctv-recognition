@@ -10,10 +10,12 @@ from app.schema import apply_schema
 class SchemaTest(unittest.TestCase):
     def test_setup_executes_the_standalone_script_and_commits(self) -> None:
         connection = MagicMock()
+        connection.cursor.return_value.nextset.return_value = False
         with patch("app.schema.DatabaseSettings"):
             with patch("app.schema.connect", return_value=connection):
                 apply_schema()
-        expected = (Path(__file__).resolve().parents[1] / "app" / "schema.sql").read_text(encoding="utf-8")
+        expected = "\n".join((Path(__file__).resolve().parents[1] / "app" / name).read_text(encoding="utf-8")
+                             for name in ("schema.sql", "archive_schema.sql"))
         self.assertNotIn("recognition_baselines", expected)
         connection.cursor.return_value.execute.assert_called_once_with(expected)
         connection.commit.assert_called_once()

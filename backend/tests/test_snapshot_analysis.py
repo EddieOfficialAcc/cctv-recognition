@@ -27,9 +27,13 @@ from app.vision_config import VisionConnection
 from app.checking_rules import RuleValues
 
 
+from tests.sqlserver_support import SqlServerArchiveTestCase
+
+
 @patch.dict(os.environ, {"SNAPSHOT_ANALYSIS_WORKER_ENABLED": "false"})
-class SnapshotAnalysisTest(unittest.TestCase):
+class SnapshotAnalysisTest(SqlServerArchiveTestCase):
     def setUp(self):
+        super().setUp()
         folder = TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
@@ -113,9 +117,11 @@ class SnapshotAnalysisTest(unittest.TestCase):
         selected, _ = self.enqueue()
         self.queue.fail(self.queue.claim(self.owner), "AI review rejected.")
         with self.queue.connection() as db:
-            db.execute("ALTER TABLE jobs ADD COLUMN timestamp_fallback TEXT")
-            db.execute("ALTER TABLE jobs ADD COLUMN local_signal TEXT")
-            db.execute("UPDATE jobs SET timestamp_fallback='retired evidence', local_signal='retired evidence'")
+            db.execute("IF COL_LENGTH('dbo.snapshot_jobs','timestamp_fallback') IS NULL "
+                       "ALTER TABLE dbo.snapshot_jobs ADD timestamp_fallback NVARCHAR(MAX)")
+            db.execute("IF COL_LENGTH('dbo.snapshot_jobs','local_signal') IS NULL "
+                       "ALTER TABLE dbo.snapshot_jobs ADD local_signal NVARCHAR(MAX)")
+            db.execute("UPDATE dbo.snapshot_jobs SET timestamp_fallback='retired evidence', local_signal='retired evidence'")
         reopened = analysis.AnalysisQueue(self.root)
         item = reopened.page(self.source).items[0].model_dump()
         self.assertNotIn("timestamp_fallback", item)
@@ -136,14 +142,14 @@ class SnapshotAnalysisTest(unittest.TestCase):
         self.queue.claim(self.owner)
         queued, _ = self.enqueue()
         with self.queue.connection() as db:
-            before = {row["id"]: dict(row) for row in db.execute("SELECT * FROM jobs")}
+            before = {row["id"]: dict(row) for row in db.execute("SELECT * FROM dbo.snapshot_jobs")}
         with self.assertRaises(analysis.AnalysisRetryConflict):
             self.queue.retry_failed(f"batch:{uuid4()}", selected)
         self.queue.retry_failed(self.source, selected)
         with self.assertRaises(analysis.AnalysisRetryConflict):
             self.queue.retry_failed(self.source, selected)
         with self.queue.connection() as db:
-            after = {row["id"]: dict(row) for row in db.execute("SELECT * FROM jobs")}
+            after = {row["id"]: dict(row) for row in db.execute("SELECT * FROM dbo.snapshot_jobs")}
         for item_id in (completed, other_failed, analyzing, queued):
             self.assertEqual(after[str(item_id)], before[str(item_id)])
         self.assertEqual(after[str(selected)]["status"], "queued")
@@ -160,12 +166,12 @@ class SnapshotAnalysisTest(unittest.TestCase):
         self.save_record.side_effect = pyodbc.OperationalError("test storage outage")
         for _ in range(3):
             with self.queue.connection() as db:
-                db.execute("UPDATE jobs SET available=0")
+                db.execute("UPDATE dbo.snapshot_jobs SET available=0")
             self.process()
         self.assertEqual(self.queue.page(self.source).summary.queued, 1)
         self.analyze_screenshot.assert_called_once()
         with self.queue.connection() as db:
-            db.execute("UPDATE jobs SET status='failed', available=0 WHERE id=?", (str(selected),))
+            db.execute("UPDATE dbo.snapshot_jobs SET status='failed', available=0 WHERE id=?", (str(selected),))
         self.save_record.side_effect = None
         self.queue.retry_failed(self.source, selected)
         self.process()
@@ -226,7 +232,7 @@ class SnapshotAnalysisTest(unittest.TestCase):
         path.unlink()
         self.analyze_screenshot.side_effect = None
         with self.queue.connection() as db:
-            db.execute("UPDATE jobs SET available=0")
+            db.execute("UPDATE dbo.snapshot_jobs SET available=0")
         self.process()
         self.assertEqual(self.queue.comparison(item_id), comparison)
         self.assertEqual(self.analyze_screenshot.call_args.kwargs["previous_capture"], comparison[1])
@@ -261,10 +267,10 @@ class SnapshotAnalysisTest(unittest.TestCase):
         item_id, _ = self.enqueue()
         with self.queue.connection() as db:
             key = report.recorder_keys[report.items[0].recorder_index]
-            row = db.execute("SELECT input FROM jobs WHERE id=?", (str(item_id),)).fetchone()
+            row = db.execute("SELECT input FROM dbo.snapshot_jobs WHERE id=?", (str(item_id),)).fetchone()
             entry = analysis.AnalysisInput.model_validate_json(row["input"])
             entry.recorder_key = key
-            db.execute("UPDATE jobs SET input=? WHERE id=?", (entry.model_dump_json(), str(item_id)))
+            db.execute("UPDATE dbo.snapshot_jobs SET input=? WHERE id=?", (entry.model_dump_json(), str(item_id)))
         self.process()
         self.assertEqual(self.queue.comparison(item_id)[0], report.items[0].captured_at)
 
@@ -359,7 +365,7 @@ class SnapshotAnalysisTest(unittest.TestCase):
             self.assertEqual(request.call_count, 2)
             self.save_record.side_effect = None
             with self.queue.connection() as db:
-                db.execute("UPDATE jobs SET available=0")
+                db.execute("UPDATE dbo.snapshot_jobs SET available=0")
             self.process()
             self.assertEqual(request.call_count, 2)
         record = self.save_record.call_args.args[0]
@@ -386,13 +392,13 @@ class SnapshotAnalysisTest(unittest.TestCase):
         self.save_record.side_effect = pyodbc.OperationalError("test outage")
         analysis.process_item(self.queue, row)
         with self.queue.connection() as db:
-            db.execute("UPDATE jobs SET status='analyzing' WHERE id=?", (row["id"],))
+            db.execute("UPDATE dbo.snapshot_jobs SET status='analyzing' WHERE id=?", (row["id"],))
         reopened = analysis.AnalysisQueue(self.root)
         self.assertFalse(reopened.lead("replacement", time.time()))
         self.assertTrue(reopened.lead("replacement", time.time() + analysis.LEASE_SECONDS + 1))
         self.save_record.side_effect = None
         with self.queue.connection() as db:
-            db.execute("UPDATE jobs SET available=0")
+            db.execute("UPDATE dbo.snapshot_jobs SET available=0")
         resumed = reopened.claim("replacement")
         analysis.process_item(reopened, resumed)
         self.assertEqual(reopened.page(self.source).summary.completed, 2)
@@ -426,7 +432,7 @@ class SnapshotAnalysisTest(unittest.TestCase):
         self.enqueue()
         self.analyze_screenshot.side_effect = RetryableAnalysisError("HTTP 503")
         with self.queue.connection() as db:
-            db.execute("UPDATE jobs SET attempts=1000000")
+            db.execute("UPDATE dbo.snapshot_jobs SET attempts=1000000")
         now = int(time.time())
         with patch("app.snapshot_analysis.time.time", return_value=now):
             self.process()
@@ -476,14 +482,14 @@ class SnapshotAnalysisTest(unittest.TestCase):
             self.assertEqual((response.status_code, response.json()), (200, {"deleted": 1}))
             self.assertEqual([item.id for item in self.queue.page(self.source).items], [second])
             with self.queue.connection() as db:
-                self.assertIsNone(db.execute("SELECT 1 FROM comparisons WHERE job_id=?", (str(first),)).fetchone())
-                self.assertIsNotNone(db.execute("SELECT 1 FROM comparisons WHERE job_id=?", (str(second),)).fetchone())
+                self.assertIsNone(db.execute("SELECT 1 FROM dbo.snapshot_comparisons WHERE job_id=?", (str(first),)).fetchone())
+                self.assertIsNotNone(db.execute("SELECT 1 FROM dbo.snapshot_comparisons WHERE job_id=?", (str(second),)).fetchone())
             response = client.delete("/api/recognitions")
             self.assertEqual((response.status_code, response.json()), (200, {"deleted": 0}))
             self.assertEqual(self.queue.page(self.source).summary.total, 0)
             with self.queue.connection() as db:
-                self.assertEqual(db.execute("SELECT COUNT(*) FROM comparisons").fetchone()[0], 0)
-                self.assertIsNotNone(db.execute("SELECT 1 FROM captures WHERE id=?", (str(first),)).fetchone())
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM dbo.snapshot_comparisons").fetchone()[0], 0)
+                self.assertIsNotNone(db.execute("SELECT 1 FROM dbo.snapshot_captures WHERE id=?", (str(first),)).fetchone())
             self.assertTrue(first_path.is_file())
 
     def test_delete_failure_keeps_ai_results(self):
@@ -562,6 +568,9 @@ class SnapshotAnalysisTest(unittest.TestCase):
         self.assertIsNotNone(self.queue.claim(self.owner))
 
     def test_existing_queue_gets_stable_job_generations(self):
+        from app.migrate_archive_sqlserver import migrate
+
+        self.queue.release(self.owner)
         root = self.root / "legacy"
         root.mkdir()
         with closing(sqlite3.connect(root / "analysis.sqlite3")) as db, db:
@@ -569,12 +578,13 @@ class SnapshotAnalysisTest(unittest.TestCase):
                        "status TEXT NOT NULL DEFAULT 'queued', attempts INTEGER NOT NULL DEFAULT 0, "
                        "available REAL NOT NULL DEFAULT 0, message TEXT NOT NULL DEFAULT '', result TEXT, created REAL NOT NULL)")
             db.execute("INSERT INTO jobs(id, source, input, created) VALUES('legacy', 'source', '{}', 0)")
+        migrate(root)
         migrated = analysis.AnalysisQueue(root)
         with migrated.connection() as db:
-            generation = db.execute("SELECT generation FROM jobs WHERE id='legacy'").fetchone()[0]
+            generation = db.execute("SELECT generation FROM dbo.snapshot_jobs WHERE id='legacy'").fetchone()[0]
         self.assertTrue(generation)
         with analysis.AnalysisQueue(root).connection() as db:
-            self.assertEqual(db.execute("SELECT generation FROM jobs WHERE id='legacy'").fetchone()[0], generation)
+            self.assertEqual(db.execute("SELECT generation FROM dbo.snapshot_jobs WHERE id='legacy'").fetchone()[0], generation)
 
     def test_delete_waits_for_inflight_result_commit_then_clears_it(self):
         self.enqueue()
@@ -981,7 +991,7 @@ class SnapshotAnalysisTest(unittest.TestCase):
         self.process()
         record = self.save_record.call_args.args[0]
         with self.queue.connection() as db:
-            db.execute("UPDATE jobs SET status='queued', result=NULL")
+            db.execute("UPDATE dbo.snapshot_jobs SET status='queued', result=NULL")
         self.get_record.return_value = record
         path.unlink()
         self.process()

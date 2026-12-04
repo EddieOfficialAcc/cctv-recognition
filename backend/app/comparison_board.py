@@ -123,11 +123,11 @@ def get_comparison_board(
     items: list[BoardItem] = []
     with AnalysisQueue(root).connection() as db:
         rows = db.execute(
-            "SELECT j.status AS status, j.input AS input, j.result AS result,"
+            "SELECT j.[status] AS status, j.[input] AS input, j.[result] AS result,"
             " c.captured_at AS previous_captured_at,"
             " CASE WHEN c.evidence IS NOT NULL THEN 1 ELSE 0 END AS has_previous"
-            " FROM jobs AS j LEFT JOIN comparisons AS c ON c.job_id=j.id"
-            " WHERE j.source=?",
+            " FROM dbo.snapshot_jobs AS j LEFT JOIN dbo.snapshot_comparisons AS c ON c.job_id=j.id"
+            " WHERE j.[source]=?",
             (f"batch:{report.id}",),
         ).fetchall()
 

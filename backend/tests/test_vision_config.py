@@ -13,6 +13,7 @@ from app.auth import require_user
 from app.main import app
 from app.snapshot_analysis_api import vision_configured
 from app.vision_analysis import analyze, load_vision_settings
+from tests.sqlserver_support import SqlServerArchiveTestCase
 
 
 @patch.dict(os.environ, {
@@ -21,8 +22,9 @@ from app.vision_analysis import analyze, load_vision_settings
     "VISION_ENDPOINT": "https://old.example/v1",
     "VISION_DEPLOYMENT": "old-model",
 })
-class VisionConfigTest(unittest.TestCase):
+class VisionConfigTest(SqlServerArchiveTestCase):
     def setUp(self):
+        super().setUp()
         folder = TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         environment = patch.dict(os.environ, {"SCHEDULED_INSPECTION_SNAPSHOT_DIR": folder.name})
@@ -97,10 +99,13 @@ class VisionConfigTest(unittest.TestCase):
         self.assertTrue(vision_configured())
 
     def test_secondary_settings_migrate_retain_keys_and_never_expose_them(self):
+        from app.migrate_archive_sqlserver import migrate
+
         with closing(sqlite3.connect(self.root / "vision-config.sqlite3")) as db, db:
             db.execute("CREATE TABLE vision_config (id INTEGER PRIMARY KEY, endpoint TEXT, "
                        "deployment TEXT, api_key TEXT, revision INTEGER)")
             db.execute("INSERT INTO vision_config VALUES(1, 'https://old.example/v1', 'old-model', 'old-secret', 4)")
+        migrate(self.root)
         with TestClient(app, headers={"X-Requested-With": "XMLHttpRequest"}) as client:
             initial = client.get("/api/vision-config")
             self.assertEqual(initial.status_code, 200)

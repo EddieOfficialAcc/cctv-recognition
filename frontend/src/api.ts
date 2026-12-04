@@ -164,6 +164,22 @@ export interface SnapshotBatchReport {
   items: InspectionItem[]
 }
 
+export interface BatchLibraryPage {
+  items: InspectionRun[]
+  total: number
+  page: number
+  page_size: number
+  schedules: string[]
+}
+
+export interface SnapshotGalleryPage extends InspectionItemPage {
+  jobs: Array<Pick<AnalysisItem, 'id' | 'status' | 'record'>>
+  summary: AnalysisSummary
+  saved: number
+  shops: number
+  unsaved: number
+}
+
 export interface ComparisonBoardCounts {
   total: number
   analyzed: number
@@ -691,12 +707,15 @@ function isAnalysisSettings(value: unknown): value is AnalysisSettings {
     .every(key => typeof value[key] === 'boolean') && typeof value.concurrency === 'number'
 }
 
+function isAnalysisSummary(value: unknown): value is AnalysisSummary {
+  return isObject(value) && ['total', 'queued', 'analyzing', 'completed', 'failed', 'stopped', 'flagged']
+    .every(key => typeof value[key] === 'number') &&
+    ['worker_online', 'auto_analyze', 'stop_requested'].every(key => typeof value[key] === 'boolean')
+}
+
 function isAnalysisPage(value: unknown): value is AnalysisPage {
   return isObject(value) && ['total', 'page', 'page_size'].every(key => typeof value[key] === 'number') &&
-    isObject(value.summary) && ['total', 'queued', 'analyzing', 'completed', 'failed', 'stopped', 'flagged']
-      .every(key => isObject(value.summary) && typeof value.summary[key] === 'number') &&
-    typeof value.summary.worker_online === 'boolean' && typeof value.summary.auto_analyze === 'boolean' &&
-    typeof value.summary.stop_requested === 'boolean' &&
+    isAnalysisSummary(value.summary) &&
     Array.isArray(value.items) && value.items.every(item => isObject(item) &&
       ['id', 'shop_code', 'message'].every(key => typeof item[key] === 'string') &&
       (item.region === 'Hong Kong' || item.region === 'Macau') &&
@@ -846,6 +865,39 @@ export function setAnalysisStopped(id: string, stopped: boolean) {
 export function fetchSnapshotBatchReport(id: string, signal: AbortSignal) {
   return request(`/api/snapshot-batches/${encodeURIComponent(id)}/report`,
     (value): value is SnapshotBatchReport => isSnapshotBatchReport(value) && value.id === id,
+    { signal, cache: 'no-store' })
+}
+
+export function fetchBatchLibrary(page: number, filters: {
+  source: string; schedule: string; status: string; from: string; to: string
+}, signal: AbortSignal) {
+  const params = new URLSearchParams({ page: String(page), page_size: '6' })
+  for (const [key, value] of Object.entries(filters)) {
+    if (value) params.set(key === 'from' ? 'from_date' : key === 'to' ? 'to_date' : key, value)
+  }
+  return request(`/api/snapshot-batches/library?${params}`, (value): value is BatchLibraryPage =>
+    isObject(value) && ['total', 'page', 'page_size'].every(key => typeof value[key] === 'number') &&
+    Array.isArray(value.items) && value.items.every(isSnapshotBatch) &&
+    Array.isArray(value.schedules) && value.schedules.every(name => typeof name === 'string'),
+  { signal, cache: 'no-store' })
+}
+
+export function fetchSnapshotBatch(id: string, signal: AbortSignal) {
+  return request(`/api/snapshot-batches/${encodeURIComponent(id)}`, isSnapshotBatch, { signal, cache: 'no-store' })
+}
+
+export function fetchSnapshotGallery(id: string, page: number, search: string, status: string,
+  signal: AbortSignal, saved = true) {
+  const params = new URLSearchParams({ page: String(page), page_size: '24', saved: String(saved) })
+  if (search.trim()) params.set('search', search.trim())
+  if (status) params.set('status', status)
+  return request(`/api/snapshot-batches/${encodeURIComponent(id)}/gallery?${params}`,
+    (value): value is SnapshotGalleryPage => isInspectionItemPage(value) &&
+      isObject(value) && ['saved', 'shops', 'unsaved'].every(key => typeof value[key] === 'number') &&
+      isAnalysisSummary(value.summary) && Array.isArray(value.jobs) && value.jobs.every(job =>
+        isObject(job) && typeof job.id === 'string' && typeof job.status === 'string' &&
+        ['queued', 'analyzing', 'completed', 'failed', 'stopped'].includes(job.status) &&
+        (job.record === null || isRecord(job.record))),
     { signal, cache: 'no-store' })
 }
 

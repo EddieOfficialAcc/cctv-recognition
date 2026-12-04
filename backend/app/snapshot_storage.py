@@ -8,6 +8,7 @@ from tempfile import NamedTemporaryFile
 from typing import Literal
 from uuid import UUID
 
+from PIL import Image, UnidentifiedImageError
 from pydantic import BaseModel, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -134,6 +135,31 @@ def delete_batch_archives(root: Path) -> None:
             continue
         if batch.name == str(batch_id) and batch.is_dir():
             shutil.rmtree(batch)
+
+
+def snapshot_thumbnail(path: Path) -> Path:
+    destination = path.with_suffix(".thumb.webp")
+    temporary = None
+    try:
+        if destination.is_file():
+            return destination
+        with Image.open(path) as image:
+            image.thumbnail((480, 360), Image.Resampling.LANCZOS)
+            thumbnail = image.convert("RGB")
+            with NamedTemporaryFile(dir=path.parent, suffix=".tmp", delete=False) as output:
+                temporary = Path(output.name)
+                thumbnail.save(output, format="WEBP", quality=75)
+        ensure_snapshot_capacity(path.parent, temporary.stat().st_size)
+        temporary.replace(destination)
+        return destination
+    except (OSError, ValueError, UnidentifiedImageError) as error:
+        raise SnapshotStorageError("Could not generate snapshot thumbnail.") from error
+    finally:
+        if temporary is not None:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                logger.warning("Could not remove a temporary thumbnail file.")
 
 
 def save_snapshot(root: Path, run_date: date, capture_id: str, channel: int, evidence: bytes) -> Path:

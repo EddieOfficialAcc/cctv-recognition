@@ -11,7 +11,7 @@ from unittest.mock import MagicMock, patch
 
 from PIL import Image, ImageDraw
 
-from app.checking_rules import RuleUpdate, RulesStorageError, RulesStore
+from app.checking_rules import RuleValues, RulesStorageError
 from app.inspection import analyze_screenshot
 from app.vision_analysis import AnalysisError, RetryableAnalysisError, TimestampEvidence, VisionResponse, VisionSettings, _request, _retry_after, _timestamp_check, analyze
 from app.vision_config import VisionConnection
@@ -41,6 +41,14 @@ class VisionAnalysisTest(unittest.TestCase):
         environment = patch.dict(os.environ, {"SCHEDULED_INSPECTION_SNAPSHOT_DIR": str(self.root)})
         environment.start()
         self.addCleanup(environment.stop)
+        self.rules = None
+        configuration = patch("app.vision_config.VisionConfigStore.get", return_value=None)
+        configuration.start()
+        self.addCleanup(configuration.stop)
+        rules = patch("app.vision_analysis.load_checking_rules",
+                      side_effect=lambda drift: self.rules or RuleValues(timestamp_drift_seconds=drift))
+        rules.start()
+        self.addCleanup(rules.stop)
 
     def dual_settings(self):
         return VisionSettings(
@@ -136,12 +144,11 @@ class VisionAnalysisTest(unittest.TestCase):
         self.assertEqual(messages[0], messages[1])
         self.assertEqual(len([part for part in messages[0][1]["content"] if part["type"] == "image_url"]), 4)
 
-    def test_saved_rules_change_the_real_prompt_and_timestamp_decision(self):
-        store = RulesStore(self.root)
-        values = {**store.defaults.model_dump(), "timestamp_drift_seconds": 600,
+    def test_configured_rules_change_the_real_prompt_and_timestamp_decision(self):
+        values = {**RuleValues().model_dump(), "timestamp_drift_seconds": 600,
                   "timestamp_position": "lower-left", "signal_instructions": "Flag a blue no-signal overlay.",
                   "scene_instructions": "Flag boxes blocking the exit. Preserve literal ${text}."}
-        store.save(RuleUpdate(**values, revision=0))
+        self.rules = RuleValues(**values)
         payload = model_result()
         payload["timestamp"]["reading"] = "2026-11-24 10:35:00"
         body = {"choices": [{"message": {"content": json.dumps(payload)}}]}
@@ -165,7 +172,7 @@ class VisionAnalysisTest(unittest.TestCase):
         self.assertEqual(checks[1].status, "pass")
         self.assertEqual(json.loads(checks[1].explanation)["threshold_seconds"], 600)
         self.assertEqual(checks[2].status, "not_assessed")
-        store.save(RuleUpdate(**{**values, "timestamp_drift_seconds": 60}, revision=1))
+        self.rules = RuleValues(**{**values, "timestamp_drift_seconds": 60})
         payload["timestamp"]["comparison"] = "outside"
         body = {"choices": [{"message": {"content": json.dumps(payload)}}]}
         with patch("app.vision_analysis.HTTPSConnection") as factory:

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { fetchInspectionItems, fetchInspectionRuns, fetchRecord, inspectionStatusKeys as statusKeys, setSnapshotChannelExcluded, startSnapshotBatch, stopSnapshotBatchBrand, type CameraBrandFilter, type InspectionItem, type InspectionItemPage, type InspectionRun, type RecognitionRecord } from '../api'
+import { fetchInspectionItems, fetchInspectionRuns, fetchSnapshotBatch, fetchRecord, inspectionStatusKeys as statusKeys, setSnapshotChannelExcluded, startSnapshotBatch, stopSnapshotBatchBrand, type CameraBrandFilter, type InspectionItem, type InspectionItemPage, type InspectionRun, type RecognitionRecord } from '../api'
 import { useLocale } from '../localization'
 import { Icon } from './Icon'
 import { Dialog } from './Dialog'
@@ -98,11 +98,13 @@ export function InspectionReports({ onSelect, onSchedules, initialBatch, initial
 
   useEffect(() => {
     const controller = new AbortController()
-    void fetchInspectionRuns(controller.signal).then(result => {
+    void fetchInspectionRuns(controller.signal).then(async result => {
+      if (selected && !result.some(run => run.id === selected)) {
+        result = [...result, await fetchSnapshotBatch(selected, controller.signal)]
+      }
       if (controller.signal.aborted) return
       setRuns(result)
       setError(null)
-      setSelected(current => result.some(run => run.id === current) ? current : '')
       setLoading(false)
     }).catch(cause => {
       if (controller.signal.aborted) return
@@ -111,7 +113,7 @@ export function InspectionReports({ onSelect, onSchedules, initialBatch, initial
       setLoading(false)
     })
     return () => controller.abort()
-  }, [refresh])
+  }, [refresh, selected])
 
   useEffect(() => {
     if (error || !runs.some(run => run.status === 'running')) return
@@ -209,7 +211,7 @@ export function InspectionReports({ onSelect, onSchedules, initialBatch, initial
       <p className="inspection-storage-reminder">{t('batchStorageReminder')}</p>
     </div>
     {!error && <div hidden={Boolean(selected)}>
-      <BatchLibrary runs={runs} loading={loading} active={!selected} onOpen={id => {
+      <BatchLibrary revision={refresh} active={!selected} onOpen={id => {
         setSelected(id); setTab('snapshots'); setItems(null); setPage(1)
       }} />
     </div>}

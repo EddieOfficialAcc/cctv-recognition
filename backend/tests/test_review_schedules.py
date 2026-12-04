@@ -21,9 +21,13 @@ from app.recorder import RecorderSettings
 from app.snapshot_analysis import AnalysisQueue, QueueError
 
 
+from tests.sqlserver_support import SqlServerArchiveTestCase
+
+
 @patch.dict(os.environ, {"SNAPSHOT_ANALYSIS_WORKER_ENABLED": "false"})
-class ReviewSchedulesTest(unittest.TestCase):
+class ReviewSchedulesTest(SqlServerArchiveTestCase):
     def setUp(self):
+        super().setUp()
         folder = TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)

@@ -7,7 +7,7 @@ serializes backend instances and permits interrupted-job recovery after restart.
 from collections import deque
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from contextlib import closing, contextmanager
-from datetime import datetime
+from datetime import date, datetime
 import logging
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -31,9 +31,13 @@ from app.recorder import (
     RecorderError, RecorderSettings, _address,
 )
 from app.scheduled_inspection import HONG_KONG, _eligible_recorders, _utc_now
-from app.snapshot_storage import SnapshotCapacityError, SnapshotStorageError, ensure_snapshot_capacity, save_snapshot
-from app.snapshot_analysis import AnalysisPage, AnalysisQueue, CaptureForAnalysis, QueueError
+from app.snapshot_storage import (
+    SnapshotCapacityError, SnapshotStorageError, ensure_snapshot_capacity, save_snapshot, snapshot_thumbnail,
+)
+from app.snapshot_analysis import AnalysisPage, AnalysisQueue, AnalysisSummary, AnalysisStatus, CaptureForAnalysis, QueueError
 from app.snapshot_analysis_api import require_vision
+from app.snapshot_catalog import SnapshotCatalog
+from app.recognition_models import RecognitionRecord
 
 logger = logging.getLogger(__name__)
 
@@ -103,11 +107,38 @@ class BatchReport(BaseModel):
         )
 
 
+class BatchPage(BaseModel):
+    items: list[BatchRun]
+    total: int
+    page: int
+    page_size: int
+    schedules: list[str]
+
+
+class GalleryJob(BaseModel):
+    id: UUID
+    status: AnalysisStatus
+    record: RecognitionRecord | None
+
+
+class GalleryPage(ItemPage):
+    jobs: list[GalleryJob]
+    summary: AnalysisSummary
+    saved: int
+    shops: int
+    unsaved: int
+
+
 def _directory(root: Path, batch_id: UUID) -> Path:
     return root / "batches" / str(batch_id)
 
 
 def _write_report(root: Path, report: BatchReport) -> None:
+    with SnapshotCatalog(root).writing(report):
+        _write_report_file(root, report)
+
+
+def _write_report_file(root: Path, report: BatchReport) -> None:
     directory = _directory(root, report.id)
     temporary = None
     try:
@@ -183,9 +214,8 @@ def delete_all_records(root: Path) -> int:
 
 def _recover_interrupted(root: Path) -> None:
     # Call only while holding the batch lock: another backend may own the active job.
-    for report in _reports(root):
-        if report.status != "running":
-            continue
+    for batch_id in SnapshotCatalog(root).running_ids():
+        report = _read_report(root, batch_id)
         for item in report.items:
             if item.status in ("pending", "capturing"):
                 item.status = "interrupted"
@@ -419,6 +449,10 @@ def _capture_batch(root: Path, report: BatchReport, recorders: dict[int, Recorde
                                       str(index), item.channel, image)
                         item.has_evidence = True
                         item.status = "completed"
+                        try:
+                            snapshot_thumbnail(_evidence_path(root, report, item))
+                        except SnapshotStorageError as error:
+                            logger.warning("Snapshot saved but thumbnail generation failed for %s: %s", item.id, error)
                     except SnapshotCapacityError:
                         raise
                     except (RecorderError, InvalidScreenshot, SnapshotStorageError) as error:
@@ -466,7 +500,7 @@ def _capture_batch(root: Path, report: BatchReport, recorders: dict[int, Recorde
                 item.message = f"{report.error} Start a new batch to retry."
         try:
             _write_report(root, report)
-        except OSError as storage_error:
+        except (OSError, QueueError) as storage_error:
             logger.error("Could not persist interrupted batch (%s).", type(storage_error).__name__)
     finally:
         _release_lock(connection)
@@ -587,15 +621,66 @@ def analyze_batch(batch_id: UUID, selection: AnalysisSelection) -> AnalysisPage:
 def list_batches() -> list[BatchRun]:
     root = RecorderSettings().snapshot_dir
     _refresh_reports(root)
-    reports = sorted(_reports(root), key=lambda report: report.started_at, reverse=True)
-    summaries = []
-    for report in reports[:100]:
-        summary = report.summary()
-        if report.status == "running":
-            stops = AnalysisQueue(root).capture_stops(report.id)
-            summary.stop_requested = [value for value in ("DAHAU", "HIKVISION") if value in stops]
-        summaries.append(summary)
-    return summaries
+    return [_batch_summary(root, item) for item in SnapshotCatalog(root).batches(1, 100)["items"]]
+
+
+def _batch_summary(root: Path, value: dict) -> BatchRun:
+    summary = BatchRun.model_validate(value)
+    if summary.status == "running":
+        stops = AnalysisQueue(root).capture_stops(summary.id)
+        summary.stop_requested = [value for value in ("DAHAU", "HIKVISION") if value in stops]
+    return summary
+
+
+@router.get("/library", response_model=BatchPage)
+def batch_library(page: Annotated[int, Query(ge=1)] = 1,
+                  page_size: Annotated[int, Query(ge=1, le=100)] = 6,
+                  source: Literal["manual", "scheduled"] | None = None,
+                  schedule: Annotated[str, Query(max_length=200)] = "",
+                  status: Literal["running", "completed", "interrupted", "stopped"] | None = None,
+                  from_date: date | None = None, to_date: date | None = None) -> BatchPage:
+    if from_date and to_date and from_date > to_date:
+        raise HTTPException(422, "Start date must not be after end date.")
+    root = RecorderSettings().snapshot_dir
+    _refresh_reports(root)
+    result = SnapshotCatalog(root).batches(page, page_size, source or "", schedule, status or "", from_date, to_date)
+    result["items"] = [_batch_summary(root, item) for item in result["items"]]
+    return BatchPage(**result)
+
+
+@router.get("/{batch_id}", response_model=BatchRun)
+def batch_summary(batch_id: UUID) -> BatchRun:
+    root = RecorderSettings().snapshot_dir
+    _refresh_reports(root)
+    return _batch_summary(root, SnapshotCatalog(root).batch(batch_id))
+
+
+def _matching_snapshot_shops(search: str) -> list[tuple[str, str]]:
+    query = search.strip().casefold()
+    if not query or (query.isascii() and query.isdigit()):
+        return []
+    with closing(connect(DatabaseSettings())) as connection, closing(connection.cursor()) as cursor:
+        rows = cursor.execute("SELECT shop_code, region, shop_name FROM dbo.cctv_config").fetchall()
+    names: dict[tuple[str, str], set[str | None]] = {}
+    for shop, region, name in rows:
+        if shop and shop.strip() and region and region.strip():
+            names.setdefault((shop.strip(), region.strip()), set()).add(name.strip() if name and name.strip() else None)
+    return [key for key, values in names.items()
+            if len(values) == 1 and (name := next(iter(values))) and query in name.casefold()]
+
+
+@router.get("/{batch_id}/gallery", response_model=GalleryPage)
+def batch_gallery(batch_id: UUID, page: Annotated[int, Query(ge=1)] = 1,
+                  page_size: Annotated[int, Query(ge=1, le=100)] = 24,
+                  search: Annotated[str, Query(max_length=100)] = "",
+                  status: Literal["queued", "analyzing", "completed", "failed", "stopped", "not_analyzed", "flagged"] | None = None,
+                  saved: bool = True) -> GalleryPage:
+    root = RecorderSettings().snapshot_dir
+    _refresh_reports(root)
+    result = SnapshotCatalog(root).gallery(
+        batch_id, page, page_size, search, status or "", saved, _matching_snapshot_shops(search),
+    )
+    return GalleryPage(**result, summary=AnalysisQueue(root).page(f"batch:{batch_id}", page_size=1).summary)
 
 
 @router.get("/{batch_id}/items", response_model=ItemPage)
@@ -672,13 +757,15 @@ def download_report(batch_id: UUID) -> Response:
 @router.get("/{batch_id}/items/{item_id}/evidence")
 def batch_evidence(batch_id: UUID, item_id: UUID) -> FileResponse:
     root = RecorderSettings().snapshot_dir
-    report = _read_report(root, batch_id)
-    item = next((item for item in report.items if item.id == item_id), None)
-    if item is None or not item.has_evidence:
-        raise HTTPException(404, "Snapshot batch evidence not found.")
-    path = _evidence_path(root, report, item)
-    if not path.is_file():
-        raise HTTPException(404, "Snapshot batch evidence file is missing.")
+    path = SnapshotCatalog(root).evidence(batch_id, item_id)
     return FileResponse(path, media_type="image/jpeg", filename=f"snapshot-{item_id}.jpeg",
                         content_disposition_type="inline",
+                        headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
+
+
+@router.get("/{batch_id}/items/{item_id}/thumbnail")
+def batch_thumbnail(batch_id: UUID, item_id: UUID) -> FileResponse:
+    root = RecorderSettings().snapshot_dir
+    path = snapshot_thumbnail(SnapshotCatalog(root).evidence(batch_id, item_id))
+    return FileResponse(path, media_type="image/webp",
                         headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})

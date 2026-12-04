@@ -9,11 +9,13 @@ from fastapi.testclient import TestClient
 from app.auth import SessionUser, require_user
 from app.checking_rules import LEGACY_SCENE_CRITERIA, PREVIOUS_DAY_SCENE_CRITERIA, SCENE_CRITERIA, UPLOAD_SCENE_CRITERIA, RuleUpdate, RulesConflict, RulesStorageError, RulesStore
 from app.main import app
+from tests.sqlserver_support import SqlServerArchiveTestCase
 
 
 @patch.dict(os.environ, {"SNAPSHOT_ANALYSIS_WORKER_ENABLED": "false", "VISION_DRIFT_SECONDS": "300"})
-class CheckingRulesTest(unittest.TestCase):
+class CheckingRulesTest(SqlServerArchiveTestCase):
     def setUp(self):
+        super().setUp()
         folder = TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
@@ -80,7 +82,7 @@ class CheckingRulesTest(unittest.TestCase):
         store = RulesStore(self.root)
         store.save(RuleUpdate(**store.defaults.model_dump(), revision=0))
         with store._connection() as db:
-            db.execute("UPDATE checking_rules SET definition='invalid'")
+            db.execute("UPDATE dbo.checking_rules SET definition='{\"timestamp_position\":\"invalid\"}'")
         with self.assertRaises(RulesStorageError):
             RulesStore(self.root).get()
         self.authenticate()

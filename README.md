@@ -61,6 +61,38 @@ Switch to a table or open an image to browse previous/next snapshots across the
 filtered batch, download evidence or review its recognition record.
 Channels without saved images remain visible in a separate capture-issues section.
 Capture details and AI controls remain available for each batch.
+The batch library and snapshot gallery filter and paginate on the server
+(six batches or 24 snapshots per page). The library can browse beyond the
+latest 100 batches; the compact recent-batch selectors still show the latest 100,
+plus the currently opened batch. Gallery previews can cross page boundaries.
+Capture issues are also paginated and load only when expanded.
+
+Snapshot browsing metadata, AI jobs, schedules and shared settings use the
+configured SQL Server application database. The running application does not
+open or create SQLite databases. Apply `backend/app/archive_schema.sql` before
+deploying this version; see **SQL Server archive migration** below.
+New report writes update this index; a durable pending-write journal repairs
+an interrupted file/index update on subsequent reads. Existing batch reports
+without legacy local databases are imported once on first use, without changing their images.
+For a large archive, pre-run the import from `backend/` before reopening browsing:
+
+```powershell
+.\.venv\Scripts\python -m app.snapshot_catalog
+```
+
+In Docker, run `python -m app.snapshot_catalog` in the backend container with
+its normal snapshot volume mounted and SQL Server configured. Back up SQL Server
+together with the snapshot archive, and keep all backend instances using the
+same database and shared archive. Do not copy
+additional historical batch directories into an already indexed live archive;
+the one-time import is not a continuous directory watcher.
+Full JSON report downloads remain available, but are no longer used to load
+the gallery. New captures generate aspect-ratio-preserving WebP thumbnails
+bounded by 480 x 360 pixels; older images generate and retain a thumbnail on
+their first thumbnail request. Preview and download continue to use original
+JPEG evidence. Thumbnail requests require authentication, and deleting all
+records also clears the indexed batch metadata and generated thumbnails.
+
 Use **Back to batches** beside **Refresh** at the top of any batch view to return
 to the library without reloading the page or losing its filters and page.
 The former date-based daily-run view has been removed; older daily runs are not
@@ -85,7 +117,7 @@ and their saved snapshots from Inspection center, including capture-only batches
 with no recognition results. Stop or finish any active capture before deleting
 all records. Individual record deletion retains its capture archive. New
 captures can create new results. The SQL
-database and the archive queue are separate stores; if a deletion is interrupted
+records, queue state and filesystem archives are updated separately; if a deletion is interrupted
 or reports a storage error, retry it. Delete all can also clear orphaned results
 when no recognition records remain. One vision API request analyzes the
 screenshot and optional burst frames. Automation is
@@ -225,8 +257,8 @@ running. Newly discovered working channel numbers are added to future plans
 without treating `cam_qty` as the highest possible channel; invalid camera-count
 configuration must still be corrected before ordinary captures can run.
 
-Inventory, discovery history and exclusions are kept in
-`channel-exclusions.sqlite3` under the snapshot archive, independently of capture
+Inventory, discovery history and exclusions are kept in SQL Server's
+`dbo.channel_observations`, `dbo.channel_imports` and `dbo.channel_exclusions`, independently of capture
 report retention. Changing a recorder's shop, region or normalized address gives
 it a new identity; old exclusions and observations do not transfer. No camera
 or SQL Server configuration is rewritten by a scan.
@@ -235,7 +267,7 @@ or SQL Server configuration is rewritten by a scan.
 
 **Storage management** shows the snapshot filesystem's total and available space,
 the archive's logical file sizes and a breakdown of batches, single-camera
-captures and other files (including local SQLite databases). Archive figures are
+captures and other files (including any retained legacy database backups). Archive figures are
 cached for up to 30 seconds per backend process; the Refresh button forces a new
 scan. Available space and reserve checks are always current. While users are signed in, a lightweight filesystem check
 also runs once per minute and displays warnings throughout the application.
@@ -385,13 +417,12 @@ neither model alone can supply a dual-verified result. A permanent API failure
 or invalid response is explicitly shown with all aggregate checks **Not assessed**
 and any successful model findings retained for manual review.
 
-The settings and both keys entered in the UI are stored unencrypted in
-`vision-config.sqlite3` under `SCHEDULED_INSPECTION_SNAPSHOT_DIR` on the backend
-host. Restrict access to that directory, its backups, and the backend account;
-on Windows ensure its inherited ACL permits only trusted administrators and
-the service account. All authenticated users can change these shared settings.
-Multiple backend deployments need the same protected, persistent directory to
-share settings. Environment variables `VISION_API_KEY`, `VISION_ENDPOINT`, and
+The settings and both keys entered in the UI are stored without application-level
+encryption in SQL Server's `dbo.vision_config`. Restrict access to that table,
+SQL backups, and the backend account, and use your organization's database
+encryption and access controls. All authenticated users can change these shared settings.
+Multiple backend deployments use the same SQL Server database to share settings.
+Environment variables `VISION_API_KEY`, `VISION_ENDPOINT`, and
 `VISION_DEPLOYMENT` in `backend\.env` remain the initial defaults; a saved UI
 configuration takes precedence, with the environment key used if no key was
 saved. Never commit keys to Git.
@@ -585,15 +616,15 @@ healthy. Model/service errors do not silently save a success-shaped result.
 
 Dual-model records retain each model's identity, server-validated checks,
 timestamp readings and explicit failure state in the cached record under
-`analysis.sqlite3`; SQL Server stores the compact aggregate checks. The record
+SQL Server's `dbo.snapshot_jobs.result`; SQL Server also stores the compact aggregate checks. The record
 drawer loads the original independent findings from the authenticated
-`/api/recognitions/{id}/verification` endpoint. Keep this archive database with
+`/api/recognitions/{id}/verification` endpoint. Keep this SQL Server state with
 the SQL records and image archive when moving or backing up deployments.
 Missing or corrupt findings are shown as an error, never reconstructed from
 another model. Cached completed results survive SQL retries without repeating
 API calls; deleting a record removes its independent findings too. Existing
-single-model records are unchanged. No SQL Server schema change is required;
-the settings SQLite schema is migrated automatically when settings are saved.
+single-model records are unchanged. Apply the archive SQL Server schema and
+explicitly migrate any legacy local state before starting this version.
 
 ### Checking rules
 
@@ -611,10 +642,9 @@ records retain their original results. Saving rules does not change capture
 schedules, channel exclusions, the model endpoint or credentials, and does not
 trigger a model call or require a backend restart.
 
-Settings persist in `checking-rules.sqlite3` under the configured snapshot
-archive (`SCHEDULED_INSPECTION_SNAPSHOT_DIR`). The backend automatically creates
-the local SQLite table; no additional SQL Server schema setup is required.
-Keep this file with the persistent archive when deploying or backing up.
+Settings persist in SQL Server's `dbo.checking_rules`. Apply the archive
+schema before deployment; the backend does not create tables at runtime.
+Back up this table with the rest of the application database.
 Before the first save, defaults use the current criteria, upper-right
 preferred timestamp corner and `VISION_DRIFT_SECONDS` threshold (180 seconds unless
 configured otherwise). Saved rules take precedence over that environment
@@ -635,8 +665,9 @@ changed or invalid comparison is marked not assessed; older analysis records
 are not reanalyzed. Existing batch reports with recorder identities are indexed
 when the worker starts. Legacy scheduled captures made before this update and
 old batch reports without recorder identities cannot reliably be matched.
-The capture index and the exact comparison evidence are stored in the archive's
-`analysis.sqlite3`; back it up with the JPEGs and retain it with the reports.
+The capture index and exact comparison evidence are stored in SQL Server's
+`dbo.snapshot_captures` and `dbo.snapshot_comparisons`; back up SQL Server
+together with the JPEGs and reports.
 The comparison image is selected once and retained across retries.
 
 ### Timestamp verification
@@ -804,6 +835,65 @@ The workflow runs backend tests, frontend lint/build/localization tests and
 builds both Docker images on pull requests and pushes to `main`. It does not
 deploy the application.
 
+## SQL Server archive migration
+
+This update removes runtime SQLite storage for metadata, AI jobs, scheduler
+leases/history, checking rules, AI connection settings and channel exclusions.
+Original JPEGs, generated thumbnails and report exports remain on disk.
+The SQL Server tables must be provisioned by an administrator; no web request
+creates or alters tables. Use SQL Server 2016 or later and database compatibility
+level 130 or later (`OPENJSON` is required). Do not point independent archives
+at the same application database: one database corresponds to one shared archive.
+
+1. Stop **all** backends, capture processes, AI workers and schedulers using the
+   archive/database. Back up the application SQL database and entire snapshot
+   archive, including legacy files. Keep them stopped until the import succeeds.
+2. In SSMS, select the existing application database and run
+   [`backend/app/archive_schema.sql`](backend/app/archive_schema.sql). It contains
+   the complete additive `CREATE TABLE`, index and singleton-seed statements.
+   The script is rerunnable and does not delete existing data.
+   Alternatively, from `backend/`, using an account authorized for schema changes:
+
+   ```powershell
+   .\.venv\Scripts\python -m app.schema
+   ```
+
+   This uses the existing `DB_*` configuration and applies both the recognition
+   and archive schemas. For SQLCMD with Windows authentication, from `backend/`:
+
+   ```powershell
+   sqlcmd -S "YOUR_SERVER,1433" -d "YOUR_APPLICATION_DATABASE" -E -b -i ".\app\archive_schema.sql"
+   ```
+
+   Use your normal SQL Server authentication if Windows authentication is not
+   available; do not put passwords in command history. The runtime login needs
+   `SELECT`, `INSERT`, `UPDATE` and `DELETE` on the new tables, plus permission
+   to use transaction-owned `sp_getapplock` locks. It does not need DDL permissions.
+3. If any legacy local databases exist, run the **new code's** explicit importer
+   from `backend/` with the actual archive root:
+
+   ```powershell
+   .\.venv\Scripts\python -m app.migrate_archive_sqlserver --source "D:\path\to\your\existing-snapshot-archive" --confirm-stopped
+   ```
+
+   Replace the example path with `SCHEDULED_INSPECTION_SNAPSHOT_DIR` (the default
+   is `backend/camera-snapshots`). For Docker, use a one-off backend container with the normal environment and
+   archive volume mounted, and pass that container's archive path to `--source`.
+   The importer opens old SQLite files read-only, writes SQL Server in one
+   transaction, preserves settings/keys/jobs/comparison evidence/history, expires
+   old leader leases, and rebuilds metadata from JSON reports. It never writes
+   to or deletes the legacy files. Missing newer legacy columns receive their
+   documented defaults. Failure rolls back the SQL import; fix the error and retry.
+   Nonempty destination state and repeated imports are rejected rather than
+   overwriting newer SQL data. Only the explicit importer uses the SQLite reader.
+4. Start the new backend and frontend. If legacy files exist without the migration
+   marker, reads fail explicitly rather than silently ignoring old settings or jobs.
+   On a new deployment without legacy databases, the JSON-report metadata backfill
+   can run on first use or via `python -m app.snapshot_catalog`.
+5. Verify batch browsing, AI settings and schedules before enabling automated
+   capture. Keep legacy backups protected (they can contain API keys).
+   Back up SQL Server and the image/report archive together.
+
 ## Checks
 
 ```powershell
@@ -816,6 +906,23 @@ npm run build
 
 # Localization tests (Node.js 22.18+ or 24+ with native TypeScript support):
 node --test tests\localization.test.mjs
+```
+
+Archive SQL integration tests never use the application database by default.
+They skip unless `CCTV_TEST_DB_NAME` names a separately provisioned database
+starting with `cctv_test_` and different from `DB_NAME`. Apply both schema scripts
+to that disposable test database first. These tests delete its archive rows
+between cases; never use real application data. They use the normal `DB_*`
+server/login with only the database name replaced. The mock SQL contract and
+read-only legacy-import tests run without SQL Server:
+
+```powershell
+# From backend/
+.\.venv\Scripts\python -m unittest tests.test_sql_archive tests.test_sql_settings tests.test_sql_schedules tests.test_schema
+
+# Optional, only after provisioning a dedicated empty test database:
+$env:CCTV_TEST_DB_NAME = "cctv_test_archive"
+.\.venv\Scripts\python -m unittest tests.test_snapshot_batches tests.test_snapshot_analysis tests.test_review_schedules tests.test_comparison_board tests.test_checking_rules tests.test_vision_config
 ```
 
 ## Security

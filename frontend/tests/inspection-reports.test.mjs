@@ -4,6 +4,48 @@ import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { createServer } from 'vite'
 
+test('batch library and gallery request bounded server pages and validate gallery status metadata', async () => {
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom' })
+  const oldFetch = globalThis.fetch
+  try {
+    const api = await server.ssrLoadModule('/src/api.ts')
+    const signal = new AbortController().signal
+    const calls = []
+    const summary = { total: 0, queued: 0, analyzing: 0, completed: 0, failed: 0, stopped: 0,
+      flagged: 0, worker_online: false, auto_analyze: false, stop_requested: false }
+    const gallery = { items: [], jobs: [], total: 4000, page: 2, page_size: 24,
+      saved: 4000, shops: 30, unsaved: 100, summary }
+    globalThis.fetch = async (url, options) => {
+      calls.push({ url, options })
+      return Response.json(url.includes('/library?')
+        ? { items: [], total: 150, page: 2, page_size: 6, schedules: ['Weekly'] } : gallery)
+    }
+    const library = await api.fetchBatchLibrary(2, {
+      source: 'scheduled', schedule: 'Weekly', status: 'completed', from: '2026-12-01', to: '2026-12-04',
+    }, signal)
+    assert.equal(library.total, 150)
+    await api.fetchSnapshotGallery('batch', 2, ' Central ', 'flagged', signal)
+    await api.fetchSnapshotGallery('batch', 3, '', '', signal, false)
+    assert.equal(calls[0].url, '/api/snapshot-batches/library?page=2&page_size=6&source=scheduled&schedule=Weekly&status=completed&from_date=2026-12-01&to_date=2026-12-04')
+    assert.equal(calls[1].url, '/api/snapshot-batches/batch/gallery?page=2&page_size=24&saved=true&search=Central&status=flagged')
+    assert.equal(calls[2].url, '/api/snapshot-batches/batch/gallery?page=3&page_size=24&saved=false')
+    for (const call of calls) {
+      assert.equal(call.options.signal, signal)
+      assert.equal(call.options.cache, 'no-store')
+      assert.doesNotMatch(call.url, /\/report/)
+    }
+    globalThis.fetch = async () => Response.json({ ...gallery, summary: { ...summary, completed: '0' } })
+    await assert.rejects(api.fetchSnapshotGallery('batch', 1, '', '', signal), { code: 'responseError' })
+    globalThis.fetch = async () => Response.json({ ...gallery, jobs: [{ id: 'item', status: 'unknown', record: null }] })
+    await assert.rejects(api.fetchSnapshotGallery('batch', 1, '', '', signal), { code: 'responseError' })
+    globalThis.fetch = async () => Response.json({ detail: 'Snapshot batch storage unavailable.' }, { status: 503 })
+    await assert.rejects(api.fetchSnapshotGallery('batch', 1, '', '', signal), { code: 'batchStorageError' })
+  } finally {
+    globalThis.fetch = oldFetch
+    await server.close()
+  }
+})
+
 test('batch library combines sources, preserves occurrences and filters Hong Kong capture dates inclusively', async () => {
   const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom' })
   try {
