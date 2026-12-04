@@ -41,6 +41,10 @@ class QueueError(RuntimeError):
     pass
 
 
+class RecognitionStorageError(RuntimeError):
+    pass
+
+
 class JobCancelled(Exception):
     pass
 
@@ -412,7 +416,10 @@ class AnalysisQueue:
                               (row["id"], row["generation"])).fetchone():
                 return
             if image is not None:
-                repository.save_record(record, image)
+                try:
+                    repository.save_record(record, image)
+                except pyodbc.Error as error:
+                    raise RecognitionStorageError from error
             db.execute("UPDATE dbo.snapshot_jobs SET result=?, status='completed', message='', available=0 WHERE id=?",
                        (record.model_dump_json(), row["id"]))
 
@@ -471,7 +478,7 @@ def process_item(queue: AnalysisQueue, row) -> None:
     except RetryableAnalysisError as error:
         queue.fail(row, str(error), delay=max(error.retry_after or 0, _retry_delay(row["attempts"])),
                    rate_limited=error.rate_limited)
-    except pyodbc.Error:
+    except (pyodbc.Error, RecognitionStorageError):
         logger.error("AI result database operation failed for %s.", row["id"])
         queue.fail(row, "Recognition storage unavailable. Retry will reuse any cached AI result.",
                    delay=_retry_delay(row["attempts"]))
