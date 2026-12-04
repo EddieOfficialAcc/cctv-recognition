@@ -49,7 +49,7 @@ test('signup sends credentials without privileges and surfaces registration fail
       return Response.json({ username: 'operator@bestmart360.com' }, { status: 201 })
     }
     await authRequest('signup', { username: 'operator@bestmart360.com', password: 'correct password' })
-    for (const status of [409, 422, 503]) {
+    for (const status of [403, 409, 422, 429, 503]) {
       globalThis.fetch = async () => new Response(null, { status })
       await assert.rejects(authRequest('signup', { username: 'operator@bestmart360.com', password: 'correct password' }),
         error => error instanceof AuthError && error.status === status)

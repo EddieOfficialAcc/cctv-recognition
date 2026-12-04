@@ -455,7 +455,10 @@ case-insensitive. The CLI accepts legacy names containing ASCII letters,
 numbers, `.`, `_` and `-` (1–64 characters), or `@bestmart360.com` addresses
 of up to 64 characters. The command stores a salted scrypt hash, not the password. There
 is also self-service registration through **Create account** on the sign-in
-screen (`POST /api/auth/signup`). New self-service usernames must end in exactly
+screen (`POST /api/auth/signup`), but it is **disabled by default**. Administrators
+can create accounts using the CLI above. Set `AUTH_SIGNUP_ENABLED=true` in the
+backend environment and restart it only if unverified registration is acceptable
+on a trusted, access-restricted network. New self-service usernames must end in exactly
 `@bestmart360.com`, with 1–48 ASCII letters, numbers, dots, underscores or hyphens
 before `@` (64 characters total maximum). Other domains and subdomains are rejected;
 case is normalized to lowercase. Existing legacy accounts still sign in unchanged.
@@ -468,8 +471,8 @@ the domain restriction does not prove that the person owns the mailbox.
 New CLI accounts are also standard users.
 Signup requires INSERT permission on `dbo.auth_users` for the runtime database
 login and the existing role migration below; no new schema changes are needed.
-Signup is available to anyone who can reach the application, so keep deployment
-access restricted to intended users on a trusted network.
+When enabled, signup is available to anyone who can reach the application;
+it does not verify identity or mailbox ownership.
 
 #### Enabling signup in an existing deployment
 
@@ -513,7 +516,9 @@ It does not give website users SQL access or administrator roles.
    DENY still blocks INSERT, have the database administrator resolve that policy.
 4. Repeat step 1 as the backend SQL account; confirm the result is `1`.
    Deploy/restart the updated backend and frontend using your normal deployment
-   process, then select **Create account** and register a company address.
+   process. To allow self-service signup, set `AUTH_SIGNUP_ENABLED=true` in the
+   backend environment, restart the backend, then select **Create account** and
+   register a company address. Do this only on a trusted, restricted network.
    SQL permission changes themselves do not require a SQL Server restart.
 
 #### User management and roles
@@ -554,7 +559,16 @@ sessions to `remember_me = 0` without changing their expiry.
 The login API accepts an optional boolean `remember_me` (default `false`).
 Sign-out deletes the current session, including remembered sessions.
 Five failed attempts lock an account for
-15 minutes. To revoke all sessions for an account, delete its rows in
+15 minutes. The bundled HTTPS nginx proxy also limits login and signup together
+to six requests per minute per connecting IP, with a burst of five; excess
+requests receive HTTP 429. This includes successful requests and users sharing
+an IP. The limit is per nginx instance, does not trust forwarded IP headers, and
+does not apply if the backend is reached directly or through another proxy.
+Keep the backend private, configure equivalent limits on any other ingress, and
+use a shared/distributed limiter for multiple ingress instances. If nginx is
+behind another proxy, the connecting IP will be that proxy unless real-client IP
+handling is securely configured with trusted proxies. Nginx also caps login and
+signup request bodies at 4 KiB. To revoke all sessions for an account, delete its rows in
 `dbo.auth_sessions`. The runtime database login needs SELECT and UPDATE on
 `dbo.auth_users`, and SELECT, INSERT and DELETE on `dbo.auth_sessions`.
 Account creation additionally needs INSERT on `dbo.auth_users`. Keep schema

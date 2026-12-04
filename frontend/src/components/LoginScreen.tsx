@@ -54,17 +54,20 @@ export function LoginScreen({ onLogin, sessionError }: { onLogin: (user: Session
               setUsername(username.trim().toLowerCase())
               setPassword(''); setConfirmation(''); setSignup(false); setRegistered(true)
             }).catch(cause => {
-              if (!(cause instanceof AuthError && [409, 422].includes(cause.status))) console.error('Signup request failed:', cause)
+              if (!(cause instanceof AuthError && [403, 409, 422, 429].includes(cause.status))) console.error('Signup request failed:', cause)
               setError(cause instanceof AuthError && cause.status === 409 ? 'signupUnavailable'
-                : cause instanceof AuthError && cause.status === 422 ? 'signupValidation' : 'loginServiceError')
+                : cause instanceof AuthError && cause.status === 422 ? 'signupValidation'
+                  : cause instanceof AuthError && cause.status === 403 ? 'signupDisabled'
+                    : cause instanceof AuthError && cause.status === 429 ? 'authRateLimited' : 'loginServiceError')
             }).finally(() => setPending(false))
             return
           }
           void authRequest('login', { username, password, remember_me: rememberMe }).then(() => authRequest('session')).then(profile => {
             setPassword(''); onLogin(profile)
           }).catch(cause => {
-            if (!(cause instanceof AuthError && cause.status === 401)) console.error('Login request failed:', cause)
-            setError(cause instanceof AuthError && cause.status === 401 ? 'loginInvalid' : 'loginServiceError')
+            if (!(cause instanceof AuthError && [401, 429].includes(cause.status))) console.error('Login request failed:', cause)
+            setError(cause instanceof AuthError && cause.status === 401 ? 'loginInvalid'
+              : cause instanceof AuthError && cause.status === 429 ? 'authRateLimited' : 'loginServiceError')
           }).finally(() => setPending(false))
         }}>
           <label>{t('loginUsername')}

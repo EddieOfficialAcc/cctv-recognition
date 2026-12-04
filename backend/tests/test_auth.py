@@ -12,6 +12,10 @@ from app.main import app
 
 
 class PasswordTest(unittest.TestCase):
+    def test_self_registration_is_disabled_by_default(self):
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertFalse(auth.AuthSettings(_env_file=None).signup_enabled)
+
     def test_password_hash_is_salted_and_verifies(self):
         first = auth.hash_password("correct horse battery staple")
         second = auth.hash_password("correct horse battery staple")
@@ -65,6 +69,16 @@ class AuthenticationDatabaseTest(unittest.TestCase):
         self.assertGreater(update[2], datetime.now(timezone.utc).replace(tzinfo=None))
         self.connection.commit.assert_called_once()
 
+    def test_login_treats_sql_injection_as_a_parameter(self):
+        attack = "' OR 1=1--"
+        self.cursor.execute.return_value.fetchone.return_value = None
+        with patch("app.auth.verify_password", return_value=False):
+            self.assertIsNone(auth.authenticate(attack, "password"))
+        query, username = self.cursor.execute.call_args.args
+        self.assertIn("WHERE username = ?", query)
+        self.assertNotIn(attack, query)
+        self.assertEqual(username, attack.lower())
+
     def test_locked_or_disabled_account_cannot_log_in(self):
         for active, locked_until in [(False, None), (True, datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(minutes=5))]:
             with self.subTest(active=active):
@@ -103,9 +117,18 @@ class AuthApiTest(unittest.TestCase):
         self.client = TestClient(app)
         self.addCleanup(self.client.close)
         self.headers = {"X-Requested-With": "XMLHttpRequest"}
-        settings = patch("app.auth.AuthSettings", return_value=SimpleNamespace(cookie_secure=True))
+        settings = patch("app.auth.AuthSettings", return_value=SimpleNamespace(cookie_secure=True, signup_enabled=True))
         settings.start()
         self.addCleanup(settings.stop)
+
+    def test_disabled_signup_does_not_create_users(self):
+        with patch("app.auth.AuthSettings", return_value=SimpleNamespace(signup_enabled=False)), \
+             patch("app.auth.create_user") as create:
+            response = self.client.post("/api/auth/signup", headers=self.headers, json={
+                "username": "operator@bestmart360.com", "password": "correct password",
+            })
+        self.assertEqual(response.status_code, 403)
+        create.assert_not_called()
 
     def test_signup_creates_account_without_issuing_session(self):
         with patch("app.auth.create_user") as create, patch("app.auth.authenticate") as authenticate:
@@ -190,7 +213,7 @@ class AuthApiTest(unittest.TestCase):
 
         cursor.execute.side_effect = execute
         with patch("app.auth.DatabaseSettings"), patch("app.auth.connect", return_value=connection), \
-             patch("app.auth.AuthSettings", return_value=SimpleNamespace(cookie_secure=False)):
+             patch("app.auth.AuthSettings", return_value=SimpleNamespace(cookie_secure=False, signup_enabled=True)):
             body = {"username": "New.Operator@bestmart360.com", "password": "correct password"}
             signup = self.client.post("/api/auth/signup", headers=self.headers, json=body)
             self.assertEqual(signup.status_code, 201)
@@ -257,6 +280,14 @@ class AuthApiTest(unittest.TestCase):
                     self.assertEqual(response.status_code, 422)
                     self.assertNotIn("set-cookie", response.headers)
             authenticate.assert_not_called()
+
+    def test_login_rejects_extra_fields(self):
+        with patch("app.auth.authenticate") as authenticate:
+            response = self.client.post("/api/auth/login", headers=self.headers, json={
+                "username": "operator", "password": "password", "is_superuser": True,
+            })
+        self.assertEqual(response.status_code, 422)
+        authenticate.assert_not_called()
 
     def test_invalid_credentials_and_database_failure_are_explicit(self):
         with patch("app.auth.authenticate", return_value=None):

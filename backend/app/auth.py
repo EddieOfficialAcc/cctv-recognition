@@ -29,6 +29,7 @@ class AuthSettings(BaseSettings):
         extra="ignore",
     )
     cookie_secure: bool = True
+    signup_enabled: bool = False
 
 
 def hash_password(password: str, salt: bytes | None = None) -> str:
@@ -174,6 +175,8 @@ def require_user(request: Request) -> str:
 
 
 class LoginRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     username: str = Field(min_length=1, max_length=64)
     password: str = Field(min_length=1, max_length=256)
     remember_me: bool = Field(default=False, strict=True)
@@ -220,6 +223,13 @@ router = APIRouter(prefix="/api/auth", tags=["authentication"])
 @router.post("/signup", status_code=201)
 def signup(body: SignupRequest, request: Request, response: Response) -> dict[str, str]:
     csrf_check(request)
+    try:
+        settings = AuthSettings()
+    except ValidationError as error:
+        logger.error("Signup configuration invalid (%s).", type(error).__name__)
+        raise HTTPException(503, "Authentication configuration unavailable.") from None
+    if not settings.signup_enabled:
+        raise HTTPException(403, "Self-service registration is disabled.")
     if not SIGNUP_USERNAME_PATTERN.fullmatch(normalize_username(body.username)):
         raise HTTPException(422, "Username must end with @bestmart360.com and contain at most 64 characters.")
     try:
