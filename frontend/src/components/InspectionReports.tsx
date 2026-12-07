@@ -1,11 +1,8 @@
 import { useEffect, useState } from 'react'
-import { fetchInspectionItems, fetchInspectionRuns, fetchSnapshotBatch, fetchRecord, inspectionStatusKeys as statusKeys, setSnapshotChannelExcluded, startSnapshotBatch, stopSnapshotBatchBrand, type CameraBrandFilter, type InspectionItem, type InspectionItemPage, type InspectionRun, type RecognitionRecord } from '../api'
+import { fetchInspectionItems, fetchInspectionRuns, fetchSnapshotBatch, inspectionStatusKeys as statusKeys, setSnapshotChannelExcluded, startSnapshotBatch, stopSnapshotBatchBrand, type CameraBrandFilter, type InspectionItem, type InspectionItemPage, type InspectionRun, type RecognitionRecord } from '../api'
 import { useLocale } from '../localization'
 import { Icon } from './Icon'
 import { Dialog } from './Dialog'
-import { EvidenceImage } from './EvidenceImage'
-import { SnapshotBatchReportDialog } from './SnapshotBatchReportDialog'
-import { SnapshotAnalysis } from './SnapshotAnalysis'
 import { BatchLibrary } from './BatchLibrary'
 import { BatchSnapshotGallery } from './BatchSnapshotGallery'
 import { reportCameraName } from '../reportShops'
@@ -67,8 +64,8 @@ export function InspectionProgress({ run, manual, onViewReport, onStop, stopBusy
   </div>
 }
 
-export function InspectionReports({ onSelect, onSchedules, initialBatch, initialTab = 'snapshots' }: {
-  onSelect: (record: RecognitionRecord) => void; onSchedules: () => void; initialBatch?: string; initialTab?: 'snapshots' | 'capture' | 'analysis'
+export function InspectionReports({ onSelect, onSchedules, initialBatch }: {
+  onSelect: (record: RecognitionRecord) => void; onSchedules: () => void; initialBatch?: string
 }) {
   const { t, formatDate, errorMessage } = useLocale()
   const [runs, setRuns] = useState<InspectionRun[]>([])
@@ -78,8 +75,8 @@ export function InspectionReports({ onSelect, onSchedules, initialBatch, initial
   const [refresh, setRefresh] = useState(0)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<Error | null>(null)
-  const [recordError, setRecordError] = useState(false)
-  const [preview, setPreview] = useState<{ url: string; name: string; filename: string } | null>(null)
+  const [itemsError, setItemsError] = useState<Error | null>(null)
+  const [captureDetails, setCaptureDetails] = useState(false)
   const [starting, setStarting] = useState(false)
   const [startError, setStartError] = useState<Error | null>(null)
   const [stopBusy, setStopBusy] = useState(false)
@@ -91,8 +88,6 @@ export function InspectionReports({ onSelect, onSchedules, initialBatch, initial
   const [exclusionBusy, setExclusionBusy] = useState<string | null>(null)
   const [exclusionError, setExclusionError] = useState<Error | null>(null)
   const [exclusionSaved, setExclusionSaved] = useState(false)
-  const [viewReport, setViewReport] = useState<string | null>(null)
-  const [tab, setTab] = useState<'snapshots' | 'capture' | 'analysis'>(initialTab)
   const run = runs.find(entry => entry.id === selected)
   const itemRevision = run ? `${run.status}:${run.completed}:${run.failed}:${run.skipped}:${run.interrupted}:${run.stopped}:${run.saved}` : ''
 
@@ -122,17 +117,22 @@ export function InspectionReports({ onSelect, onSchedules, initialBatch, initial
   }, [runs, error])
 
   useEffect(() => {
-    if (!selected || tab !== 'capture') return
+    if (!selected || !captureDetails) return
     const controller = new AbortController()
     void fetchInspectionItems(selected, page, controller.signal).then(result => {
-      if (!controller.signal.aborted) setItems(result)
+      if (!controller.signal.aborted) { setItems(result); setItemsError(null) }
     }).catch(cause => {
       if (controller.signal.aborted) return
       console.error('Inspection items failed to load:', cause)
-      setError(cause instanceof Error ? cause : new Error(String(cause)))
+      setItemsError(cause instanceof Error ? cause : new Error(String(cause)))
     })
     return () => controller.abort()
-  }, [selected, page, refresh, itemRevision, tab])
+  }, [selected, page, refresh, itemRevision, captureDetails])
+
+  function selectBatch(id: string) {
+    setSelected(id); setItems(null); setItemsError(null); setPage(1); setCaptureDetails(false)
+    setExclusionError(null); setExclusionSaved(false); setStopError(null); setError(null)
+  }
 
   function reload() {
     setLoading(true); setError(null); setRefresh(value => value + 1)
@@ -144,7 +144,7 @@ export function InspectionReports({ onSelect, onSchedules, initialBatch, initial
       const batch = await startSnapshotBatch(recheckSkipped, captureBrand, captureLimit ? Number(captureLimit) : undefined)
       setRecheckSkipped(false)
       setCaptureLimit('')
-      setRuns(current => [batch, ...current]); setSelected(batch.id); setItems(null); setPage(1); setTab('capture')
+      setRuns(current => [batch, ...current]); selectBatch(batch.id)
       setError(null); setRefresh(value => value + 1)
     } catch (cause) {
       console.error('Snapshot batch failed to start:', cause)
@@ -188,7 +188,7 @@ export function InspectionReports({ onSelect, onSchedules, initialBatch, initial
       <p className="page-description">{t('inspectionReportsDescription')}</p></div>
       <div className="configuration-actions">
         {selected && <button className="button secondary" type="button"
-          onClick={() => { setSelected(''); setItems(null); setPage(1) }}>
+          onClick={() => selectBatch('')}>
           <Icon name="chevron" size={16} style={{ transform: 'rotate(180deg)' }} />{t('batchBackLibrary')}
         </button>}
         <button className="button secondary" onClick={reload} disabled={loading}><Icon name="refresh" size={16} />{t('refresh')}</button>
@@ -211,33 +211,15 @@ export function InspectionReports({ onSelect, onSchedules, initialBatch, initial
       <p className="inspection-storage-reminder">{t('batchStorageReminder')}</p>
     </div>
     {!error && <div hidden={Boolean(selected)}>
-      <BatchLibrary revision={refresh} active={!selected} onOpen={id => {
-        setSelected(id); setTab('snapshots'); setItems(null); setPage(1)
-      }} />
+      <BatchLibrary revision={refresh} active={!selected} onOpen={selectBatch} />
     </div>}
     {run && <div className="batch-detail-heading">
       <h2>{run.schedule_name || t('batchSourceManual')} · {formatDate(run.started_at, true)} · {selected.slice(0, 8)}</h2>
     </div>}
-    {selected && <div className="report-tabs" role="tablist" aria-label={t('reportViews')}>
-      {(['snapshots', 'capture', 'analysis'] as const).map(value => <button key={value} type="button" role="tab"
-        id={`inspection-tab-${value}`} aria-controls={`inspection-panel-${value}`}
-        aria-selected={tab === value} tabIndex={tab === value ? 0 : -1}
-        onClick={() => setTab(value)} onKeyDown={event => {
-          const tabs: Array<typeof tab> = ['snapshots', 'capture', 'analysis']
-          const index = tabs.indexOf(tab)
-          let next: typeof tab
-          if (event.key === 'ArrowLeft') next = tabs[(index + tabs.length - 1) % tabs.length]
-          else if (event.key === 'ArrowRight') next = tabs[(index + 1) % tabs.length]
-          else if (event.key === 'Home') next = tabs[0]
-          else if (event.key === 'End') next = tabs[tabs.length - 1]
-          else return
-          event.preventDefault(); setTab(next); document.getElementById(`inspection-tab-${next}`)?.focus()
-        }}>{t(value === 'snapshots' ? 'batchSnapshots' : value === 'capture' ? 'reportCaptureTab' : 'aiReview')}</button>)}
-    </div>}
     {selected && <section className="records-panel report-selection" aria-label={t('batchRun')}>
     <div className="filter-bar">
       <label>{t('batchRun')} <select value={selected} disabled={!runs.length}
-        onChange={event => { setSelected(event.target.value); setItems(null); setPage(1); setError(null) }}>
+        onChange={event => selectBatch(event.target.value)}>
         {!runs.length && <option value="">{t(loading ? 'loadingTitle' : 'reportChooseRun')}</option>}
         {runs.map(entry => <option key={entry.id} value={entry.id}>
           {`${entry.schedule_name ? `${entry.schedule_name} · ` : ''}${formatDate(entry.started_at, true)} · ${entry.id?.slice(0, 8)}`}
@@ -248,32 +230,25 @@ export function InspectionReports({ onSelect, onSchedules, initialBatch, initial
     </section>}
     {error && <div className="error-message" role="alert">{errorMessage(error)}</div>}
     {stopError && <div className="error-message" role="alert">{errorMessage(stopError)}</div>}
-    {run?.id && tab === 'snapshots' && <div role="tabpanel" id="inspection-panel-snapshots" aria-labelledby="inspection-tab-snapshots">
-      <BatchSnapshotGallery key={run.id} run={{ ...run, id: run.id }} onSelect={onSelect} />
-    </div>}
-    <div role="tabpanel" id="inspection-panel-analysis" aria-labelledby="inspection-tab-analysis" hidden={tab !== 'analysis' || !selected}>
-      {tab === 'analysis' && selected && <SnapshotAnalysis key={selected} run={run} onViewSnapshots={() => setTab('snapshots')} />}
-    </div>
-    <div role="tabpanel" id="inspection-panel-capture" aria-labelledby="inspection-tab-capture" hidden={tab !== 'capture' || !selected}>
+    {selected && !run && !error && <p role="status">{t('loadingTitle')}</p>}
+    {run?.id && <>
+    <section className="records-panel report-capture-panel" aria-label={t('batchCaptureOverview')}>
+      <div className="panel-heading"><h2>{t('batchCaptureOverview')}</h2>
+        <span className="field-hint">{t('reportCounts', {
+          total: run.total, completed: run.completed, failed: run.failed, skipped: run.skipped, interrupted: run.interrupted,
+        })}</span>
+      </div>
+      <InspectionProgress run={run} manual onStop={brand => { void stopCapture(brand) }} stopBusy={stopBusy} />
+    </section>
+    <details className="report-help capture-log" open={captureDetails}
+      onToggle={event => setCaptureDetails(event.currentTarget.open)}>
+      <summary>{t('batchCaptureLog')}</summary>
+    <div className="report-help-content">
+      <p>{t('batchCaptureLogHint')}</p>
     {exclusionError && <div className="error-message" role="alert">{errorMessage(exclusionError)}</div>}
     {exclusionSaved && <p role="status">{t('batchExclusionSaved')}</p>}
-    {recordError && <div className="error-message" role="alert">{t('reportRecordError')}</div>}
-    <details className="report-help"><summary>{t('reportCaptureHelp')}</summary>
-      <div className="report-help-content">
-        <p>{t('batchArchiveHint')}</p><p>{t('batchSkipHint')}</p><p>{t('captureProgressHint')}</p>
-      </div>
-    </details>
-    <section className="records-panel report-capture-panel" aria-label={t('inspectionReports')}>
-      <div className="panel-heading">
-        <h2>{t('reportCaptureTab')}</h2>
-        {run && <span className="field-hint">{t('reportCounts', {
-          total: run.total, completed: run.completed, failed: run.failed, skipped: run.skipped, interrupted: run.interrupted,
-        })}</span>}
-      </div>
-      {run && <InspectionProgress run={run} manual onViewReport={setViewReport}
-        onStop={brand => { void stopCapture(brand) }} stopBusy={stopBusy} />}
-      {!loading && !error && !runs.length && <div className="empty-state">{t('batchEmpty')}</div>}
-      {run && <div className="table-container">
+    {itemsError && <div className="error-message" role="alert">{errorMessage(itemsError)}</div>}
+      <div className="table-container">
         <table><thead><tr><th scope="col">{t('shopCode')}</th><th scope="col">{t('cameraChannel')}</th>
           <th scope="col">{t('result')}</th><th scope="col">{t('captureTime')}</th>
           <th scope="col">{t('reportDetails')}</th><th scope="col">{t('actions')}</th></tr></thead>
@@ -289,35 +264,23 @@ export function InspectionReports({ onSelect, onSchedules, initialBatch, initial
               {item.message && <span className="cell-subtitle">{item.message}</span>}</td><td>
               {item.can_exclude && <button className="text-button" disabled={exclusionBusy !== null || run.status === 'running'}
                 onClick={() => { void toggleExclusion(item) }}>{t(item.excluded ? 'batchEnableChannel' : 'batchSkipChannel')}</button>}
-              {item.has_evidence && <button className="text-button" onClick={() => setPreview({
-                url: `/api/snapshot-batches/${selected}/items/${item.id}/evidence`,
-                name: `${item.shop_code} · ${item.camera_name}`,
-                filename: `snapshot-${item.id}.jpeg`,
-              })}>{t('snapshotPreview')}</button>}
-              {item.has_evidence && <a className="text-button" href={`/api/snapshot-batches/${selected}/items/${item.id}/evidence`}
-                download={`snapshot-${item.id}.jpeg`}>{t('reportEvidence')}</a>}
-              {item.has_record && <button className="text-button" onClick={() => {
-                setRecordError(false)
-                void fetchRecord(item.id).then(onSelect).catch(cause => {
-                  console.error('Inspection record failed to load:', cause); setRecordError(true)
-                })
-              }}>{t('review')}</button>}
             </td>
           </tr>)}</tbody>
         </table>
-        {!items && !error && <div className="empty-state" role="status">{t('loadingTitle')}</div>}
-      </div>}
-      {run && <footer className="table-footer"><span>{items ? t('recordCount', { count: items.total }) : ''}</span>
+        {!items && !itemsError && <div className="empty-state" role="status">{t('loadingTitle')}</div>}
+      </div>
+      <footer className="table-footer"><span>{items ? t('recordCount', { count: items.total }) : ''}</span>
         <div className="pagination">
           <button className="icon-button" disabled={!items || page === 1} aria-label={t('previousPage')}
             onClick={() => { setItems(null); setPage(value => value - 1) }}><Icon name="chevron" size={16} style={{ transform: 'rotate(180deg)' }} /></button>
           <span>{t('pageOf', { page, total: totalPages })}</span>
           <button className="icon-button" disabled={!items || page >= totalPages} aria-label={t('nextPage')}
             onClick={() => { setItems(null); setPage(value => value + 1) }}><Icon name="chevron" size={16} /></button>
-        </div></footer>}
-    </section>
+        </div></footer>
     </div>
-    {viewReport && <SnapshotBatchReportDialog key={viewReport} id={viewReport} onClose={() => setViewReport(null)} />}
+    </details>
+    <BatchSnapshotGallery key={run.id} run={{ ...run, id: run.id }} revision={refresh} onSelect={onSelect} />
+    </>}
     {confirmBatch && <Dialog className="capture-confirmation" title={t('batchCaptureAll')} subtitle={t('batchConfirm')} onClose={() => setConfirmBatch(false)}>
       <form className="dialog-body" id="dialog-description" onSubmit={event => { event.preventDefault(); void captureAll() }}>
         <label>{t('batchBrand')}<select value={captureBrand} onChange={event => {
@@ -338,12 +301,6 @@ export function InspectionReports({ onSelect, onSchedules, initialBatch, initial
           {t('batchRecheckSkipped')}</label>
         <button className="button primary" type="submit">{t('manualCaptureStart')}</button>
       </form>
-    </Dialog>}
-    {preview && <Dialog title={t('snapshotPreview')} subtitle={preview.name} onClose={() => setPreview(null)}>
-      <div className="dialog-body" id="dialog-description">
-        <EvidenceImage src={preview.url} alt={t('evidenceAlt', { camera: preview.name })} zoomable />
-        <a className="text-button" href={preview.url} download={preview.filename}>{t('reportEvidence')}</a>
-      </div>
     </Dialog>}
   </>
 }

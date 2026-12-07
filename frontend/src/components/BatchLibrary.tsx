@@ -43,7 +43,7 @@ function BatchCard({ run, onOpen }: { run: InspectionRun; onOpen: (id: string) =
     {!summary && !error && <p role="status">{t('loadingTitle')}</p>}
     {error && <p className="error-message" role="alert">{errorMessage(error)}{' '}
       <button className="text-button" onClick={() => setRefresh(value => value + 1)}>{t('tryAgain')}</button></p>}
-    <button className="button primary" onClick={() => { if (run.id) onOpen(run.id) }}>{t('batchOpenSnapshots')}</button>
+    <button className="button primary" onClick={() => { if (run.id) onOpen(run.id) }}>{t('batchOpenWorkspace')}</button>
   </article>
 }
 

@@ -10,13 +10,13 @@ import { groupBatchSnapshots } from '../batchBrowsing'
 import { Dialog } from './Dialog'
 import { EvidenceImage } from './EvidenceImage'
 import { ReportShopNotice } from './ReportShopDetails'
-import { TargetedAnalysisDialog } from './TargetedAnalysisDialog'
+import { SnapshotAnalysis } from './SnapshotAnalysis'
 
 const snapshotUrl = (id: string, itemId: string) =>
   `/api/snapshot-batches/${encodeURIComponent(id)}/items/${encodeURIComponent(itemId)}/evidence`
 
-export function BatchSnapshotGallery({ run, onSelect }: {
-  run: InspectionRun & { id: string }; onSelect: (record: RecognitionRecord) => void
+export function BatchSnapshotGallery({ run, onSelect, revision = 0 }: {
+  run: InspectionRun & { id: string }; onSelect: (record: RecognitionRecord) => void; revision?: number
 }) {
   const { t, formatDate, errorMessage } = useLocale()
   const [data, setData] = useState<SnapshotGalleryPage | null>(null)
@@ -33,7 +33,8 @@ export function BatchSnapshotGallery({ run, onSelect }: {
   const [page, setPage] = useState(1)
   const [preview, setPreview] = useState<InspectionItem | null>(null)
   const previewEdge = useRef<'first' | 'last' | null>(null)
-  const [targeted, setTargeted] = useState(false)
+  const [analysisBusy, setAnalysisBusy] = useState(false)
+  const resultsRef = useRef<HTMLElement>(null)
   const shopDetails = useReportShops(true)
   const requestKey = JSON.stringify([run.id, page, search, status])
   const loading = settledKey !== requestKey
@@ -57,7 +58,7 @@ export function BatchSnapshotGallery({ run, onSelect }: {
       })
     }, search ? 250 : 0)
     return () => { controller.abort(); clearTimeout(timer) }
-  }, [run.id, refresh, page, search, status, requestKey])
+  }, [run.id, refresh, revision, page, search, status, requestKey])
 
   useEffect(() => {
     if (loading || reportError || (run.status !== 'running' && !data?.summary.queued && !data?.summary.analyzing)) return
@@ -122,22 +123,24 @@ export function BatchSnapshotGallery({ run, onSelect }: {
       </>}
       {job?.message && <span>{job.message}</span>}
       {job?.retry_at && <span>{t('aiRetryAt', { time: formatDate(job.retry_at, true) })}</span>}
-      {job?.status === 'failed' && <button className="text-button" disabled={retrying !== null || data?.summary.stop_requested}
+      {job?.status === 'failed' && <button className="text-button" disabled={analysisBusy || retrying !== null || data?.summary.stop_requested}
         title={t('aiRetrySnapshotHint')} onClick={() => { void retry(item) }}>{t('aiRetrySnapshot')}</button>}
     </div>
   }
 
-  return <section className="records-panel batch-gallery" aria-label={t('batchSnapshots')}>
+  return <>
+    <SnapshotAnalysis run={run} summary={reportError ? undefined : data?.summary} revision={revision}
+      disabled={retrying !== null || waiting || Boolean(reportError)} onBusyChange={setAnalysisBusy}
+      onChanged={() => setRefresh(value => value + 1)} onFilter={value => {
+        setStatus(value); setSearch(''); setPage(1); setPreview(null); setRecordError(null); setRetryError(null)
+        resultsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+      }} />
+    <section ref={resultsRef} className="records-panel batch-gallery" aria-label={t('batchSnapshots')}>
     <div className="panel-heading"><div><h2>{t('batchSnapshots')}</h2>
       <p className="field-hint">{t('batchSnapshotCounts', {
         shops: data?.shops ?? 0,
         saved: data?.saved ?? run.saved,
       })}</p></div>
-      <div className="configuration-actions">
-        <button className="text-button" onClick={() => setRefresh(value => value + 1)}>{t('refresh')}</button>
-        <button className="button secondary" disabled={run.status === 'running' || !run.saved || data?.summary.stop_requested}
-          onClick={() => setTargeted(true)}>{t('aiTargeted')}</button>
-      </div>
     </div>
     <div className="batch-gallery-body">
       <p className="field-hint">{t('batchGalleryHint')}</p>
@@ -145,10 +148,6 @@ export function BatchSnapshotGallery({ run, onSelect }: {
       {reportError && !loading && <p className="error-message" role="alert">{errorMessage(reportError)}</p>}
       {recordError && <p className="error-message" role="alert">{errorMessage(recordError)}</p>}
       {retryError && <p className="error-message" role="alert">{errorMessage(retryError)}</p>}
-      {data && !reportError && <p className="field-hint">{t('aiCounts', {
-        queued: data.summary.queued, analyzing: data.summary.analyzing, completed: data.summary.completed,
-        failed: data.summary.failed, stopped: data.summary.stopped, flagged: data.summary.flagged,
-      })}</p>}
       <div className="filter-bar batch-gallery-filters">
         <label>{t('aiTargetSearch')}<input type="search" value={search} maxLength={100}
           placeholder={t('aiTargetSearchPlaceholder')} onChange={event => {
@@ -203,7 +202,6 @@ export function BatchSnapshotGallery({ run, onSelect }: {
             {jobs.get(item.id)?.record && <button className="text-button" disabled={reviewBusy}
               onClick={() => { void review(item) }}>{t('review')}</button>}</td></tr>)}</tbody>
       </table></div>)}
-      {Boolean(data?.unsaved) && <UnsavedSnapshots id={run.id} count={data?.unsaved ?? 0} revision={refresh} />}
     </div>
     <footer className="table-footer"><span>{!waiting && t('recordCount', { count: data?.total ?? 0 })}</span>
       <div className="pagination">
@@ -232,52 +230,5 @@ export function BatchSnapshotGallery({ run, onSelect }: {
         </div>
       </div>
     </Dialog>}
-    {targeted && <TargetedAnalysisDialog id={run.id} onClose={() => setTargeted(false)}
-      onQueued={() => { setTargeted(false); setRefresh(value => value + 1) }} />}
-  </section>
-}
-
-function UnsavedSnapshots({ id, count, revision }: { id: string; count: number; revision: number }) {
-  const { t, errorMessage } = useLocale()
-  const [open, setOpen] = useState(false)
-  const [page, setPage] = useState(1)
-  const [data, setData] = useState<SnapshotGalleryPage | null>(null)
-  const [error, setError] = useState<Error | null>(null)
-  const [settledKey, setSettledKey] = useState('')
-  const requestKey = JSON.stringify([id, open, page])
-  const loading = settledKey !== requestKey
-  useEffect(() => {
-    if (!open) return
-    const controller = new AbortController()
-    void fetchSnapshotGallery(id, page, '', '', controller.signal, false).then(result => {
-      if (controller.signal.aborted) return
-      const last = Math.max(1, Math.ceil(result.total / result.page_size))
-      if (page > last) { setPage(last); return }
-      setData(result); setError(null); setSettledKey(requestKey)
-    }).catch(cause => {
-      if (controller.signal.aborted) return
-      console.error('Snapshot capture issues failed to load:', cause)
-      setError(cause instanceof Error ? cause : new Error(String(cause))); setSettledKey(requestKey)
-    })
-    return () => controller.abort()
-  }, [id, open, page, revision, requestKey])
-  const pages = Math.max(1, Math.ceil((data?.total ?? count) / 24))
-  return <details className="report-help batch-unsaved" onToggle={event => setOpen(event.currentTarget.open)}>
-    <summary>{t('batchUnsaved', { count })}</summary>
-    {error && !loading && <p className="error-message" role="alert">{errorMessage(error)}</p>}
-    {loading && <p role="status">{t('loadingTitle')}</p>}
-    {!loading && !error && <div className="table-container"><table><thead><tr><th scope="col">{t('shopCode')}</th>
-      <th scope="col">{t('cameraChannel')}</th><th scope="col">{t('result')}</th><th scope="col">{t('reportDetails')}</th></tr></thead>
-      <tbody>{data?.items.map(item => <tr key={item.id}><td>{item.shop_code}<span className="cell-subtitle">
-        {item.region === 'Hong Kong' || item.region === 'Macau' ? t(regionKeys[item.region]) : item.region}</span></td>
-        <td>{reportCameraName(item.channel, item.camera_name)}
-          {item.recorder_index !== undefined && <span className="cell-subtitle">{t('aiRecorder', { number: item.recorder_index })}</span>}</td>
-        <td>{t(inspectionStatusKeys[item.status] ?? 'runUnknown')}</td><td>{item.message}</td></tr>)}</tbody>
-    </table></div>}
-    <div className="pagination">
-      <button className="text-button" disabled={loading || page === 1} onClick={() => setPage(value => value - 1)}>{t('previousPage')}</button>
-      <span>{t('pageOf', { page, total: pages })}</span>
-      <button className="text-button" disabled={loading || page >= pages} onClick={() => setPage(value => value + 1)}>{t('nextPage')}</button>
-    </div>
-  </details>
+  </section></>
 }

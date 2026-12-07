@@ -69,7 +69,6 @@ export function RecognitionWorkspace({ apiStatus, user, onLogout }: { apiStatus:
   const [view, setView] = useState<keyof typeof viewLabels>('overview')
   const shopDetails = useReportShops(view === 'records' || selected !== null)
   const [reportBatch, setReportBatch] = useState<string | undefined>()
-  const [reportTab, setReportTab] = useState<'snapshots' | 'capture' | 'analysis'>('snapshots')
   const [smallScreen, setSmallScreen] = useState(() => typeof window !== 'undefined' && window.matchMedia('(max-width: 640px)').matches)
   const [sidebarPreference, setSidebarPreference] = useState<boolean | null>(null)
   const sidebarVisible = sidebarPreference ?? !smallScreen
@@ -102,9 +101,8 @@ export function RecognitionWorkspace({ apiStatus, user, onLogout }: { apiStatus:
     return () => { controller.abort(); clearTimeout(timer) }
   }, [])
 
-  function openReports(batch?: string, tab: 'snapshots' | 'capture' | 'analysis' = 'snapshots') {
+  function openReports(batch?: string) {
     setReportBatch(batch)
-    setReportTab(tab)
     setView('reports')
   }
 
@@ -210,7 +208,7 @@ export function RecognitionWorkspace({ apiStatus, user, onLogout }: { apiStatus:
         ] as const).filter(([item]) => (item !== 'rules' && item !== 'users' && item !== 'vision') || user.is_superuser).map(([item, icon]) => <a key={item} className={`nav-item${view === item ? ' active' : ''}`} href="#main-content"
           aria-current={view === item ? 'page' : undefined} title={t(viewLabels[item])}
           onClick={() => {
-            if (item === 'reports') { setReportBatch(undefined); setReportTab('snapshots') }
+            if (item === 'reports') setReportBatch(undefined)
             setView(item)
             if (smallScreen) setSidebarPreference(false)
           }}>
@@ -271,18 +269,18 @@ export function RecognitionWorkspace({ apiStatus, user, onLogout }: { apiStatus:
         <PageErrorBoundary key={view} message={t('pageLoadError')} reloadLabel={t('reloadApp')}>
         <Suspense fallback={<div className="empty-state" role="status"><span className="spinner large" /><p>{t('loadingTitle')}</p></div>}>
         {view === 'overview' ? <MonitoringOverview onSchedules={() => setView('worker')} onReports={openReports}
-          onManualCapture={() => openReports(undefined, 'capture')}
+          onManualCapture={() => openReports()}
           onCameras={() => setView('configuration')} onRecords={() => setView('records')}
           onOpenBoard={() => setView('compare')} /> :
-          view === 'compare' ? <ComparisonBoard onOpenReports={batch => openReports(batch, 'capture')} onOpenRecord={() => {}} /> :
+          view === 'compare' ? <ComparisonBoard onOpenReports={openReports} onOpenRecord={() => {}} /> :
           view === 'storage' ? <StorageManagement user={user} onReports={() => openReports()} onRecords={() => setView('records')} /> :
           view === 'rules' && user.is_superuser ? <CheckingRules /> :
           view === 'vision' && user.is_superuser ? <VisionConfiguration /> :
           view === 'users' && user.is_superuser ? <UserManagement currentUsername={user.username} /> :
           view === 'configuration' ? <CameraConfiguration /> :
-          view === 'channels' ? <ChannelManagement onOpenBatch={id => openReports(id, 'capture')} /> :
-          view === 'reports' ? <InspectionReports onSelect={setSelected} onSchedules={() => setView('worker')} initialBatch={reportBatch} initialTab={reportTab} /> :
-          view === 'worker' ? <SnapshotWorker onOpenReports={batch => openReports(batch, 'capture')} /> : <>
+          view === 'channels' ? <ChannelManagement onOpenBatch={openReports} /> :
+          view === 'reports' ? <InspectionReports onSelect={setSelected} onSchedules={() => setView('worker')} initialBatch={reportBatch} /> :
+          view === 'worker' ? <SnapshotWorker onOpenReports={openReports} /> : <>
         <div className="page-heading">
           <div><p className="eyebrow">{t('qualityAssurance')}</p><h1>{t('recognitionRecords')}</h1>
             <p className="page-description">{t('pageDescription')}</p>

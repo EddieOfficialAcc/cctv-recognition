@@ -278,13 +278,23 @@ test('AI review progress, localization, queue API contracts and strict response 
       assert.match(progress, /<dd>6<\/dd>/)
       assert.match(progress, /<dd>2<\/dd>/)
       const controls = renderToStaticMarkup(React.createElement(Provider, null,
-        React.createElement(SnapshotAnalysis, { onSelect() {} })))
+        React.createElement(SnapshotAnalysis, { onChanged() {}, onFilter() {}, onBusyChange() {} })))
       assert.ok(controls.includes(heading))
       assert.ok(controls.includes(auto))
       assert.match(controls, /SNAPSHOT_ANALYSIS_CONCURRENCY/)
       assert.match(controls, /<details class="report-help analysis-automation">/)
       assert.match(controls, /aria-describedby="analysis-auto-hint"/)
       assert.doesNotMatch(controls, /<details[^>]*\sopen/)
+      const batchControls = renderToStaticMarkup(React.createElement(Provider, null,
+        React.createElement(SnapshotAnalysis, {
+          run: { id: 'batch', status: 'completed', saved: 20 }, summary,
+          onChanged() {}, onFilter() {}, onBusyChange() {},
+        })))
+      assert.match(batchControls, /<progress max="20" value="8"/)
+      assert.equal((batchControls.match(/class="analysis-filter"/g) ?? []).length, 6)
+      const retryLabels = { en: 'Retry failed analyses', 'zh-Hant': '重試失敗的分析', 'zh-Hans': '重试失败的分析' }
+      assert.ok(batchControls.includes(retryLabels[language]))
+      assert.doesNotMatch(batchControls, /role="tab"|role="tabpanel"/)
     }
     const settings = { auto_analyze: false, configured: true, worker_enabled: true, worker_online: true, concurrency: 2 }
     const body = { summary, total: 20, page: 1, page_size: 20, items: [
@@ -351,7 +361,7 @@ test('AI review progress, localization, queue API contracts and strict response 
   }
 })
 
-test('inspection reports keeps the batch library and detail navigation in all locales', async () => {
+test('inspection reports keeps batch navigation without separate detail tabs in all locales', async () => {
   const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom' })
   const oldStorage = globalThis.localStorage
   const oldFetch = globalThis.fetch
@@ -369,15 +379,12 @@ test('inspection reports keeps the batch library and detail navigation in all lo
         return React.createElement(LocaleContext.Provider, { value: useLanguageState() }, children)
       }
       const html = renderToStaticMarkup(React.createElement(Provider, null,
-        React.createElement(InspectionReports, { onSelect() {}, onSchedules() {}, initialBatch: 'test-batch', initialTab: 'capture' })))
+        React.createElement(InspectionReports, { onSelect() {}, onSchedules() {}, initialBatch: 'test-batch' })))
       assert.ok(html.includes(capture))
       const oldRunTypeLabels = { en: 'Run type', 'zh-Hant': '執行類型', 'zh-Hans': '运行类型' }
       assert.ok(!html.includes(oldRunTypeLabels[language]))
       assert.match(html, /camera-snapshots\/batches/)
-      assert.match(html, /role="tablist"/)
-      assert.ok(html.indexOf('id="inspection-tab-capture"') < html.indexOf('id="inspection-tab-analysis"'))
-      assert.match(html, /id="inspection-tab-capture"[^>]*aria-selected="true"/)
-      assert.match(html, /id="inspection-tab-analysis"[^>]*aria-selected="false"/)
+      assert.doesNotMatch(html, /role="tablist"|role="tabpanel"|inspection-tab-/)
       assert.doesNotMatch(html, /type="checkbox"/)
       const defaultView = renderToStaticMarkup(React.createElement(Provider, null,
         React.createElement(InspectionReports, { onSelect() {}, onSchedules() {} })))
@@ -386,20 +393,13 @@ test('inspection reports keeps the batch library and detail navigation in all lo
       assert.doesNotMatch(defaultView, /role="tablist"/)
       const detailView = renderToStaticMarkup(React.createElement(Provider, null,
         React.createElement(InspectionReports, { onSelect() {}, onSchedules() {}, initialBatch: 'test-batch' })))
-      assert.match(detailView, /id="inspection-tab-snapshots"[^>]*aria-selected="true"/)
-      assert.match(detailView, /id="inspection-tab-analysis"[^>]*aria-selected="false"/)
+      assert.doesNotMatch(detailView, /role="tablist"|role="tabpanel"|inspection-tab-/)
       assert.ok(!defaultView.includes(oldRunTypeLabels[language]))
       assert.doesNotMatch(defaultView, /class="records-panel report-selection"/)
       const backLabels = { en: 'Back to batches', 'zh-Hant': '返回批次列表', 'zh-Hans': '返回批次列表' }
-      for (const initialTab of ['snapshots', 'capture', 'analysis']) {
-        const batchView = renderToStaticMarkup(React.createElement(Provider, null,
-          React.createElement(InspectionReports, {
-            onSelect() {}, onSchedules() {}, initialBatch: 'test-batch', initialTab,
-          })))
-        const heading = batchView.slice(0, batchView.indexOf('<section'))
-        assert.match(heading, /<button class="button secondary" type="button">/)
-        assert.ok(heading.includes(backLabels[language]), 'batch navigation is available in the page heading on every tab')
-      }
+      const heading = detailView.slice(0, detailView.indexOf('<section'))
+      assert.match(heading, /<button class="button secondary" type="button">/)
+      assert.ok(heading.includes(backLabels[language]), 'batch navigation remains available in the unified view')
       assert.ok(!defaultView.includes(backLabels[language]))
       assert.ok(defaultView.includes(capture), 'manual capture is available on the default view')
       assert.ok(defaultView.includes(schedule))

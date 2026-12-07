@@ -48,25 +48,29 @@ start a manual capture of configured Dahua and Hikvision cameras or review captu
 AI progress. An unlimited manual capture follows the separate automatic analysis setting;
 starting it does not necessarily start AI review.
 After confirming a manual capture, the center shows a preparation status until
-the camera list and batch are ready, then opens capture progress. Recorder HTTP
+the camera list and batch are ready, then opens the unified batch workspace. Recorder HTTP
 clients are initialized only when their first capture starts, not for the entire
 camera list before returning the batch.
 The center opens on a **Batch library**, combining manual captures and current
 scheduled checks, newest first. Filter by capture source, schedule, capture status
 and Hong Kong date range; each scheduled occurrence remains a separate batch.
 Batch cards show saved images, capture failures and AI progress.
-Open **View snapshots** for a paginated, shop-grouped thumbnail gallery, including
+Choose **Open batch** for a paginated, shop-grouped thumbnail gallery, including
 images not yet queued for AI. Search by shop code, current shop name, camera,
 channel or recorder; filter by AI status or flagged findings.
 Switch to a table or open an image to browse previous/next snapshots across the
 filtered batch, download evidence or review its recognition record.
-Channels without saved images remain visible in a separate capture-issues section.
-Capture details and AI controls remain available for each batch.
+Capture progress, AI queue controls and snapshots appear together without detail tabs.
+AI status counts filter the gallery; batch retry and per-image retry refresh the same
+queue summary and results. Targeted analysis has one entry point in the AI controls.
+The collapsible **Capture log & channel settings** retains capture failures,
+coverage details and channel exclusion controls, without duplicating snapshot
+previews or recognition actions. Capture and AI reports remain downloadable.
 The batch library and snapshot gallery filter and paginate on the server
 (six batches or 24 snapshots per page). The library can browse beyond the
 latest 100 batches; the compact recent-batch selectors still show the latest 100,
 plus the currently opened batch. Gallery previews can cross page boundaries.
-Capture issues are also paginated and load only when expanded.
+The capture log is also paginated and loads only when expanded.
 
 Snapshot browsing metadata, AI jobs, schedules and shared settings use the
 configured SQL Server application database. The running application does not
@@ -168,8 +172,8 @@ AI review of future unlimited manual batches; limited captures and scheduled rev
 single-camera capture in **Camera configuration** is archived separately and
 can also be downloaded in the browser.
 
-For a completed or interrupted capture batch, **Inspection center → Snapshot
-AI review → Select snapshots for AI review** searches its saved images by shop
+For a completed or interrupted capture batch, **Inspection center → open a batch →
+Select snapshots for AI review** searches its saved images by shop
 code, current shop name, camera name, channel, or batch recorder number. Select
 individual images or all matching images, then queue them for review; the
 cameras are not recaptured. Shop names come from current configuration, while
