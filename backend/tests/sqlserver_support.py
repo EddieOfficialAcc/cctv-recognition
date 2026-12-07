@@ -14,6 +14,7 @@ class SqlServerArchiveTestCase(unittest.TestCase):
                 "snapshot_comparisons", "snapshot_captures", "snapshot_stopped_sources", "snapshot_capture_stops",
                 "review_occurrences", "review_schedules", "review_seed", "checking_rules", "vision_config",
                 "channel_exclusions", "channel_observations", "channel_imports", "archive_migrations",
+                "recognition_records",
             ):
                 db.execute(f"DELETE FROM dbo.{table}")
             db.execute("UPDATE dbo.snapshot_catalog_state SET imported=0 WHERE id=1")

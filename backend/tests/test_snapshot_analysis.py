@@ -501,7 +501,7 @@ class SnapshotAnalysisTest(SqlServerArchiveTestCase):
         app.dependency_overrides[require_user] = lambda: "operator"
         self.addCleanup(app.dependency_overrides.pop, require_user, None)
         with patch("app.recognition.RecorderSettings", return_value=settings), patch(
-            "app.recognition.repository.delete_records", side_effect=pyodbc.Error("unavailable"),
+            "app.snapshot_cleanup._delete_sql", side_effect=pyodbc.Error("unavailable"),
         ), patch(
             "app.snapshot_batches._acquire_lock", return_value=MagicMock(),
         ), TestClient(app) as client:
@@ -557,8 +557,7 @@ class SnapshotAnalysisTest(SqlServerArchiveTestCase):
         self.addCleanup(worker.join, 5)
         self.addCleanup(release.set)
         self.assertTrue(entered.wait(5))
-        with patch("app.snapshot_analysis.repository.delete_records", return_value=0):
-            self.queue.delete_records()
+        self.queue.delete_records()
         self.queue.enqueue(self.source, item_id, path, "001", "Hong Kong", 1, self.captured,
                            recorder_key="ab" * 32)
         release.set()
@@ -602,7 +601,8 @@ class SnapshotAnalysisTest(SqlServerArchiveTestCase):
         def delete():
             self.queue.delete_records()
             deleted.set()
-        with patch("app.snapshot_analysis.repository.delete_records", return_value=1) as remove:
+        from app.snapshot_cleanup import _delete_sql
+        with patch("app.snapshot_cleanup._delete_sql", wraps=_delete_sql) as remove:
             deleting = Thread(target=delete)
             deleting.start()
             try:

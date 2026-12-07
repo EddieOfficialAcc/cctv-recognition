@@ -1,7 +1,61 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { fetchStorageCapacity, fetchStorageHistory, fetchStorageStatus } from '../src/api.ts'
+import { deleteCleanupBatch, fetchCleanupBatches, fetchStorageCapacity, fetchStorageHistory, fetchStorageStatus } from '../src/api.ts'
 import { storagePlot } from '../src/storageChart.ts'
+import React from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { createServer } from 'vite'
+
+test('batch cleanup API validates metadata and reports active captures', async () => {
+  const oldFetch = globalThis.fetch
+  const batch = { id: 'batch', run_date: '2026-12-01', status: 'completed', started_at: null, finished_at: null,
+    total: 1, completed: 1, failed: 0, skipped: 0, interrupted: 0, saved: 1, size_bytes: 20 }
+  const calls = []
+  try {
+    globalThis.fetch = async (url, options) => {
+      calls.push({ url, options })
+      return Response.json(options?.method === 'DELETE' ? { deleted: 1 } :
+        { items: [batch], page: 1, page_size: 20, total: 1 })
+    }
+    const result = await fetchCleanupBatches(1, new AbortController().signal)
+    assert.deepEqual(result.items, [batch])
+    await deleteCleanupBatch('batch')
+    assert.equal(calls[0].url, '/api/storage/batches?page=1&page_size=20')
+    assert.equal(calls[1].url, '/api/storage/batches/batch')
+    assert.equal(calls[1].options.method, 'DELETE')
+    globalThis.fetch = async () => Response.json({
+      detail: 'Stop or finish the active capture before deleting all records.',
+    }, { status: 409 })
+    await assert.rejects(deleteCleanupBatch('batch'), { code: 'deleteCaptureActive' })
+    globalThis.fetch = async () => Response.json({ items: [{ ...batch, size_bytes: -1 }], page: 1, page_size: 20, total: 1 })
+    await assert.rejects(fetchCleanupBatches(1, new AbortController().signal), { code: 'responseError' })
+  } finally { globalThis.fetch = oldFetch }
+})
+
+test('cleanup controls are visible only to superusers in each locale', async () => {
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom' })
+  const oldStorage = globalThis.localStorage
+  try {
+    const { StorageManagement } = await server.ssrLoadModule('/src/components/StorageManagement.tsx')
+    const { LocaleContext, useLanguageState } = await server.ssrLoadModule('/src/localization.ts')
+    for (const [language, heading] of [
+      ['en', 'Cleanup and batch management'], ['zh-Hant', '清理及批次管理'], ['zh-Hans', '清理及批次管理'],
+    ]) {
+      globalThis.localStorage = { getItem: () => language }
+      function Provider({ children }) {
+        return React.createElement(LocaleContext.Provider, { value: useLanguageState() }, children)
+      }
+      const render = is_superuser => renderToStaticMarkup(React.createElement(Provider, null,
+        React.createElement(StorageManagement, { user: { username: 'test', is_superuser }, onReports() {}, onRecords() {} })))
+      assert.ok(render(true).includes(heading))
+      assert.ok(!render(false).includes(heading))
+    }
+  } finally {
+    if (oldStorage === undefined) delete globalThis.localStorage
+    else globalThis.localStorage = oldStorage
+    await server.close()
+  }
+})
 
 test('storage API validates capacity and archive responses', async () => {
   const oldFetch = globalThis.fetch

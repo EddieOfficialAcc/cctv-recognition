@@ -196,6 +196,22 @@ class SqlQueueCatalogTest(unittest.TestCase):
         self.assertEqual(parameters[-2:], (24, 24))
         self.assertEqual(self.db.execute.call_args.args[1], (f"batch:{identifier}", item["id"]))
 
+    def test_gallery_returns_failure_and_retry_details(self):
+        catalog = SnapshotCatalog(self.root)
+        identifier = uuid4()
+        item = dict(id=str(uuid4()), recorder_index=1, shop_code="001", channel=1,
+                    camera_name="Entrance", region="Hong Kong", status="completed",
+                    coverage_method="snapshot", message="", captured_at=None,
+                    has_evidence=True, has_record=False)
+        self.db.execute.side_effect = [
+            result(total=1), result(item=json.dumps(item), id=item["id"]),
+            result(id=item["id"], status="failed", result=None, message="Model unavailable", available=100.0),
+        ]
+        with patch.object(catalog, "batch", return_value={"saved": 1, "total": 1, "shops": 1}):
+            page = catalog.gallery(identifier, 1, 24)
+        self.assertEqual(page["jobs"][0]["message"], "Model unavailable")
+        self.assertEqual(page["jobs"][0]["retry_at"], datetime.fromtimestamp(100, timezone.utc))
+
     def test_catalog_evidence_supports_windows_paths_without_escaping_archive(self):
         catalog = SnapshotCatalog(self.root)
         path = self.root / "batches" / "sample" / "channel-001.jpeg"

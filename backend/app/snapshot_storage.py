@@ -7,7 +7,6 @@ import shutil
 import stat
 from tempfile import NamedTemporaryFile
 from typing import Literal
-from uuid import UUID
 
 from PIL import Image, UnidentifiedImageError
 from pydantic import BaseModel, Field
@@ -127,19 +126,6 @@ def storage_status(root: Path) -> StorageStatus:
         archive_bytes=sum(sizes.values()), batch_bytes=sizes["batches"], manual_bytes=sizes["manual"],
         other_bytes=sizes["other"], file_count=count, snapshot_count=snapshots,
     )
-
-
-def delete_batch_archives(root: Path) -> None:
-    directory = root / "batches"
-    if not directory.exists():
-        return
-    for batch in directory.iterdir():
-        try:
-            batch_id = UUID(batch.name)
-        except ValueError:
-            continue
-        if batch.name == str(batch_id) and batch.is_dir():
-            shutil.rmtree(batch)
 
 
 def snapshot_thumbnail(path: Path) -> Path:

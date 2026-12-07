@@ -23,7 +23,7 @@ logger = logging.getLogger(__name__)
 def database_errors():
     try:
         yield
-    except (pyodbc.Error, ValidationError, QueueError) as error:
+    except (pyodbc.Error, ValidationError, QueueError, OSError) as error:
         logger.error("Recognition database operation failed (%s).", type(error).__name__)
         raise HTTPException(
             status_code=503,
@@ -43,8 +43,9 @@ def recognition_list(
     search: Annotated[str, Query(max_length=100)] = "",
     outcome: Literal["flagged", "needs_review"] | None = None,
     region: Region | None = None,
+    latest_only: bool = False,
 ) -> RecognitionPage:
-    return repository.list_records(page, page_size, search.strip(), outcome, region)
+    return repository.list_records(page, page_size, search.strip(), outcome, region, latest_only)
 
 
 @router.delete("", dependencies=[Depends(require_superuser)])

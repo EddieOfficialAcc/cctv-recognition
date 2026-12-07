@@ -55,6 +55,8 @@ class RecognitionRecord(BaseModel):
     analyzer_version: str
     checks: list[RecognitionCheck]
     verification: VerificationEvidence | None = None
+    batch_id: UUID | None = None
+    schedule_name: str | None = None
 
 
 class RecognitionSummary(BaseModel):

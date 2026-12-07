@@ -100,27 +100,17 @@ The former date-based daily-run view has been removed; older daily runs are not
 shown in the batch library, and the legacy run and item listing endpoints have
 been removed. Their existing data, evidence and AI review APIs remain available.
 Links from schedule history open capture progress.
-The capture report and AI results link each camera channel to its saved snapshot.
-They show shop name and company from the current camera configuration, not
-historical values; missing or conflicting details are left blank.
-Use quick search in either report to filter by shop name or an exact channel
-number, together with the result filter. Numeric searches match channel numbers;
-shop-name searches use the current shop details.
-**Recognition records** provides searchable AI findings and evidence.
-Only superusers can permanently delete individual records
-or all records after confirmation; delete all ignores active filters.
-Deletion also removes stored recognition evidence, checks, corresponding
-AI results and comparison evidence. Delete all also
-clears queued, in-progress, failed and previously orphaned AI results, even if
-no recognition records remain; in-flight model requests cannot be recalled,
-but their results are discarded. Delete all also removes all capture batches
-and their saved snapshots from Inspection center, including capture-only batches
-with no recognition results. Stop or finish any active capture before deleting
-all records. Individual record deletion retains its capture archive. New
-captures can create new results. The SQL
-records, queue state and filesystem archives are updated separately; if a deletion is interrupted
-or reports a storage error, retry it. Delete all can also clear orphaned results
-when no recognition records remain. One vision API request analyzes the
+The batch gallery shows shop name and company from the current camera
+configuration, not historical values; missing or conflicting details are
+left blank. Search saved snapshots by shop, camera or channel and filter by
+AI status or flagged findings.
+**Recognition records** provides cross-batch AI history, searchable by shop
+code, current unambiguous shop name, camera or filename, with region and outcome
+filters and links back to source batches. The API defaults to all history;
+`latest_only=true` limits it to the most recent record per camera.
+Only superusers can delete an individual record from this view; its batch
+capture archive is retained. Use **Storage management** for batch or all-data
+cleanup. One vision API request analyzes the
 screenshot and optional burst frames. Automation is
 opt-in and is never enabled by visiting the overview. Recorder behavior must
 be verified before enabling capture. The health endpoint checks the API
@@ -188,7 +178,7 @@ queued images are not analyzed again; use **Retry failed analyses** for failed
 jobs. The selection applies to one batch and does not change future schedules.
 Selected IDs are validated against that batch before any are queued.
 
-In **View AI results**, a failed row offers **Retry this AI review**. It requeues
+In **Batch snapshots**, a failed item offers **Retry this AI review**. It requeues
 only that snapshot in the selected report; completed reviews and other failed,
 queued or in-progress snapshots are untouched. The bulk **Retry failed analyses**
 action still retries only failed jobs in that report, never completed ones.
@@ -308,6 +298,16 @@ available space falls to 10% or the reserve, whichever is greater. Set
 thresholds; use the same settings for the optional inspection worker. Restart
 the services after changes. No snapshots or records are automatically deleted
 or moved to external storage.
+
+Superusers can use Storage management to delete an individual batch and its
+linked recognition and comparison results, or all recognition records and
+capture batches. Cleanup is rejected while any manual or scheduled capture is
+active. SQL state is shared between backends, but only the local archive on the
+backend handling the request is removed; other hosts' files require separate
+storage administration. Queued and in-progress AI reviews for deleted data are
+cancelled, although already submitted model requests may still incur charges.
+After cleanup, storage usage and history are refreshed. If local archive removal
+fails after SQL cleanup, retry cleanup to remove the staged archive.
 
 This is a best-effort snapshot write safeguard, not a filesystem quota: other
 processes, concurrent writes, databases, reports and backups can still consume

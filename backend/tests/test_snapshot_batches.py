@@ -328,9 +328,161 @@ class SnapshotBatchesTest(SqlServerArchiveTestCase):
                 response = client.delete("/api/recognitions")
             self.assertEqual(response.status_code, 503)
             self.assertNotIn("private", response.text)
-            self.assertTrue((self.root / "batches" / batch_id).is_dir())
+            self.assertTrue((self.root / "batches" / f".retailvision-cleanup-{batch_id}").is_dir())
             self.assertEqual(client.delete("/api/recognitions").status_code, 200)
             self.assertEqual(client.get("/api/snapshot-batches").json(), [])
+
+    def test_batch_cleanup_removes_only_selected_batch_and_linked_data(self) -> None:
+        reports = [self.catalog_report(1), self.catalog_report(1)]
+        for report in reports:
+            batches._write_report(self.root, report)
+            item = report.items[0]
+            image = batches._evidence_path(self.root, report, item)
+            image.parent.mkdir(parents=True, exist_ok=True)
+            image.write_bytes(self.image)
+            queue = AnalysisQueue(self.root)
+            queue.enqueue(f"batch:{report.id}", item.id, image, item.shop_code, item.region,
+                          item.channel, item.captured_at)
+            queue.register_capture(item.id, image, "a" * 64, item.channel, item.captured_at)
+            with queue.connection() as db:
+                db.execute("INSERT INTO dbo.recognition_records "
+                           "(id,shop_code,camera_name,region,filename,uploaded_at,captured_at,width,height,"
+                           "outcome,analyzer_version,evidence) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                           (str(item.id), item.shop_code, item.camera_name, item.region, "test.jpeg",
+                            report.started_at.replace(tzinfo=None), report.started_at.replace(tzinfo=None),
+                            4, 3, "flagged", "test", b"evidence"))
+                db.execute("INSERT INTO dbo.snapshot_comparisons(job_id,captured_at,evidence) VALUES(?,?,?)",
+                           (str(item.id), None, None))
+                db.execute("INSERT INTO dbo.snapshot_stopped_sources(source) VALUES(?)", (f"batch:{report.id}",))
+                db.execute("INSERT INTO dbo.snapshot_capture_stops(batch_id,brand) VALUES(?,?)", (str(report.id), "DAHAU"))
+                db.execute("INSERT INTO dbo.snapshot_catalog_pending(id) VALUES(?)", (str(report.id),))
+        settings = self.RecorderSettings.return_value
+        with patch("app.storage_api.RecorderSettings", return_value=settings), TestClient(app) as client:
+            listing = client.get("/api/storage/batches")
+            self.assertEqual(listing.status_code, 200)
+            self.assertEqual(len(listing.json()["items"]), 2)
+            self.assertTrue(all(item["size_bytes"] > 0 for item in listing.json()["items"]))
+            response = client.delete(f"/api/storage/batches/{reports[0].id}")
+            self.assertEqual((response.status_code, response.json()), (200, {"deleted": 1}))
+            self.assertEqual(client.delete(f"/api/storage/batches/{reports[0].id}").status_code, 404)
+        with AnalysisQueue(self.root).connection() as db:
+            for table, field in (("snapshot_items", "id"), ("snapshot_jobs", "id"),
+                                 ("snapshot_captures", "id"), ("snapshot_comparisons", "job_id"),
+                                 ("recognition_records", "id")):
+                for index, report in enumerate(reports):
+                    found = db.execute(f"SELECT 1 FROM dbo.{table} WHERE {field}=?",
+                                       (str(report.items[0].id),)).fetchone()
+                    self.assertEqual(found is not None, index == 1, table)
+            for index, report in enumerate(reports):
+                for sql, value in (
+                    ("SELECT 1 FROM dbo.snapshot_stopped_sources WHERE source=?", f"batch:{report.id}"),
+                    ("SELECT 1 FROM dbo.snapshot_capture_stops WHERE batch_id=?", str(report.id)),
+                    ("SELECT 1 FROM dbo.snapshot_catalog_pending WHERE id=?", str(report.id)),
+                ):
+                    self.assertEqual(db.execute(sql, (value,)).fetchone() is not None, index == 1)
+        self.assertFalse((self.root / "batches" / str(reports[0].id)).exists())
+        self.assertTrue((self.root / "batches" / str(reports[1].id)).exists())
+
+    def test_batch_cleanup_rolls_back_archive_when_sql_fails(self) -> None:
+        import pyodbc
+
+        report = self.catalog_report(1)
+        batches._write_report(self.root, report)
+        settings = self.RecorderSettings.return_value
+        with patch("app.storage_api.RecorderSettings", return_value=settings), \
+             patch("app.snapshot_cleanup._delete_sql", side_effect=pyodbc.Error("private")), TestClient(app) as client:
+            response = client.delete(f"/api/storage/batches/{report.id}")
+            self.assertEqual(response.status_code, 503)
+            self.assertNotIn("private", response.text)
+        self.assertTrue((self.root / "batches" / str(report.id) / "report.json").is_file())
+        self.assertFalse((self.root / "batches" / f".retailvision-cleanup-{report.id}").exists())
+        self.assertFalse((self.root / "batches" / f".retailvision-cleanup-{report.id}.journal").exists())
+        self.assertEqual(SnapshotCatalog(self.root).batch(report.id)["id"], str(report.id))
+
+    def test_batch_cleanup_retry_completes_staged_archive_removal(self) -> None:
+        report = self.catalog_report(1)
+        batches._write_report(self.root, report)
+        settings = self.RecorderSettings.return_value
+        with patch("app.storage_api.RecorderSettings", return_value=settings), TestClient(app) as client:
+            with patch("app.snapshot_cleanup.shutil.rmtree", side_effect=PermissionError("private")):
+                self.assertEqual(client.delete(f"/api/storage/batches/{report.id}").status_code, 503)
+            self.assertTrue((self.root / "batches" / f".retailvision-cleanup-{report.id}").is_dir())
+            self.assertEqual(client.delete(f"/api/storage/batches/{report.id}").status_code, 200)
+        self.assertFalse((self.root / "batches" / f".retailvision-cleanup-{report.id}").exists())
+        self.assertFalse((self.root / "batches" / f".retailvision-cleanup-{report.id}.journal").exists())
+
+    def test_cleanup_batch_listing_recovers_crashed_running_batches(self) -> None:
+        report = self.catalog_report(1)
+        report.status = "running"
+        report.items[0].status = "capturing"
+        batches._write_report(self.root, report)
+        settings = self.RecorderSettings.return_value
+        with patch("app.storage_api.RecorderSettings", return_value=settings), TestClient(app) as client:
+            response = client.get("/api/storage/batches")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(SnapshotCatalog(self.root).batch(report.id)["status"], "interrupted")
+
+    def test_batch_cleanup_recovers_crashed_running_batch_without_listing(self) -> None:
+        report = self.catalog_report(1)
+        report.status = "running"
+        report.items[0].status = "capturing"
+        batches._write_report(self.root, report)
+        settings = self.RecorderSettings.return_value
+        with patch("app.storage_api.RecorderSettings", return_value=settings), TestClient(app) as client:
+            response = client.delete(f"/api/storage/batches/{report.id}")
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse((self.root / "batches" / str(report.id)).exists())
+
+    def test_cleanup_rejects_running_occurrences_and_recovers_stale_batches(self) -> None:
+        report = self.catalog_report(1)
+        batches._write_report(self.root, report)
+        queue = AnalysisQueue(self.root)
+        settings = self.RecorderSettings.return_value
+        with queue.connection() as db:
+            db.execute("INSERT INTO dbo.review_occurrences "
+                       "(id,schedule_id,schedule_name,scheduled_at,finished_at,batch_id,status,message,owner) "
+                       "VALUES(?,?,?,?,?,?,?,?,?)",
+                       (str(uuid4()), str(uuid4()), "Weekly", 1, None, str(uuid4()), "running", "", "worker"))
+        with patch("app.storage_api.RecorderSettings", return_value=settings), TestClient(app) as client:
+            listing = client.get("/api/storage/batches")
+            self.assertEqual(listing.status_code, 200)
+            self.assertEqual(SnapshotCatalog(self.root).batch(report.id)["status"], "completed")
+            self.assertEqual(client.delete(f"/api/storage/batches/{report.id}").status_code, 409)
+            with patch("app.recognition.RecorderSettings", return_value=settings):
+                self.assertEqual(client.delete("/api/recognitions").status_code, 409)
+            with queue.connection() as db:
+                db.execute("DELETE FROM dbo.review_occurrences")
+                db.execute("UPDATE dbo.snapshot_batches SET status='running' WHERE id=?", (str(report.id),))
+            self.assertEqual(client.delete(f"/api/storage/batches/{report.id}").status_code, 200)
+        self.assertFalse((self.root / "batches" / str(report.id)).exists())
+
+    def test_recognition_history_and_batch_links_use_full_history_by_default(self) -> None:
+        from app import recognition_repository
+        from tests import isolated_archive_connect
+
+        reports = [self.catalog_report(1), self.catalog_report(1)]
+        for index, report in enumerate(reports):
+            report.schedule_name = "Weekly"
+            batches._write_report(self.root, report)
+            item = report.items[0]
+            captured = datetime(2026, 12, 1 + index, tzinfo=timezone.utc)
+            with AnalysisQueue(self.root).connection() as db:
+                db.execute("INSERT INTO dbo.recognition_records "
+                           "(id,shop_code,camera_name,region,filename,uploaded_at,captured_at,width,height,"
+                           "outcome,analyzer_version,evidence) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                           (str(item.id), item.shop_code, item.camera_name, item.region, "test.jpeg",
+                            captured.replace(tzinfo=None), captured.replace(tzinfo=None), 4, 3,
+                            "flagged" if index == 0 else "needs_review", "test", b"evidence"))
+        with patch("app.recognition_repository.connect", side_effect=isolated_archive_connect), \
+             patch("app.snapshot_batches._matching_snapshot_shops", return_value=[("001", "Hong Kong")]):
+            history = recognition_repository.list_records(1, 20, "Central", None, None)
+            latest = recognition_repository.list_records(1, 20, "", None, None, True)
+            flagged = recognition_repository.list_records(1, 20, "", "flagged", None)
+        self.assertEqual((history.total, history.summary.total), (2, 2))
+        self.assertEqual((history.records[0].batch_id, history.records[0].schedule_name),
+                         (reports[1].id, "Weekly"))
+        self.assertEqual((latest.total, latest.summary.total, latest.records[0].id), (1, 1, reports[1].items[0].id))
+        self.assertEqual((flagged.total, flagged.records[0].id), (1, reports[0].items[0].id))
 
     def test_limited_capture_queues_only_saved_selected_channels(self) -> None:
         key = recorder_key("001", "Hong Kong", Recorder("192.0.2.1:81", "admin", "test-only").base)

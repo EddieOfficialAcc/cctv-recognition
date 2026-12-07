@@ -252,7 +252,7 @@ export function InspectionReports({ onSelect, onSchedules, initialBatch, initial
       <BatchSnapshotGallery key={run.id} run={{ ...run, id: run.id }} onSelect={onSelect} />
     </div>}
     <div role="tabpanel" id="inspection-panel-analysis" aria-labelledby="inspection-tab-analysis" hidden={tab !== 'analysis' || !selected}>
-      {tab === 'analysis' && selected && <SnapshotAnalysis key={selected} run={run} onSelect={onSelect} />}
+      {tab === 'analysis' && selected && <SnapshotAnalysis key={selected} run={run} onViewSnapshots={() => setTab('snapshots')} />}
     </div>
     <div role="tabpanel" id="inspection-panel-capture" aria-labelledby="inspection-tab-capture" hidden={tab !== 'capture' || !selected}>
     {exclusionError && <div className="error-message" role="alert">{errorMessage(exclusionError)}</div>}

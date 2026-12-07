@@ -120,6 +120,8 @@ class GalleryJob(BaseModel):
     id: UUID
     status: AnalysisStatus
     record: RecognitionRecord | None
+    message: str = ""
+    retry_at: datetime | None = None
 
 
 class GalleryPage(ItemPage):
@@ -204,13 +206,9 @@ def _release_lock(connection) -> None:
 
 
 def delete_all_records(root: Path) -> int:
-    connection = _acquire_lock()
-    if connection is None:
-        raise HTTPException(409, "Stop or finish the active capture before deleting all records.")
-    try:
-        return AnalysisQueue(root).delete_records()
-    finally:
-        _release_lock(connection)
+    from app.snapshot_cleanup import delete_batches
+
+    return delete_batches(root)
 
 
 def _recover_interrupted(root: Path) -> None:
@@ -231,7 +229,13 @@ def _refresh_reports(root: Path) -> None:
     connection = _acquire_lock()
     if connection is not None:
         try:
-            _recover_interrupted(root)
+            with AnalysisQueue(root).connection() as db:
+                db.lock("cctv_review_schedules")
+                running_occurrence = db.execute(
+                    "SELECT TOP (1) 1 FROM dbo.review_occurrences WHERE status='running'"
+                ).fetchone()
+            if not running_occurrence:
+                _recover_interrupted(root)
         finally:
             _release_lock(connection)
 

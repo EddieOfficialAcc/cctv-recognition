@@ -1,5 +1,6 @@
 from contextlib import closing
 from datetime import timezone
+import json
 from uuid import UUID, uuid4
 
 import pyodbc
@@ -20,6 +21,17 @@ LATEST_RECORDS = (
     "ORDER BY COALESCE(captured_at, uploaded_at) DESC, uploaded_at DESC, id DESC) AS record_rank "
     "FROM dbo.recognition_records)"
 )
+RECORD_METADATA = (
+    " OUTER APPLY (SELECT COALESCE(i.batch_id, CASE WHEN j.source LIKE 'batch:%' "
+    "THEN LOWER(CONVERT(VARCHAR(36), TRY_CONVERT(UNIQUEIDENTIFIER, SUBSTRING(j.source, 7, 36)))) "
+    "COLLATE Latin1_General_100_BIN2 END) AS batch_id "
+    "FROM (SELECT 1 AS n) x LEFT JOIN dbo.snapshot_items i ON i.id="
+    "LOWER(CONVERT(VARCHAR(36), r.id)) COLLATE Latin1_General_100_BIN2 "
+    "LEFT JOIN dbo.snapshot_jobs j ON j.id="
+    "LOWER(CONVERT(VARCHAR(36), r.id)) COLLATE Latin1_General_100_BIN2) source "
+    "LEFT JOIN dbo.snapshot_batches b ON b.id=source.batch_id"
+)
+RECORD_SELECT = ", ".join(f"r.{field}" for field in FIELD_NAMES) + ", source.batch_id, b.schedule"
 
 
 def recorder_identifier(fingerprint: bytes) -> str:
@@ -61,6 +73,8 @@ def _records(cursor: pyodbc.Cursor, rows: list[pyodbc.Row]) -> list[RecognitionR
     result = []
     for row in rows:
         values = dict(zip(FIELD_NAMES, row))
+        if len(row) > len(FIELD_NAMES):
+            values["batch_id"], values["schedule_name"] = row[len(FIELD_NAMES):len(FIELD_NAMES) + 2]
         for field in ("uploaded_at", "captured_at"):
             if values[field] is not None:
                 values[field] = values[field].replace(tzinfo=timezone.utc)
@@ -101,37 +115,50 @@ def save_record(record: RecognitionRecord, evidence: bytes) -> None:
 
 def list_records(
     page: int, page_size: int, search: str, outcome: str | None,
-    region: str | None,
+    region: str | None, latest_only: bool = False,
 ) -> RecognitionPage:
     clauses, parameters = [], []
     if search:
-        clauses.append("(CHARINDEX(?, shop_code) > 0 OR CHARINDEX(?, camera_name) > 0 "
-                       "OR CHARINDEX(?, filename) > 0)")
+        from app.snapshot_batches import _matching_snapshot_shops
+
+        shops = _matching_snapshot_shops(search)
+        fields = ["CHARINDEX(?, r.shop_code) > 0", "CHARINDEX(?, r.camera_name) > 0",
+                  "CHARINDEX(?, r.filename) > 0"]
         parameters.extend([search] * 3)
+        if shops:
+            fields.append("EXISTS (SELECT 1 FROM OPENJSON(?) s WHERE "
+                          "JSON_VALUE(s.value,'$[0]')=r.shop_code AND JSON_VALUE(s.value,'$[1]')=r.region)")
+            parameters.append(json.dumps(shops))
+        clauses.append("(" + " OR ".join(fields) + ")")
     for column, value in (("outcome", outcome), ("region", region)):
         if value:
-            clauses.append(f"{column} = ?")
+            clauses.append(f"r.{column} = ?")
             parameters.append(value)
-    where = " AND " + " AND ".join(clauses) if clauses else ""
+    clauses.insert(0, "r.record_rank = 1" if latest_only else "1=1")
+    where = " WHERE " + " AND ".join(clauses)
+    source = LATEST_RECORDS + " " if latest_only else ""
+    table = "latest_records" if latest_only else "dbo.recognition_records"
+    scope = " WHERE record_rank = 1" if latest_only else ""
     with closing(connect(DatabaseSettings())) as connection:
         with closing(connection.cursor()) as cursor:
             summary_row = cursor.execute(
-                LATEST_RECORDS +
+                source +
                 " SELECT COUNT(*), COALESCE(SUM(CASE WHEN outcome='flagged' THEN 1 ELSE 0 END),0), "
                 "COALESCE(SUM(CASE WHEN outcome='needs_review' THEN 1 ELSE 0 END),0) "
-                "FROM latest_records WHERE record_rank = 1"
+                f"FROM {table}{scope}"
             ).fetchone()
             summary = RecognitionSummary(
                 total=summary_row[0], flagged=summary_row[1],
                 needs_review=summary_row[2],
             )
             total = cursor.execute(
-                LATEST_RECORDS + " SELECT COUNT(*) FROM latest_records WHERE record_rank = 1" + where,
+                source + f"SELECT COUNT(*) FROM {table} r" + where,
                 *parameters,
             ).fetchone()[0]
             rows = cursor.execute(
-                LATEST_RECORDS + f" SELECT {COLUMNS} FROM latest_records WHERE record_rank = 1{where} "
-                "ORDER BY uploaded_at DESC, id DESC OFFSET ? ROWS FETCH NEXT ? ROWS ONLY",
+                source + f"SELECT {RECORD_SELECT} FROM {table} r" + RECORD_METADATA + where +
+                " ORDER BY COALESCE(r.captured_at, r.uploaded_at) DESC, r.uploaded_at DESC, r.id DESC "
+                "OFFSET ? ROWS FETCH NEXT ? ROWS ONLY",
                 *parameters, (page - 1) * page_size, page_size,
             ).fetchall()
             records = _records(cursor, rows)
@@ -144,7 +171,7 @@ def get_record(record_id: UUID) -> RecognitionRecord | None:
     with closing(connect(DatabaseSettings())) as connection:
         with closing(connection.cursor()) as cursor:
             rows = cursor.execute(
-                f"SELECT {COLUMNS} FROM dbo.recognition_records WHERE id = ?", str(record_id),
+                f"SELECT {RECORD_SELECT} FROM dbo.recognition_records r" + RECORD_METADATA + " WHERE r.id = ?", str(record_id),
             ).fetchall()
             records = _records(cursor, rows)
             return records[0] if records else None

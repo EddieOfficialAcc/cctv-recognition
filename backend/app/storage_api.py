@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from threading import Lock
 from time import monotonic
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
@@ -11,8 +12,11 @@ from starlette.concurrency import run_in_threadpool
 import pyodbc
 from pydantic import ValidationError
 
-from app.auth import require_user
+from app.auth import require_superuser, require_user
 from app.recorder import RecorderSettings
+from app.snapshot_analysis import QueueError
+from app.snapshot_catalog import SnapshotCatalog
+from app.snapshot_cleanup import batch_size, delete_batches
 from app.snapshot_storage import StorageCapacity, StorageStatus, storage_capacity, storage_status
 from app.storage_history import StorageHistory, latest_sample, read_history
 
@@ -21,6 +25,12 @@ router = APIRouter(prefix="/api/storage", tags=["storage"], dependencies=[Depend
 _archive_cache: tuple[Path, float, StorageStatus] | None = None
 _archive_cache_lock = Lock()
 _ARCHIVE_CACHE_SECONDS = 30
+
+
+def invalidate_storage_cache() -> None:
+    global _archive_cache
+    with _archive_cache_lock:
+        _archive_cache = None
 
 
 def current_storage_status(root: Path, refresh: bool = False) -> StorageStatus:
@@ -66,6 +76,32 @@ def get_storage_history(response: Response, hours: int = Query(default=24, ge=1,
     except (OSError, ValidationError, ValueError, pyodbc.Error) as error:
         logger.error("Storage history unavailable (%s). Check archive access and SQL schema.", type(error).__name__)
         raise HTTPException(503, "Storage history unavailable. Check backend logs and database migration.") from None
+
+
+@router.get("/batches", dependencies=[Depends(require_superuser)])
+def list_cleanup_batches(response: Response, page: int = Query(default=1, ge=1),
+                         page_size: int = Query(default=20, ge=1, le=100)) -> dict:
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        root = RecorderSettings().snapshot_dir
+        from app.snapshot_batches import _refresh_reports
+
+        _refresh_reports(root)
+        result = SnapshotCatalog(root).batches(page, page_size)
+        items = [{**item, "size_bytes": batch_size(root, UUID(item["id"]))} for item in result["items"]]
+        return {"items": items, "total": result["total"], "page": page, "page_size": page_size}
+    except (QueueError, OSError, ValueError, ValidationError, pyodbc.Error) as error:
+        logger.error("Cleanup batch listing unavailable (%s).", type(error).__name__)
+        raise HTTPException(503, "Storage status unavailable. Check backend logs and archive access.") from None
+
+
+@router.delete("/batches/{batch_id}", dependencies=[Depends(require_superuser)])
+def delete_cleanup_batch(batch_id: UUID) -> dict[str, int]:
+    try:
+        return {"deleted": delete_batches(RecorderSettings().snapshot_dir, batch_id)}
+    except (QueueError, OSError, ValueError, ValidationError, pyodbc.Error) as error:
+        logger.error("Batch cleanup failed (%s).", type(error).__name__)
+        raise HTTPException(503, "Storage status unavailable. Check backend logs and archive access.") from None
 
 
 async def storage_events(request: Request, root: Path):

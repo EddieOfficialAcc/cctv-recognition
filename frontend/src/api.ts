@@ -48,6 +48,8 @@ export interface RecognitionRecord {
   outcome: Outcome
   analyzer_version: string
   checks: RecognitionCheck[]
+  batch_id?: string | null
+  schedule_name?: string | null
 }
 
 export interface Comparison {
@@ -85,6 +87,18 @@ export interface StorageSample extends StorageStatus {
 
 export interface StorageHistory {
   samples: StorageSample[]
+}
+
+export interface CleanupBatch extends InspectionRun {
+  id: string
+  size_bytes: number
+}
+
+export interface CleanupBatchPage {
+  items: CleanupBatch[]
+  total: number
+  page: number
+  page_size: number
 }
 
 export interface CameraConfiguration {
@@ -182,7 +196,7 @@ export interface BatchLibraryPage {
 }
 
 export interface SnapshotGalleryPage extends InspectionItemPage {
-  jobs: Array<Pick<AnalysisItem, 'id' | 'status' | 'record'>>
+  jobs: Array<Pick<AnalysisItem, 'id' | 'status' | 'record' | 'message' | 'retry_at'>>
   summary: AnalysisSummary
   saved: number
   shops: number
@@ -298,6 +312,8 @@ function isRecord(value: unknown): value is RecognitionRecord {
     (value.region === 'Hong Kong' || value.region === 'Macau') &&
     (value.outcome === 'flagged' || value.outcome === 'needs_review') &&
     (value.captured_at === null || typeof value.captured_at === 'string') &&
+    (value.batch_id === undefined || value.batch_id === null || typeof value.batch_id === 'string') &&
+    (value.schedule_name === undefined || value.schedule_name === null || typeof value.schedule_name === 'string') &&
     typeof value.width === 'number' && typeof value.height === 'number' &&
     isChecks(value.checks)
 }
@@ -454,6 +470,24 @@ export function fetchStorageHistory(signal: AbortSignal, hours = 24) {
       value.samples.every((sample, index, samples) => isStorageStatus(sample) && isObject(sample) && isDate(sample.sampled_at) &&
         (index === 0 || Date.parse(sample.sampled_at) > Date.parse(samples[index - 1].sampled_at))),
     { signal, cache: 'no-store' })
+}
+
+export function fetchCleanupBatches(page: number, signal: AbortSignal) {
+  return request(`/api/storage/batches?page=${page}&page_size=20`,
+    (value): value is CleanupBatchPage => isObject(value) &&
+      ['total', 'page', 'page_size'].every(key => typeof value[key] === 'number' && Number.isInteger(value[key])) &&
+      typeof value.total === 'number' && value.total >= 0 &&
+      typeof value.page === 'number' && value.page >= 1 && typeof value.page_size === 'number' && value.page_size >= 1 &&
+      Array.isArray(value.items) && value.items.every(item => isSnapshotBatch(item) &&
+        isObject(item) && typeof item.size_bytes === 'number' && Number.isSafeInteger(item.size_bytes) && item.size_bytes >= 0),
+    { signal, cache: 'no-store' })
+}
+
+export function deleteCleanupBatch(id: string) {
+  return request(`/api/storage/batches/${encodeURIComponent(id)}`,
+    (value): value is { deleted: number } => isObject(value) &&
+      typeof value.deleted === 'number' && Number.isInteger(value.deleted) && value.deleted >= 0,
+    { method: 'DELETE', headers: { 'X-Requested-With': 'XMLHttpRequest' } })
 }
 
 export function deleteRecords(id?: string) {
@@ -918,6 +952,7 @@ export function fetchSnapshotGallery(id: string, page: number, search: string, s
       isAnalysisSummary(value.summary) && Array.isArray(value.jobs) && value.jobs.every(job =>
         isObject(job) && typeof job.id === 'string' && typeof job.status === 'string' &&
         ['queued', 'analyzing', 'completed', 'failed', 'stopped'].includes(job.status) &&
+        typeof job.message === 'string' && (job.retry_at === null || typeof job.retry_at === 'string') &&
         (job.record === null || isRecord(job.record))),
     { signal, cache: 'no-store' })
 }

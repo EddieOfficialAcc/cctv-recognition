@@ -59,7 +59,7 @@ export function RecognitionWorkspace({ apiStatus, user, onLogout }: { apiStatus:
   const [page, setPage] = useState(1)
   const [refresh, setRefresh] = useState(0)
   const [selected, setSelected] = useState<RecognitionRecord | null>(null)
-  const [deleting, setDeleting] = useState<RecognitionRecord | 'all' | null>(null)
+  const [deleting, setDeleting] = useState<RecognitionRecord | null>(null)
   const [deleteBusy, setDeleteBusy] = useState(false)
   const [deleteError, setDeleteError] = useState<Error | null>(null)
   const [deleteNotice, setDeleteNotice] = useState<number | null>(null)
@@ -175,9 +175,9 @@ export function RecognitionWorkspace({ apiStatus, user, onLogout }: { apiStatus:
     if (!deleting || deleteBusy) return
     setDeleteBusy(true); setDeleteError(null)
     try {
-      const result = await deleteRecords(deleting === 'all' ? undefined : deleting.id)
+      const result = await deleteRecords(deleting.id)
       setDeleting(null); setDeleteNotice(result.deleted)
-      if (deleting === 'all' || selected?.id === deleting.id) setSelected(null)
+      if (selected?.id === deleting.id) setSelected(null)
       reload()
     } catch (cause) {
       console.error('Recognition deletion failed:', cause)
@@ -275,7 +275,7 @@ export function RecognitionWorkspace({ apiStatus, user, onLogout }: { apiStatus:
           onCameras={() => setView('configuration')} onRecords={() => setView('records')}
           onOpenBoard={() => setView('compare')} /> :
           view === 'compare' ? <ComparisonBoard onOpenReports={batch => openReports(batch, 'capture')} onOpenRecord={() => {}} /> :
-          view === 'storage' ? <StorageManagement onReports={() => openReports()} onRecords={() => setView('records')} /> :
+          view === 'storage' ? <StorageManagement user={user} onReports={() => openReports()} onRecords={() => setView('records')} /> :
           view === 'rules' && user.is_superuser ? <CheckingRules /> :
           view === 'vision' && user.is_superuser ? <VisionConfiguration /> :
           view === 'users' && user.is_superuser ? <UserManagement currentUsername={user.username} /> :
@@ -312,9 +312,6 @@ export function RecognitionWorkspace({ apiStatus, user, onLogout }: { apiStatus:
           <div className="panel-heading"><div className="section-heading"><h2 id="records-title">{t('history')}</h2>
             {data && !error && <span className="count-badge">{t('recordCount', { count: data.total.toLocaleString(language) })}</span>}</div>
             <div className="configuration-actions">
-            {user.is_superuser && <button className="button secondary compact danger" disabled={loading || !!error || !data} onClick={() => { setDeleteError(null); setDeleting('all') }}>
-              {t('deleteAllRecords')}
-            </button>}
             <button className="button secondary compact" disabled={loading} onClick={reload}>
               <Icon name="refresh" size={15} />{t('refresh')}
             </button>
@@ -329,6 +326,10 @@ export function RecognitionWorkspace({ apiStatus, user, onLogout }: { apiStatus:
             <label><span className="sr-only">{t('filterRegion')}</span><select value={region} onChange={event => { startLoading(); setRegion(event.target.value); setPage(1) }}>
               <option value="">{t('allRegions')}</option><option value="Hong Kong">{t('hongKong')}</option><option value="Macau">{t('macau')}</option>
             </select></label>
+            <label><span className="sr-only">{t('result')}</span><select value={outcome} onChange={event => { startLoading(); setOutcome(event.target.value); setPage(1) }}>
+              <option value="">{t('allResults')}</option><option value="flagged">{t('issueFlagged')}</option>
+              <option value="needs_review">{t('needsVerification')}</option>
+            </select></label>
             {hasFilters && <button className="text-button" onClick={clearFilters}>{t('reset')}</button>}
           </div>
           <div className="table-container recognition-table" role="region" aria-labelledby="records-title" aria-busy={loading} tabIndex={0}>
@@ -338,7 +339,7 @@ export function RecognitionWorkspace({ apiStatus, user, onLogout }: { apiStatus:
                 <button className="button secondary" onClick={reload}><Icon name="refresh" size={16} />{t('tryAgain')}</button></div> :
                 data?.records.length ? <table>
                   <caption className="sr-only">{t('tableCaption')}</caption>
-                  <thead><tr><th scope="col">{t('cameraEvidence')}</th><th scope="col">{t('shopRegion')}</th><th scope="col">{t('uploadedHkt')}</th>
+                  <thead><tr><th scope="col">{t('cameraEvidence')}</th><th scope="col">{t('shopRegion')}</th><th scope="col">{t('captureTime')}</th>
                     <th scope="col">{t('recognitionChecks')}</th><th scope="col"><span className="sr-only">{t('actions')}</span></th></tr></thead>
                   <tbody>{data.records.map(record => {
                     const camera = cameraLabel(record, t)
@@ -347,7 +348,8 @@ export function RecognitionWorkspace({ apiStatus, user, onLogout }: { apiStatus:
                     <td><div className="camera-cell"><EvidenceImage id={record.id} alt={t('screenshotAlt', { camera })} thumbnail />
                       <div><strong title={camera}>{camera}</strong><span title={record.filename}>{record.filename}</span></div></div></td>
                     <td><strong className="cell-title">{shop}</strong><span className="cell-subtitle">{record.shop_code || t('notProvided')} / {t(regionKeys[record.region])}</span></td>
-                    <td><time className="date-cell" dateTime={record.uploaded_at}>{formatDate(record.uploaded_at)}</time>
+                    <td><time className="date-cell" dateTime={record.captured_at ?? record.uploaded_at}>{formatDate(record.captured_at ?? record.uploaded_at)}</time>
+                      {!record.captured_at && <span className="cell-subtitle">{t('captureTimeFallback')}</span>}
                       <span className="cell-subtitle">{record.width} × {record.height}</span></td>
                     <td><div className="table-checks">{record.checks.map(check =>
                       <span key={check.category} className={`mini-check check-${check.status}`} title={`${t(checkKeys[check.status])}: ${checkExplanation(record, check)}`}>
@@ -356,6 +358,7 @@ export function RecognitionWorkspace({ apiStatus, user, onLogout }: { apiStatus:
                       </span>)}</div></td>
                     <td><div className="record-actions"><button className="row-action" aria-label={t('reviewRecord', { shop: record.shop_code || t('notProvided'), camera })} onClick={() => setSelected(record)}>
                       {t('review')}<Icon name="chevron" size={15} /></button>
+                      {record.batch_id && <button className="row-action" onClick={() => openReports(record.batch_id ?? undefined)}>{t('openSourceBatch')}</button>}
                       {user.is_superuser && <button className="row-action" aria-label={t('deleteRecordLabel', { shop: record.shop_code || t('notProvided'), camera })}
                         onClick={() => { setDeleteError(null); setDeleting(record) }}>{t('deleteRecord')}</button>}</div></td>
                   </tr>})}</tbody>
@@ -381,13 +384,12 @@ export function RecognitionWorkspace({ apiStatus, user, onLogout }: { apiStatus:
         </PageErrorBoundary>
       </main>
     </div>
-    {user.is_superuser && deleting && <Dialog title={t(deleting === 'all' ? 'deleteAllRecords' : 'deleteRecord')}
-      subtitle={deleting === 'all' ? t('recognitionRecords') : `${deleting.shop_code || t('notProvided')} / ${cameraLabel(deleting, t)}`}
+    {user.is_superuser && deleting && <Dialog title={t('deleteRecord')}
+      subtitle={`${deleting.shop_code || t('notProvided')} / ${cameraLabel(deleting, t)}`}
       onClose={() => setDeleting(null)} busy={deleteBusy}>
       <div className="dialog-body" id="dialog-description">
-        <p>{t(deleting === 'all' ? 'deleteAllConfirm' : 'deleteRecordConfirm')}</p>
+        <p>{t('deleteRecordConfirm')}</p>
         <p className="delete-warning">{t('deleteRecordsScope')}</p>
-        {deleting === 'all' && <p className="delete-warning">{t('deleteAllAnalysisScope')}</p>}
         {deleteError && <p className="error-message" role="alert">{errorMessage(deleteError)}</p>}
       </div>
       <footer className="dialog-footer">

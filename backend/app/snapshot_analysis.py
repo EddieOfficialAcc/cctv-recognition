@@ -25,7 +25,6 @@ from app import recognition_repository as repository
 from app.archive_database import ArchiveMigrationRequired, archive_connection, require_archive_migration
 from app.inspection import MAX_UPLOAD_BYTES, InvalidScreenshot, analyze_screenshot, prepare_screenshot
 from app.recognition_models import RecognitionRecord, Region, VerificationEvidence
-from app.snapshot_storage import delete_batch_archives
 from app.storage_history import snapshot_check_finished
 from app.vision_analysis import AnalysisError, RetryableAnalysisError
 
@@ -280,23 +279,16 @@ class AnalysisQueue:
                             time.time(), uuid4().hex))
 
     def delete_records(self, record_id: UUID | None = None) -> int:
+        if record_id is None:
+            from app.snapshot_cleanup import delete_batches
+
+            return delete_batches(self.root)
         with self.connection() as db:
             db.lock("cctv_snapshot_queue")
-            where = " WHERE id=?" if record_id is not None else ""
-            comparison_where = " WHERE job_id=?" if record_id is not None else ""
-            parameters = (str(record_id),) if record_id is not None else ()
-            db.execute("DELETE FROM dbo.snapshot_jobs" + where, parameters)
-            db.execute("DELETE FROM dbo.snapshot_comparisons" + comparison_where, parameters)
-            deleted = repository.delete_records(record_id) if record_id is not None else repository.delete_records()
-            if record_id is None:
-                delete_batch_archives(self.root)
-                db.lock("cctv_snapshot_catalog")
-                db.execute("DELETE FROM dbo.snapshot_items")
-                db.execute("DELETE FROM dbo.snapshot_batches")
-                db.execute("DELETE FROM dbo.snapshot_catalog_pending")
-                db.execute("DELETE FROM dbo.snapshot_captures WHERE path LIKE 'batches/%'")
-                db.execute("DELETE FROM dbo.snapshot_stopped_sources WHERE source LIKE 'batch:%'")
-            return deleted
+            parameters = (str(record_id),)
+            db.execute("DELETE FROM dbo.snapshot_jobs WHERE id=?", parameters)
+            db.execute("DELETE FROM dbo.snapshot_comparisons WHERE job_id=?", parameters)
+            return repository.delete_records(record_id)
 
     def page(self, source: str, page: int = 1, page_size: int = 20,
              status: AnalysisStatus | None = None) -> AnalysisPage:

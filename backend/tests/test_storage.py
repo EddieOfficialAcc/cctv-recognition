@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pyodbc
 from fastapi.testclient import TestClient
 
-from app.auth import require_user
+from app.auth import SessionUser, require_superuser, require_user
 from app.main import app
 from app.recorder import RecorderSettings
 from app.snapshot_storage import SnapshotCapacityError, SnapshotStorageError, save_snapshot, storage_status
@@ -98,6 +98,53 @@ class StorageTest(unittest.TestCase):
                 response = client.get("/api/storage")
                 self.assertEqual(response.status_code, 503)
                 self.assertNotIn("private path", response.text)
+
+    def test_batch_cleanup_endpoints_require_superuser(self) -> None:
+        from uuid import uuid4
+
+        app.dependency_overrides[require_user] = lambda: "operator"
+        self.addCleanup(app.dependency_overrides.pop, require_user, None)
+        batch_id = uuid4()
+        with patch("app.auth.user_profile", return_value=SessionUser(username="operator", is_superuser=False)), \
+             patch("app.storage_api.delete_batches") as delete, TestClient(app) as client:
+            self.assertEqual(client.get("/api/storage/batches").status_code, 403)
+            self.assertEqual(client.delete(f"/api/storage/batches/{batch_id}").status_code, 403)
+            delete.assert_not_called()
+        app.dependency_overrides[require_superuser] = lambda: SessionUser(username="admin", is_superuser=True)
+        self.addCleanup(app.dependency_overrides.pop, require_superuser, None)
+        settings = RecorderSettings(_env_file=None, snapshot_dir=self.root)
+        with patch("app.storage_api.RecorderSettings", return_value=settings), \
+             patch("app.storage_api.delete_batches", return_value=2) as delete, TestClient(app) as client:
+            response = client.delete(f"/api/storage/batches/{batch_id}")
+            self.assertEqual((response.status_code, response.json()), (200, {"deleted": 2}))
+            delete.assert_called_once_with(self.root, batch_id)
+            self.assertEqual(client.delete("/api/storage/batches/not-a-uuid").status_code, 422)
+
+    def test_cleanup_invalidation_forces_a_fresh_archive_scan(self) -> None:
+        from app.storage_api import current_storage_status, invalidate_storage_cache
+
+        image = self.root / "manual" / "image.jpeg"
+        image.parent.mkdir()
+        image.write_bytes(b"old")
+        with patch("app.storage_api._archive_cache", None), patch(
+            "app.snapshot_storage._disk_usage", return_value=Usage(2000, 0, 500),
+        ):
+            self.assertEqual(current_storage_status(self.root).archive_bytes, 3)
+            image.write_bytes(b"longer")
+            invalidate_storage_cache()
+            self.assertEqual(current_storage_status(self.root).archive_bytes, 6)
+
+    def test_cleanup_recovery_ignores_unjournaled_directories(self) -> None:
+        from uuid import uuid4
+        from app.snapshot_cleanup import _recover_staged
+
+        staged = self.root / "batches" / f".retailvision-cleanup-{uuid4()}"
+        staged.mkdir(parents=True)
+        (staged / "unrelated.txt").write_text("keep", encoding="utf-8")
+        db = MagicMock()
+        db.execute.return_value.fetchone.return_value = (1,)
+        _recover_staged(self.root, db)
+        self.assertTrue((staged / "unrelated.txt").is_file())
 
     def test_archive_cache_refresh_expiry_and_live_capacity(self) -> None:
         image = self.root / "manual" / "image.jpeg"

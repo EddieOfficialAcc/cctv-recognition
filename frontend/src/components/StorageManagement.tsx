@@ -1,11 +1,17 @@
 import { useEffect, useState } from 'react'
-import { fetchStorageHistory, fetchStorageStatus, type StorageHistory, type StorageStatus } from '../api'
+import {
+  deleteCleanupBatch, deleteRecords, fetchCleanupBatches, fetchStorageHistory, fetchStorageStatus,
+  inspectionStatusKeys, type CleanupBatch, type CleanupBatchPage, type SessionUser, type StorageHistory, type StorageStatus,
+} from '../api'
 import { useLocale } from '../localization'
 import { formatStorageBytes } from '../storageChart'
 import { Icon } from './Icon'
 import { StorageHistoryChart } from './StorageHistoryChart'
+import { Dialog } from './Dialog'
 
-export function StorageManagement({ onReports, onRecords }: { onReports: () => void; onRecords: () => void }) {
+export function StorageManagement({ user, onReports, onRecords }: {
+  user: SessionUser; onReports: () => void; onRecords: () => void
+}) {
   const { t, language, errorMessage, formatDate } = useLocale()
   const [data, setData] = useState<StorageStatus | null>(null)
   const [loading, setLoading] = useState(true)
@@ -17,6 +23,14 @@ export function StorageManagement({ onReports, onRecords }: { onReports: () => v
   const [historyLoading, setHistoryLoading] = useState(true)
   const [hours, setHours] = useState(24)
   const [eventError, setEventError] = useState(false)
+  const [batches, setBatches] = useState<CleanupBatchPage | null>(null)
+  const [batchPage, setBatchPage] = useState(1)
+  const [batchLoading, setBatchLoading] = useState(true)
+  const [batchError, setBatchError] = useState<Error | null>(null)
+  const [deleting, setDeleting] = useState<CleanupBatch | 'all' | null>(null)
+  const [deleteBusy, setDeleteBusy] = useState(false)
+  const [deleteError, setDeleteError] = useState<Error | null>(null)
+  const [deleteNotice, setDeleteNotice] = useState(false)
 
   useEffect(() => {
     const events = new EventSource('/api/storage/events')
@@ -80,11 +94,41 @@ export function StorageManagement({ onReports, onRecords }: { onReports: () => v
     return () => controller.abort()
   }, [refresh, hours])
 
+  useEffect(() => {
+    if (!user.is_superuser) return
+    const controller = new AbortController()
+    void fetchCleanupBatches(batchPage, controller.signal).then(result => {
+      if (controller.signal.aborted) return
+      const last = Math.max(1, Math.ceil(result.total / result.page_size))
+      if (batchPage > last) { setBatchPage(last); return }
+      setBatches(result); setBatchError(null); setBatchLoading(false)
+    }).catch(cause => {
+      if (controller.signal.aborted) return
+      console.error('Cleanup batch list failed to load:', cause)
+      setBatchError(cause instanceof Error ? cause : new Error(String(cause))); setBatchLoading(false)
+    })
+    return () => controller.abort()
+  }, [user.is_superuser, batchPage, refresh])
+
   const bytes = (value: number) => formatStorageBytes(value, language)
   const statusKey = { healthy: 'storageHealthy', warning: 'storageWarning', critical: 'storageCritical' } as const
   function resetHistory() { setHistory(null); setHistoryLoading(true); setHistoryError(null) }
   function reload() { setLoading(true); setError(null); resetHistory(); setRefresh(value => value + 1) }
 
+  async function confirmDelete() {
+    if (!deleting || deleteBusy) return
+    setDeleteBusy(true); setDeleteError(null)
+    try {
+      if (deleting === 'all') await deleteRecords()
+      else await deleteCleanupBatch(deleting.id)
+      setDeleting(null); setDeleteNotice(true); setBatchLoading(true); reload()
+    } catch (cause) {
+      console.error('Storage cleanup failed:', cause)
+      setDeleteError(cause instanceof Error ? cause : new Error(String(cause)))
+    } finally { setDeleteBusy(false) }
+  }
+
+  const batchPages = Math.max(1, Math.ceil((batches?.total ?? 0) / (batches?.page_size ?? 20)))
   return <>
     <div className="page-heading"><div><p className="eyebrow">{t('operations')}</p>
       <h1>{t('storageManagement')}</h1><p className="page-description">{t('storageDescription')}</p></div>
@@ -146,5 +190,50 @@ export function StorageManagement({ onReports, onRecords }: { onReports: () => v
           </div>
         </section>
       </>}
+    {user.is_superuser && <section className="records-panel" aria-label={t('storageCleanup')}>
+      <div className="panel-heading"><h2>{t('storageCleanup')}</h2>
+        <button className="button secondary compact danger" onClick={() => { setDeleteError(null); setDeleting('all') }}>
+          {t('deleteAllRecordsBatches')}
+        </button>
+      </div>
+      <div className="rules-card-body">
+        <p>{t('storageCleanupHint')}</p>
+        {deleteNotice && <p role="status">{t('storageCleanupSuccess')}</p>}
+        {batchLoading && <p role="status">{t('loadingTitle')}</p>}
+        {batchError && <p className="error-message" role="alert">{errorMessage(batchError)}{' '}
+          <button className="text-button" onClick={() => { setBatchLoading(true); reload() }}>{t('tryAgain')}</button></p>}
+        {!batchLoading && !batchError && batches && <div className="table-container"><table>
+          <thead><tr><th scope="col">{t('batchRun')}</th><th scope="col">{t('scheduleStatus')}</th>
+            <th scope="col">{t('storageSnapshots')}</th><th scope="col">{t('storageBatchSize')}</th><th scope="col">{t('actions')}</th></tr></thead>
+          <tbody>{batches.items.map(batch => <tr key={batch.id}>
+            <td>{batch.schedule_name || t('batchSourceManual')} · {formatDate(batch.started_at, true)}
+              <span className="cell-subtitle">{batch.id}</span></td>
+            <td>{t(inspectionStatusKeys[batch.status] ?? 'runUnknown')}</td><td>{batch.saved.toLocaleString(language)}</td>
+            <td>{bytes(batch.size_bytes)}</td><td><button className="text-button" onClick={() => {
+              setDeleteError(null); setDeleting(batch)
+            }}>{t('storageDeleteBatch')}</button></td>
+          </tr>)}</tbody>
+        </table>{!batches.items.length && <p className="empty-state">{t('batchNoMatches')}</p>}</div>}
+      </div>
+      <footer className="table-footer"><span>{t('batchCount', { count: batches?.total ?? 0 })}</span>
+        <div className="pagination"><button className="text-button" disabled={batchLoading || batchPage <= 1}
+          onClick={() => { setBatchLoading(true); setBatchPage(batchPage - 1) }}>{t('previousPage')}</button>
+          <span>{t('pageOf', { page: batchPage, total: batchPages })}</span>
+          <button className="text-button" disabled={batchLoading || batchPage >= batchPages}
+            onClick={() => { setBatchLoading(true); setBatchPage(batchPage + 1) }}>{t('nextPage')}</button></div>
+      </footer>
+    </section>}
+    {user.is_superuser && deleting && <Dialog title={t(deleting === 'all' ? 'deleteAllRecordsBatches' : 'storageDeleteBatch')}
+      subtitle={deleting === 'all' ? t('storageManagement') : `${deleting.schedule_name || t('batchSourceManual')} · ${deleting.id}`}
+      busy={deleteBusy} onClose={() => setDeleting(null)}>
+      <div className="dialog-body" id="dialog-description">
+        <p>{t(deleting === 'all' ? 'deleteAllConfirm' : 'storageDeleteBatchConfirm')}</p>
+        <p className="delete-warning">{t(deleting === 'all' ? 'deleteAllAnalysisScope' : 'storageDeleteBatchAnalysis')}</p>
+        {deleteError && <p className="error-message" role="alert">{errorMessage(deleteError)}</p>}
+      </div>
+      <footer className="dialog-footer"><button className="button secondary" disabled={deleteBusy} onClick={() => setDeleting(null)}>{t('cancel')}</button>
+        <button className="button primary" disabled={deleteBusy} onClick={() => { void confirmDelete() }}>
+          {t(deleteBusy ? 'deletingRecords' : 'confirmDeleteRecords')}</button></footer>
+    </Dialog>}
   </>
 }

@@ -36,6 +36,11 @@ test('batch library and gallery request bounded server pages and validate galler
     }
     globalThis.fetch = async () => Response.json({ ...gallery, summary: { ...summary, completed: '0' } })
     await assert.rejects(api.fetchSnapshotGallery('batch', 1, '', '', signal), { code: 'responseError' })
+    const failed = { id: 'item', status: 'failed', record: null, message: 'Model unavailable', retry_at: null }
+    globalThis.fetch = async () => Response.json({ ...gallery, jobs: [failed] })
+    assert.deepEqual((await api.fetchSnapshotGallery('batch', 1, '', '', signal)).jobs, [failed])
+    globalThis.fetch = async () => Response.json({ ...gallery, jobs: [{ ...failed, retry_at: 4 }] })
+    await assert.rejects(api.fetchSnapshotGallery('batch', 1, '', '', signal), { code: 'responseError' })
     globalThis.fetch = async () => Response.json({ ...gallery, jobs: [{ id: 'item', status: 'unknown', record: null }] })
     await assert.rejects(api.fetchSnapshotGallery('batch', 1, '', '', signal), { code: 'responseError' })
     globalThis.fetch = async () => Response.json({ detail: 'Snapshot batch storage unavailable.' }, { status: 503 })
@@ -202,7 +207,7 @@ test('automatic schedule page locales and revision-aware API contracts', async (
       assert.doesNotMatch(html, /SCHEDULED_INSPECTION_ENABLED/)
     }
     const input = { name: 'Weekly', enabled: false, cron: '30 9 * * 1', skip_holidays: true }
-    const schedule = { ...input, id: 'schedule', revision: 3, next_run: null }
+    const schedule = { ...input, id: 'schedule', revision: 3, next_run: null, managed: false }
     const dates = ['2026-11-30T01:30:00Z', '2026-12-07T01:30:00Z', '2026-12-14T01:30:00Z']
     const page = { schedules: [schedule], history: [], scheduler_online: false, timezone: 'Asia/Hong_Kong' }
     const calls = []

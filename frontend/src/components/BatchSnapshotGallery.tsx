@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import {
-  analysisStatusKeys, fetchSnapshotGallery, fetchRecord, inspectionStatusKeys,
+  analysisStatusKeys, fetchSnapshotGallery, fetchRecord, inspectionStatusKeys, retryAnalysis,
   outcomeKeys, regionKeys, type InspectionItem,
   type InspectionRun, type RecognitionRecord, type SnapshotGalleryPage,
 } from '../api'
@@ -24,6 +24,8 @@ export function BatchSnapshotGallery({ run, onSelect }: {
   const [reportError, setReportError] = useState<Error | null>(null)
   const [recordError, setRecordError] = useState<Error | null>(null)
   const [reviewBusy, setReviewBusy] = useState(false)
+  const [retrying, setRetrying] = useState<string | null>(null)
+  const [retryError, setRetryError] = useState<Error | null>(null)
   const [refresh, setRefresh] = useState(0)
   const [search, setSearch] = useState('')
   const [status, setStatus] = useState('')
@@ -71,10 +73,15 @@ export function BatchSnapshotGallery({ run, onSelect }: {
   const previewIndex = rows.findIndex(item => item.id === preview?.id)
   const previewPosition = (page - 1) * 24 + previewIndex
 
+  function showPreview(item: InspectionItem) {
+    setPreview(item); setRecordError(null); setRetryError(null)
+  }
+
   function movePreview(direction: -1 | 1) {
     const next = rows[previewIndex + direction]
-    if (next) setPreview(next)
+    if (next) showPreview(next)
     else {
+      setRecordError(null); setRetryError(null)
       previewEdge.current = direction === 1 ? 'first' : 'last'
       setPage(value => value + direction)
     }
@@ -93,6 +100,17 @@ export function BatchSnapshotGallery({ run, onSelect }: {
     } finally { setReviewBusy(false) }
   }
 
+  async function retry(item: InspectionItem) {
+    setRetrying(item.id); setRetryError(null)
+    try {
+      await retryAnalysis(run.id, item.id)
+      setRefresh(value => value + 1)
+    } catch (cause) {
+      console.error('Snapshot AI retry failed:', cause)
+      setRetryError(cause instanceof Error ? cause : new Error(String(cause)))
+    } finally { setRetrying(null) }
+  }
+
   function badges(item: InspectionItem) {
     const job = jobs.get(item.id)
     return <div className="snapshot-badges">
@@ -102,6 +120,10 @@ export function BatchSnapshotGallery({ run, onSelect }: {
       {job?.record && <>
         <span className={`badge ${job.record.outcome}`}>{t(outcomeKeys[job.record.outcome])}</span>
       </>}
+      {job?.message && <span>{job.message}</span>}
+      {job?.retry_at && <span>{t('aiRetryAt', { time: formatDate(job.retry_at, true) })}</span>}
+      {job?.status === 'failed' && <button className="text-button" disabled={retrying !== null || data?.summary.stop_requested}
+        title={t('aiRetrySnapshotHint')} onClick={() => { void retry(item) }}>{t('aiRetrySnapshot')}</button>}
     </div>
   }
 
@@ -122,14 +144,19 @@ export function BatchSnapshotGallery({ run, onSelect }: {
       <ReportShopNotice error={shopDetails.error} retry={shopDetails.retry} />
       {reportError && !loading && <p className="error-message" role="alert">{errorMessage(reportError)}</p>}
       {recordError && <p className="error-message" role="alert">{errorMessage(recordError)}</p>}
+      {retryError && <p className="error-message" role="alert">{errorMessage(retryError)}</p>}
       {data && !reportError && <p className="field-hint">{t('aiCounts', {
         queued: data.summary.queued, analyzing: data.summary.analyzing, completed: data.summary.completed,
         failed: data.summary.failed, stopped: data.summary.stopped, flagged: data.summary.flagged,
       })}</p>}
       <div className="filter-bar batch-gallery-filters">
         <label>{t('aiTargetSearch')}<input type="search" value={search} maxLength={100}
-          placeholder={t('aiTargetSearchPlaceholder')} onChange={event => { setSearch(event.target.value); setPage(1); setPreview(null) }} /></label>
-        <label>{t('result')}<select value={status} onChange={event => { setStatus(event.target.value); setPage(1); setPreview(null) }}>
+          placeholder={t('aiTargetSearchPlaceholder')} onChange={event => {
+            setSearch(event.target.value); setPage(1); setPreview(null); setRecordError(null); setRetryError(null)
+          }} /></label>
+        <label>{t('result')}<select value={status} onChange={event => {
+          setStatus(event.target.value); setPage(1); setPreview(null); setRecordError(null); setRetryError(null)
+        }}>
           <option value="">{t('batchReportAllResults')}</option>
           <option value="flagged">{t('issueFlagged')}</option>
           <option value="not_analyzed">{t('aiNotQueued')}</option>
@@ -151,7 +178,7 @@ export function BatchSnapshotGallery({ run, onSelect }: {
             {first.region === 'Hong Kong' || first.region === 'Macau' ? t(regionKeys[first.region]) : first.region}
             {details?.company && ` · ${details.company}`}</span></h3>
           <div className="snapshot-grid">{group.map(item => <article className="snapshot-card" key={item.id}>
-            <button className="snapshot-image-button" onClick={() => { setPreview(item); setRecordError(null) }}
+            <button className="snapshot-image-button" onClick={() => showPreview(item)}
               aria-label={t('batchPreviewCamera', { shop: item.shop_code, camera: reportCameraName(item.channel, item.camera_name) })}>
               <EvidenceImage thumbnail key={item.id} src={snapshotUrl(run.id, item.id).replace(/evidence$/, 'thumbnail')}
                 alt={t('evidenceAlt', { camera: `${item.shop_code} · ${item.camera_name}` })} />
@@ -172,7 +199,7 @@ export function BatchSnapshotGallery({ run, onSelect }: {
           {item.region === 'Hong Kong' || item.region === 'Macau' ? t(regionKeys[item.region]) : item.region}</span></td>
           <td>{shopDetails.shops.get(shopKey(item.shop_code, item.region))?.name || '—'}</td>
           <td>{reportCameraName(item.channel, item.camera_name)}</td><td>{formatDate(item.captured_at, true)}</td>
-          <td>{badges(item)}</td><td><button className="text-button" onClick={() => setPreview(item)}>{t('snapshotPreview')}</button>
+          <td>{badges(item)}</td><td><button className="text-button" onClick={() => showPreview(item)}>{t('snapshotPreview')}</button>
             {jobs.get(item.id)?.record && <button className="text-button" disabled={reviewBusy}
               onClick={() => { void review(item) }}>{t('review')}</button>}</td></tr>)}</tbody>
       </table></div>)}
@@ -185,13 +212,16 @@ export function BatchSnapshotGallery({ run, onSelect }: {
         <button className="text-button" disabled={waiting || currentPage === totalPages} onClick={() => setPage(currentPage + 1)}>{t('nextPage')}</button>
       </div>
     </footer>
-    {preview && <Dialog wide className="batch-preview" title={t('snapshotPreview')} subtitle={`${preview.shop_code} · ${preview.camera_name}`} onClose={() => { setPreview(null); previewEdge.current = null }}>
+    {preview && <Dialog wide className="batch-preview" title={t('snapshotPreview')} subtitle={`${preview.shop_code} · ${preview.camera_name}`} onClose={() => {
+      setPreview(null); setRecordError(null); setRetryError(null); previewEdge.current = null
+    }}>
       <div className="dialog-body" id="dialog-description">
         <EvidenceImage key={preview.id} src={snapshotUrl(run.id, preview.id)} alt={t('evidenceAlt', { camera: preview.camera_name })} zoomable />
         <p>{formatDate(preview.captured_at, true)} · {preview.region === 'Hong Kong' || preview.region === 'Macau' ?
           t(regionKeys[preview.region]) : preview.region} · {t('aiChannelNumber', { number: preview.channel })}
           {preview.recorder_index !== undefined && ` · ${t('aiRecorder', { number: preview.recorder_index })}`}</p>{badges(preview)}
         {recordError && <p className="error-message" role="alert">{errorMessage(recordError)}</p>}
+        {retryError && <p className="error-message" role="alert">{errorMessage(retryError)}</p>}
         <div className="configuration-actions">
           <button className="button secondary" disabled={waiting || previewIndex < 0 || previewPosition <= 0} onClick={() => movePreview(-1)}>{t('batchPreviousImage')}</button>
           <span>{!waiting && previewIndex >= 0 ? previewPosition + 1 : '—'} / {data?.total ?? 0}</span>

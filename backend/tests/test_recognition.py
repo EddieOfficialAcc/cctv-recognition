@@ -133,21 +133,18 @@ class RecognitionApiTest(unittest.TestCase):
         self.addCleanup(app.dependency_overrides.pop, require_superuser, None)
         record_id = uuid4()
         with patch("app.recognition.AnalysisQueue") as queue, patch(
-            "app.snapshot_batches.AnalysisQueue", queue,
-        ), patch("app.snapshot_batches._acquire_lock", return_value=MagicMock()):
+            "app.recognition.delete_all_records", return_value=3,
+        ) as delete_all:
             delete = queue.return_value.delete_records
-            delete.side_effect = [1, 0, 3]
+            delete.side_effect = [1, 0]
             response = self.client.delete(f"/api/recognitions/{record_id}")
             self.assertEqual((response.status_code, response.json()), (200, {"deleted": 1}))
             self.assertEqual(self.client.delete(f"/api/recognitions/{record_id}").status_code, 404)
             response = self.client.delete("/api/recognitions")
             self.assertEqual((response.status_code, response.json()), (200, {"deleted": 3}))
             self.assertEqual(delete.call_args_list[0].args, (record_id,))
-            self.assertEqual(delete.call_args_list[2].args, ())
-        with patch("app.snapshot_batches.AnalysisQueue") as queue, patch(
-            "app.snapshot_batches._acquire_lock", return_value=MagicMock(),
-        ):
-            queue.return_value.delete_records.side_effect = pyodbc.Error("private")
+            delete_all.assert_called_once()
+        with patch("app.recognition.delete_all_records", side_effect=pyodbc.Error("private")):
             response = self.client.delete("/api/recognitions")
             self.assertEqual(response.status_code, 503)
             self.assertNotIn("private", response.text)
@@ -199,8 +196,16 @@ class RecognitionApiTest(unittest.TestCase):
             response = self.client.get("/api/recognitions?search=TEST&outcome=flagged&region=Hong%20Kong")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json(), page.model_dump(mode="json"))
-        listing.assert_called_once_with(1, 20, "TEST", "flagged", "Hong Kong")
+        listing.assert_called_once_with(1, 20, "TEST", "flagged", "Hong Kong", False)
         self.assertNotIn("unreviewed", response.json()["summary"])
+
+    def test_latest_scope_is_forwarded_and_validated(self) -> None:
+        page = RecognitionPage(records=[], total=0, page=1, page_size=20,
+                               summary=RecognitionSummary(total=0, flagged=0, needs_review=0))
+        with patch("app.recognition.repository.list_records", return_value=page) as listing:
+            self.assertEqual(self.client.get("/api/recognitions?latest_only=true").status_code, 200)
+            listing.assert_called_once_with(1, 20, "", None, None, True)
+            self.assertEqual(self.client.get("/api/recognitions?latest_only=invalid").status_code, 422)
 
     def test_operator_review_endpoints_are_removed(self) -> None:
         record_id = uuid4()
@@ -282,17 +287,48 @@ class RecognitionRepositoryTest(unittest.TestCase):
             [tuple(values)], [(str(record.id), c.category, c.status, c.explanation) for c in record.checks],
         ]
         search = "'; DROP TABLE recognition_records; --"
-        with patch("app.recognition_repository.DatabaseSettings"):
+        with patch("app.recognition_repository.DatabaseSettings"), \
+             patch("app.snapshot_batches._matching_snapshot_shops", return_value=[("001", "Hong Kong")]):
             with patch("app.recognition_repository.connect", return_value=connection):
                 result = repository.list_records(2, 20, search, "flagged", "Hong Kong")
         self.assertEqual(result.records[0], record)
         summary_query = cursor.execute.call_args_list[0]
-        self.assertIn("ROW_NUMBER() OVER (PARTITION BY shop_code, region, camera_name", summary_query.args[0])
-        self.assertIn("ORDER BY COALESCE(captured_at, uploaded_at) DESC", summary_query.args[0])
-        self.assertIn("FROM latest_records WHERE record_rank = 1", summary_query.args[0])
+        self.assertNotIn("ROW_NUMBER()", summary_query.args[0])
+        self.assertIn("FROM dbo.recognition_records", summary_query.args[0])
         count_query = cursor.execute.call_args_list[1]
-        self.assertIn("WHERE record_rank = 1 AND", count_query.args[0])
+        self.assertIn("OPENJSON(?)", count_query.args[0])
         query = cursor.execute.call_args_list[2]
-        self.assertIn("WHERE record_rank = 1 AND", query.args[0])
+        self.assertIn("source.batch_id", query.args[0])
         self.assertNotIn(search, query.args[0])
-        self.assertEqual(query.args[1:], (search, search, search, "flagged", "Hong Kong", 20, 20))
+        self.assertEqual(query.args[1:], (search, search, search, '[["001", "Hong Kong"]]',
+                                          "flagged", "Hong Kong", 20, 20))
+
+    def test_latest_scope_ranks_before_filters(self) -> None:
+        connection = MagicMock()
+        cursor = connection.cursor.return_value
+        cursor.execute.return_value = cursor
+        cursor.fetchone.side_effect = [(0, 0, 0), (0,)]
+        cursor.fetchall.return_value = []
+        with patch("app.recognition_repository.DatabaseSettings"), \
+             patch("app.recognition_repository.connect", return_value=connection):
+            repository.list_records(1, 20, "", "flagged", None, True)
+        for call in cursor.execute.call_args_list:
+            self.assertIn("ROW_NUMBER() OVER", call.args[0])
+            self.assertIn("record_rank = 1", call.args[0])
+
+    def test_record_metadata_identifies_its_batch_and_schedule(self) -> None:
+        connection = MagicMock()
+        cursor = connection.cursor.return_value
+        record, batch = make_record(), uuid4()
+        values = [getattr(record, name) for name in repository.FIELD_NAMES]
+        values[0] = str(record.id)
+        values[5] = record.uploaded_at.replace(tzinfo=None)
+        cursor.execute.return_value = cursor
+        cursor.fetchall.side_effect = [
+            [tuple(values + [str(batch), "Weekly"])],
+            [(str(record.id), c.category, c.status, c.explanation) for c in record.checks],
+        ]
+        with patch("app.recognition_repository.DatabaseSettings"), \
+             patch("app.recognition_repository.connect", return_value=connection):
+            result = repository.get_record(record.id)
+        self.assertEqual((result.batch_id, result.schedule_name), (batch, "Weekly"))

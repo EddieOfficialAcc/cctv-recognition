@@ -1,5 +1,5 @@
 """Indexed SQL Server browsing metadata for the snapshot archive."""
-from datetime import date
+from datetime import date, datetime, timezone
 from contextlib import contextmanager
 import json
 import logging
@@ -210,11 +210,12 @@ class SnapshotCatalog:
             if rows:
                 ids = [row["id"] for row in rows]
                 jobs = db.execute(
-                    f"SELECT id, status, result FROM dbo.snapshot_jobs WHERE source=? AND id IN ({','.join('?' for _ in ids)})",
+                    f"SELECT id, status, result, message, available FROM dbo.snapshot_jobs WHERE source=? AND id IN ({','.join('?' for _ in ids)})",
                     (f"batch:{batch_id}", *ids),
                 ).fetchall()
         return dict(items=[Item.model_validate_json(row["item"]) for row in rows],
-                    jobs=[dict(id=row["id"], status=row["status"],
+                    jobs=[dict(id=row["id"], status=row["status"], message=row["message"],
+                               retry_at=datetime.fromtimestamp(row["available"], timezone.utc) if row["available"] else None,
                                record=json.loads(row["result"]) if row["status"] == "completed" else None)
                           for row in jobs],
                     total=total, page=page, page_size=page_size, saved=batch["saved"],
