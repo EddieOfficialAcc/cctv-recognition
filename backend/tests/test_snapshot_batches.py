@@ -4,6 +4,7 @@ from io import BytesIO
 from pathlib import Path
 import os
 import sys
+import json
 from tempfile import TemporaryDirectory
 from threading import Event
 import unittest
@@ -17,6 +18,7 @@ from PIL import Image
 
 from app import snapshot_batches as batches
 from app import channel_management as channels
+from app.archive_database import ArchiveRow
 from app.auth import SessionUser, require_superuser, require_user
 from app.channel_exclusions import ChannelExclusions, ChannelObservation, recorder_key
 from app.main import app
@@ -64,7 +66,42 @@ class CaptureReviewApiTest(unittest.TestCase):
             mock.start()
         exclusions = patch("app.snapshot_batches.ChannelExclusions")
         self.addCleanup(exclusions.stop)
-        exclusions.start().return_value.get.side_effect = lambda key: {24: "operator"} if key == "recorder-two" else {}
+        self.exclusions = exclusions.start().return_value
+        self.exclusions.get.side_effect = lambda key: {24: "operator"} if key == "recorder-two" else {}
+        self.exclusions.get_many.side_effect = lambda keys: {
+            key: {24: "operator"} for key in keys if key == "recorder-two"
+        }
+
+    def test_capture_page_only_fetches_relevant_exclusions_once(self) -> None:
+        self.report.recorder_keys = {index: f"recorder-{index}" for index in range(1, 201)}
+        with patch("app.snapshot_batches._report_recorder_keys") as resolve:
+            response = self.client.get(f"/api/snapshot-batches/{self.report.id}/items",
+                                       params={"status": "skipped"})
+        resolve.assert_not_called()
+        self.assertEqual(response.status_code, 200)
+        self.exclusions.get_many.assert_called_once_with({"recorder-2"})
+        self.exclusions.get.assert_not_called()
+
+    def test_empty_capture_page_does_not_read_exclusions(self) -> None:
+        response = self.client.get(f"/api/snapshot-batches/{self.report.id}/items",
+                                   params={"status": "skipped", "brand": "DAHAU"})
+        self.assertEqual(response.status_code, 200)
+        self.exclusions.get_many.assert_not_called()
+        self.exclusions.get.assert_not_called()
+
+    def test_legacy_recorder_keys_are_resolved_when_needed(self) -> None:
+        response = self.client.get(f"/api/snapshot-batches/{self.report.id}/items",
+                                   params={"status": "skipped"})
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json()["items"][0]["excluded"])
+        self.assertTrue(response.json()["items"][0]["can_exclude"])
+        self.exclusions.get_many.assert_called_once_with({"recorder-two"})
+
+    def test_exclusion_read_failure_is_reported(self) -> None:
+        self.exclusions.get_many.side_effect = SnapshotStorageError("Archive unavailable.")
+        response = self.client.get(f"/api/snapshot-batches/{self.report.id}/items",
+                                   params={"status": "skipped"})
+        self.assertEqual(response.status_code, 503)
 
     def test_capture_filters_apply_before_pagination_and_keep_recorded_reasons(self) -> None:
         url = f"/api/snapshot-batches/{self.report.id}/items"
@@ -106,6 +143,39 @@ class CaptureReviewApiTest(unittest.TestCase):
         self.assertNotIn("content-disposition", response.headers)
         self.assertEqual(response.headers["cache-control"], "no-store")
         self.assertEqual(response.json(), self.report.model_dump(mode="json"))
+
+
+class ChannelExclusionBatchReadTest(unittest.TestCase):
+    def test_bulk_read_uses_one_connection_and_groups_current_exclusions(self) -> None:
+        store = ChannelExclusions(Path("unused-test-archive"))
+        with patch.object(store, "_connection") as connection:
+            db = connection.return_value.__enter__.return_value
+            names = ("recorder_key", "channel", "reason")
+            db.execute.return_value = [ArchiveRow(names, values) for values in (
+                ("a", 1, "user"), ("a", 3, "not_found"), ("b", 2, "user"),
+            )]
+            self.assertEqual(store.get_many({"a", "b", "missing"}), {
+                "a": {1: "user", 3: "not_found"}, "b": {2: "user"},
+            })
+            connection.assert_called_once()
+            db.execute.assert_called_once()
+            sql, parameters = db.execute.call_args.args
+            self.assertIn("OPENJSON(?)", sql)
+            self.assertEqual(set(json.loads(parameters[0])), {"a", "b", "missing"})
+            self.assertEqual(store.get_many(set()), {})
+            connection.assert_called_once()
+
+
+class ChannelExclusionBatchReadSqlTest(SqlServerArchiveTestCase):
+    def test_bulk_read_returns_current_requested_recorder_exclusions(self) -> None:
+        with TemporaryDirectory() as root:
+            store = ChannelExclusions(Path(root))
+            store.set_skipped("a", 1, True)
+            store.set_skipped("b", 2, True)
+            store.set_skipped("other", 3, True)
+            self.assertEqual(store.get_many({"a", "b", "missing"}), {"a": {1: "user"}, "b": {2: "user"}})
+            store.set_skipped("a", 1, False)
+            self.assertEqual(store.get_many({"a", "b"}), {"b": {2: "user"}})
 
 
 @patch.dict(os.environ, {"SNAPSHOT_ANALYSIS_WORKER_ENABLED": "false"})

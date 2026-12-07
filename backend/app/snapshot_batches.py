@@ -705,13 +705,17 @@ def batch_items(batch_id: UUID, page: Annotated[int, Query(ge=1)] = 1,
     if brand:
         matches = [item for item in matches if report.recorder_brands.get(item.recorder_index, "UNKNOWN") == brand]
     start = (page - 1) * page_size
-    keys = _report_recorder_keys(report)
-    exclusions = ChannelExclusions(root)
-    excluded = {index: exclusions.get(key) for index, key in keys.items()}
+    page_items = matches[start:start + page_size]
+    indices = {item.recorder_index for item in page_items if item.channel > 0}
+    keys = report.recorder_keys
+    if indices - keys.keys():
+        keys = _report_recorder_keys(report)
+    page_keys = {index: keys[index] for index in indices if index in keys}
+    excluded = ChannelExclusions(root).get_many(set(page_keys.values())) if page_keys else {}
     items = [item.model_copy(update={
-        "can_exclude": item.channel > 0 and item.recorder_index in keys,
-        "excluded": item.channel in excluded.get(item.recorder_index, {}),
-    }) for item in matches[start:start + page_size]]
+        "can_exclude": item.channel > 0 and item.recorder_index in page_keys,
+        "excluded": item.channel in excluded.get(page_keys.get(item.recorder_index, ""), {}),
+    }) for item in page_items]
     return ItemPage(items=items, total=len(matches),
                     page=page, page_size=page_size)
 

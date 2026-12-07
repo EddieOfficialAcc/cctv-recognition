@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 from datetime import datetime, timezone
 import hashlib
+import json
 import logging
 from pathlib import Path
 from typing import Literal
@@ -49,6 +50,20 @@ class ChannelExclusions:
             return {row[0]: row[1] for row in connection.execute(
                 "SELECT channel, reason FROM dbo.channel_exclusions WHERE recorder_key=?", (key,),
             )}
+
+    def get_many(self, keys: set[str]) -> dict[str, dict[int, str]]:
+        if not keys:
+            return {}
+        result: dict[str, dict[int, str]] = {}
+        with self._connection() as connection:
+            for row in connection.execute(
+                "SELECT e.recorder_key, e.channel, e.reason FROM dbo.channel_exclusions AS e "
+                "JOIN OPENJSON(?) WITH (recorder_key VARCHAR(64) '$') AS requested "
+                "ON e.recorder_key=requested.recorder_key COLLATE Latin1_General_100_BIN2",
+                (json.dumps(sorted(keys)),),
+            ):
+                result.setdefault(row[0], {})[row[1]] = row[2]
+        return result
 
     def channels(self, key: str, quantity: int) -> list[int]:
         with self._connection() as connection:
