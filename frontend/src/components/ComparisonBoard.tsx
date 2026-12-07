@@ -86,6 +86,7 @@ export function ComparisonBoard({ onOpenReports, onOpenRecord }: {
   const [refresh, setRefresh] = useState(0)
   const [drawerId, setDrawerId] = useState<string | null>(null)
   const [drawerRecord, setDrawerRecord] = useState<Awaited<ReturnType<typeof fetchRecord>> | null>(null)
+  const [gridMinHeight, setGridMinHeight] = useState(0)
   const gridRef = useRef<HTMLDivElement>(null)
   const sentinelRef = useRef<HTMLDivElement>(null)
   const boardRef = useRef<Board | null>(null)
@@ -98,6 +99,9 @@ export function ComparisonBoard({ onOpenReports, onOpenRecord }: {
     requestRef.current = null
   }, [])
   const reset = useCallback((scroll: boolean) => {
+    const grid = gridRef.current
+    // Keep the document tall enough to avoid scroll clamping while filtering, even with no matches.
+    setGridMinHeight(!scroll && grid ? Math.max(0, window.innerHeight - grid.getBoundingClientRect().top) : 0)
     invalidate()
     boardRef.current = null
     setBoard(previous => previous ? { ...previous, items: [], total: 0, page: 1 } : null)
@@ -169,7 +173,7 @@ export function ComparisonBoard({ onOpenReports, onOpenRecord }: {
 
   useEffect(() => {
     const timer = setTimeout(() => {
-      if (search !== debouncedSearch) { reset(true); setDebouncedSearch(search) }
+      if (search !== debouncedSearch) { reset(false); setDebouncedSearch(search) }
     }, 250)
     return () => clearTimeout(timer)
   }, [search, debouncedSearch, reset])
@@ -226,19 +230,20 @@ export function ComparisonBoard({ onOpenReports, onOpenRecord }: {
           <div className="compare-filters">
             {(['changed', 'flagged', 'all'] as const).map(value => <button key={value}
               className={`button ${filter === value ? 'primary' : 'secondary'} compact`}
-              onClick={() => { if (filter !== value) { reset(true); setFilter(value) } }}>{t(value === 'changed' ? 'comparisonFilterChanged' :
+              onClick={() => { if (filter !== value) { reset(false); setFilter(value) } }}>{t(value === 'changed' ? 'comparisonFilterChanged' :
                 value === 'flagged' ? 'comparisonFilterFlagged' : 'comparisonFilterAll')}</button>)}
-            <ComparisonTagFilters selected={tags} onChange={value => { reset(true); setTags(value) }} />
+            <ComparisonTagFilters selected={tags} onChange={value => { reset(false); setTags(value) }} />
             <label className="search-field"><Icon name="search" size={17} /><input
               value={search} maxLength={100} placeholder={t('comparisonSearchPlaceholder')}
               onChange={event => { setSearch(event.target.value) }} /></label>
             <button className="icon-button" aria-label={t('refresh')} onClick={() => reload(false)}><Icon name="refresh" size={16} /></button>
           </div>
-          <div ref={gridRef} className="compare-grid-anchor" aria-busy={loadingInitial}>
+          <div ref={gridRef} className="compare-grid-anchor" aria-busy={loadingInitial}
+            style={gridMinHeight ? { minHeight: gridMinHeight } : undefined}>
             {newResults && <div className="compare-new-results" role="status">{t('comparisonNewResults')}
               <button className="button secondary compact" onClick={() => reload(true)}>{t('comparisonReload')}</button></div>}
             {loadingInitial ? null : board.items.length === 0 ? <div className="empty-state"><h2>{t('comparisonEmptyFiltered')}</h2>
-              {tags.length > 0 && <button className="button secondary" onClick={() => { reset(true); setTags([]) }}>{t('reset')}</button>}</div> :
+              {tags.length > 0 && <button className="button secondary" onClick={() => { reset(false); setTags([]) }}>{t('reset')}</button>}</div> :
               <div className="compare-grid">{board.items.map(item => <ComparisonCard key={item.id} item={item}
                 shop={shopDetails.shops.get(shopKey(item.shop_code, item.region))?.name} onOpen={id => void openRecord(id)} />)}</div>}
             <div ref={sentinelRef} className="compare-sentinel">

@@ -23,7 +23,8 @@ The system also provides a weekly Monday 09:30 Hong Kong comparison board.
 The overview shows the latest inspection and changed, not-assessed, and
 no-baseline counts. Open **Comparison board** for server-filtered, progressively
 loaded previous/current evidence and localized flagged reasons. Signal,
-viewpoint, and timestamp filters can be combined; use **Load more** as an
+viewpoint, and timestamp filters can be combined without changing the window's
+scroll position, including when no cameras match; use **Load more** as an
 alternative to scrolling. After multiple pages are loaded, new results are
 announced without replacing the list until **Reload** is selected. Evidence in
 detail views can be enlarged, zoomed, rotated, and downloaded. The board is read-only and does not
