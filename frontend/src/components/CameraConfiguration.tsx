@@ -129,7 +129,7 @@ export function CameraConfiguration() {
               <th scope="col">{t('configurationBrand')}</th><th scope="col">{t('configurationInternalIp')}</th>
               <th scope="col">{t('configurationPort')}</th><th scope="col">{t('configurationChannels')}</th>
               <th scope="col">{t('configurationAdminName')}</th><th scope="col">{t('configurationAdminPassword')}</th>
-              <th scope="col">{t('configurationCredentials')}</th><th scope="col">{t('actions')}</th></tr></thead>
+              <th scope="col">{t('configurationCredentials')}</th></tr></thead>
             <tbody>{data.rows.map((row, index) => <tr key={`${row.shop_code}-${index}`}>
               <td>{row.shop_code ?? '—'}</td><td>{row.shop_name ?? '—'}</td><td>{row.company ?? '—'}</td><td>{row.region ?? '—'}</td>
               <td>{row.brand ?? '—'}</td><td>{row.internal_ip ?? '—'}</td><td>{row.port ?? '—'}</td>
@@ -137,13 +137,6 @@ export function CameraConfiguration() {
               <td>{row.credentials_complete ? <span aria-label={t('configurationValueHidden')}>••••••</span> : '—'}</td>
               <td>{row.credentials_complete ? <span aria-label={t('configurationValueHidden')}>••••••</span> : '—'}</td>
               <td>{t(row.credentials_complete ? 'configurationComplete' : 'configurationIncomplete')}</td>
-              <td>{(row.brand === 'DAHAU' || row.brand === 'HIKVISION') && row.shop_code && row.region && row.internal_ip &&
-                row.cam_qty !== null && row.cam_qty > 0 &&
-                <button className="text-button" onClick={() => {
-                  if (row.shop_code && row.region && row.cam_qty) {
-                    setCapture({ shop: row.shop_code, region: row.region, name: row.shop_name, channels: row.cam_qty })
-                  }
-                }}>{t('snapshotCapture')}</button>}</td>
             </tr>)}</tbody>
           </table> : <div className="empty-state">{t('configurationEmpty')}</div>}
       </div>
