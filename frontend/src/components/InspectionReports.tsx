@@ -184,7 +184,7 @@ export function InspectionReports({ onSelect, onSchedules, initialBatch }: {
 
   const totalPages = items ? Math.max(1, Math.ceil(items.total / items.page_size)) : 1
   return <>
-    <div className="page-heading"><div><p className="eyebrow">{t('operations')}</p><h1>{t('inspectionReports')}</h1>
+    <div className="page-heading inspection-page-heading"><div><p className="eyebrow">{t('operations')}</p><h1>{t('inspectionReports')}</h1>
       <p className="page-description">{t('inspectionReportsDescription')}</p></div>
       <div className="configuration-actions">
         {selected && <button className="button secondary" type="button"
@@ -213,6 +213,7 @@ export function InspectionReports({ onSelect, onSchedules, initialBatch }: {
     {!error && <div hidden={Boolean(selected)}>
       <BatchLibrary revision={refresh} active={!selected} onOpen={selectBatch} />
     </div>}
+    {(selected || error || stopError) && <div className="batch-review">
     {run && <div className="batch-detail-heading">
       <h2>{run.schedule_name || t('batchSourceManual')} · {formatDate(run.started_at, true)} · {selected.slice(0, 8)}</h2>
     </div>}
@@ -281,6 +282,7 @@ export function InspectionReports({ onSelect, onSchedules, initialBatch }: {
     </details>
     <BatchSnapshotGallery key={run.id} run={{ ...run, id: run.id }} revision={refresh} onSelect={onSelect} />
     </>}
+    </div>}
     {confirmBatch && <Dialog className="capture-confirmation" title={t('batchCaptureAll')} subtitle={t('batchConfirm')} onClose={() => setConfirmBatch(false)}>
       <form className="dialog-body" id="dialog-description" onSubmit={event => { event.preventDefault(); void captureAll() }}>
         <label>{t('batchBrand')}<select value={captureBrand} onChange={event => {
