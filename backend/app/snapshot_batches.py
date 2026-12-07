@@ -25,6 +25,7 @@ from app.auth import require_user
 from app.channel_exclusions import ChannelExclusions, ChannelObservation, exclusion_message, recorder_key
 from app.database import DatabaseSettings, connect
 from app.inspection import InvalidScreenshot, prepare_screenshot
+from app.storage_history import snapshot_check_finished
 from app.inspection_reports import Item, ItemPage, Run
 from app.recorder import (
     MAX_CHANNELS, Recorder, RecorderAuthenticationError, RecorderChannelNotFoundError,
@@ -504,6 +505,7 @@ def _capture_batch(root: Path, report: BatchReport, recorders: dict[int, Recorde
             logger.error("Could not persist interrupted batch (%s).", type(storage_error).__name__)
     finally:
         _release_lock(connection)
+        snapshot_check_finished(root)
 
 
 router = APIRouter(prefix="/api/snapshot-batches", tags=["snapshot batches"],

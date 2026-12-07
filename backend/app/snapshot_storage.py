@@ -1,6 +1,7 @@
 from datetime import date
 import logging
 import os
+import re
 from pathlib import Path
 import shutil
 import stat
@@ -51,6 +52,7 @@ class StorageStatus(StorageCapacity):
     manual_bytes: int
     other_bytes: int
     file_count: int
+    snapshot_count: int
 
 
 def _disk_usage(root: Path):
@@ -96,6 +98,7 @@ def storage_status(root: Path) -> StorageStatus:
     capacity = storage_capacity(root)
     sizes = {"batches": 0, "manual": 0, "other": 0}
     count = 0
+    snapshots = 0
 
     def scan_error(error: OSError) -> None:
         raise error
@@ -117,10 +120,12 @@ def storage_status(root: Path) -> StorageStatus:
                 category = relative.parts[0] if relative.parts[0] in ("batches", "manual") else "other"
                 sizes[category] += path.stat().st_size
                 count += 1
+                if re.fullmatch(r"channel-\d+", path.stem) and path.suffix.lower() in (".jpeg", ".jpg", ".png"):
+                    snapshots += 1
     return StorageStatus(
         **capacity.model_dump(),
         archive_bytes=sum(sizes.values()), batch_bytes=sizes["batches"], manual_bytes=sizes["manual"],
-        other_bytes=sizes["other"], file_count=count,
+        other_bytes=sizes["other"], file_count=count, snapshot_count=snapshots,
     )
 
 

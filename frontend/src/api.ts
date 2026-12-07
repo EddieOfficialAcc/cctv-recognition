@@ -76,6 +76,15 @@ export interface StorageStatus extends StorageCapacity {
   manual_bytes: number
   other_bytes: number
   file_count: number
+  snapshot_count: number
+}
+
+export interface StorageSample extends StorageStatus {
+  sampled_at: string
+}
+
+export interface StorageHistory {
+  samples: StorageSample[]
 }
 
 export interface CameraConfiguration {
@@ -429,10 +438,22 @@ export function fetchStorageCapacity(signal: AbortSignal) {
   return request('/api/storage/capacity', isStorageCapacity, { signal })
 }
 
+function isStorageStatus(value: unknown): value is StorageStatus {
+  return isStorageCapacity(value) && isObject(value) &&
+    ['archive_bytes', 'batch_bytes', 'manual_bytes', 'other_bytes', 'file_count', 'snapshot_count'].every(key =>
+      typeof value[key] === 'number' && Number.isSafeInteger(value[key]) && value[key] >= 0)
+}
+
 export function fetchStorageStatus(signal: AbortSignal, refresh = false) {
-  return request(refresh ? '/api/storage?refresh=true' : '/api/storage', (value): value is StorageStatus => isStorageCapacity(value) && isObject(value) &&
-    ['archive_bytes', 'batch_bytes', 'manual_bytes', 'other_bytes', 'file_count'].every(key =>
-      typeof value[key] === 'number' && Number.isSafeInteger(value[key]) && value[key] >= 0), { signal })
+  return request(refresh ? '/api/storage?refresh=true' : '/api/storage', isStorageStatus, { signal, cache: 'no-store' })
+}
+
+export function fetchStorageHistory(signal: AbortSignal, hours = 24) {
+  return request(`/api/storage/history?hours=${hours}`,
+    (value): value is StorageHistory => isObject(value) && Array.isArray(value.samples) && value.samples.length <= 241 &&
+      value.samples.every((sample, index, samples) => isStorageStatus(sample) && isObject(sample) && isDate(sample.sampled_at) &&
+        (index === 0 || Date.parse(sample.sampled_at) > Date.parse(samples[index - 1].sampled_at))),
+    { signal, cache: 'no-store' })
 }
 
 export function deleteRecords(id?: string) {

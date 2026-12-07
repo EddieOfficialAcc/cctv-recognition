@@ -16,6 +16,9 @@ from app.main import app
 @patch.dict(os.environ, {"SNAPSHOT_ANALYSIS_WORKER_ENABLED": "false"})
 class CameraConfigurationTest(unittest.TestCase):
     def setUp(self) -> None:
+        monitoring = patch("app.camera_configuration.snapshot_check_finished")
+        self.monitoring = monitoring.start()
+        self.addCleanup(monitoring.stop)
         archive = TemporaryDirectory()
         self.addCleanup(archive.cleanup)
         self.archive = Path(archive.name)
@@ -84,6 +87,7 @@ class CameraConfigurationTest(unittest.TestCase):
         self.assertEqual(files[0].name, "channel-002.jpeg")
         self.assertEqual(files[0].read_bytes(), response.content)
         self.assertIn(".jpeg", response.headers["content-disposition"])
+        self.monitoring.assert_called_once_with(self.archive)
 
     def test_manual_snapshot_rejects_unconfigured_channel_without_contacting_recorder(self) -> None:
         app.dependency_overrides[require_user] = lambda: "operator"
@@ -99,6 +103,7 @@ class CameraConfigurationTest(unittest.TestCase):
                                         json={"shop_code": "001", "region": "Hong Kong", "channel": 3})
         self.assertEqual(response.status_code, 422)
         recorder.assert_not_called()
+        self.monitoring.assert_not_called()
 
     def test_page_contains_only_allowed_fields_for_all_brands(self) -> None:
         app.dependency_overrides[require_user] = lambda: "operator"

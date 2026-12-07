@@ -14,6 +14,7 @@ from app.database import DatabaseSettings, connect
 from app.inspection import InvalidScreenshot, prepare_screenshot
 from app.recorder import MAX_CHANNELS, Recorder, RecorderError, RecorderSettings
 from app.snapshot_storage import SnapshotCapacityError, SnapshotStorageError, save_snapshot
+from app.storage_history import snapshot_check_finished
 
 logger = logging.getLogger(__name__)
 manual_capture_lock = Lock()
@@ -172,6 +173,7 @@ def capture_snapshot(selection: SnapshotRequest) -> Response:
         raise HTTPException(502, "The camera did not return a valid snapshot.") from None
     finally:
         manual_capture_lock.release()
+    snapshot_check_finished(settings.snapshot_dir)
     return Response(content=image, media_type="image/jpeg",
                     headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
                              "Content-Disposition": f'inline; filename="snapshot-{capture_id}.jpeg"'})

@@ -4,6 +4,14 @@
 SET XACT_ABORT ON;
 BEGIN TRANSACTION;
 
+IF OBJECT_ID(N'dbo.storage_history', N'U') IS NULL
+    CREATE TABLE dbo.storage_history (
+        root_key CHAR(64) NOT NULL,
+        sample_minute BIGINT NOT NULL,
+        payload NVARCHAR(MAX) NOT NULL CHECK(ISJSON(payload)=1),
+        PRIMARY KEY(root_key, sample_minute)
+    );
+
 IF OBJECT_ID(N'dbo.snapshot_control', N'U') IS NULL
     CREATE TABLE dbo.snapshot_control (
         id INT NOT NULL PRIMARY KEY CHECK(id=1),

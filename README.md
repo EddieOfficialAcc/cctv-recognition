@@ -272,6 +272,29 @@ captures and other files (including any retained legacy database backups). Archi
 cached for up to 30 seconds per backend process; the Refresh button forces a new
 scan. Available space and reserve checks are always current. While users are signed in, a lightweight filesystem check
 also runs once per minute and displays warnings throughout the application.
+The storage page updates when a snapshot capture or AI check finishes and shows its last successful update;
+failed refreshes explicitly mark retained readings as stale.
+**Storage & snapshot trends** plots available space, archive size and retained
+original camera snapshots (not thumbnails or other archive files). Snapshot counts
+are inventory, not cumulative captures: deleting images decreases the count.
+Choose the last hour, 24 hours, 7 days or 30 days; hover or use the keyboard-accessible
+sample slider to inspect values in Hong Kong time. Each chart has an independent
+value scale, and gaps are not filled with invented readings.
+
+Apply the additive schema update with `python -m app.schema` from `backend/`
+before deploying this feature. Completion observations are stored in `dbo.storage_history`,
+scoped to the configured archive path and retained for 30 days. The backend records
+observations after a manual capture, finished capture batch (including interruptions) or completed AI check,
+even when the page is closed. Multiple completions in the same minute retain the
+last observation. There is no timed filesystem sampling or 30-second page refresh.
+The authenticated `/api/storage/events` stream watches the persisted completion
+revision (including completions from other backend/worker processes) and notifies
+an open storage page to reload status and history. Keep proxy buffering disabled
+for this stream. Manual Refresh remains available; loading history does not create
+an observation. Historical data starts after deployment, survives backend/browser
+restarts, and cannot reconstruct earlier filesystem usage. Longer chart ranges
+return the last real sample in each time bucket (at most 241 points), not averages.
+History/database errors do not prevent the current filesystem status from loading.
 SQL Server data, backups, other filesystems and other
 applications are not included in the archive breakdown.
 

@@ -26,6 +26,7 @@ from app.archive_database import ArchiveMigrationRequired, archive_connection, r
 from app.inspection import MAX_UPLOAD_BYTES, InvalidScreenshot, analyze_screenshot, prepare_screenshot
 from app.recognition_models import RecognitionRecord, Region, VerificationEvidence
 from app.snapshot_storage import delete_batch_archives
+from app.storage_history import snapshot_check_finished
 from app.vision_analysis import AnalysisError, RetryableAnalysisError
 
 logger = logging.getLogger(__name__)
@@ -422,6 +423,7 @@ class AnalysisQueue:
                     raise RecognitionStorageError from error
             db.execute("UPDATE dbo.snapshot_jobs SET result=?, status='completed', message='', available=0 WHERE id=?",
                        (record.model_dump_json(), row["id"]))
+        snapshot_check_finished(self.root)
 
     def fail(self, row, message: str, *, delay: float | None = None, rate_limited: bool = False) -> None:
         retry = delay is not None

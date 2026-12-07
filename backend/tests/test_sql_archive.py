@@ -158,6 +158,15 @@ class SqlQueueCatalogTest(unittest.TestCase):
         save.assert_not_called()
         self.assertEqual(self.db.execute.call_count, 1)
 
+    def test_finishing_committed_ai_check_updates_storage_but_cancelled_jobs_do_not(self):
+        with patch("app.snapshot_analysis.snapshot_check_finished") as completed:
+            self.db.execute.side_effect = [result(found=1), result()]
+            self.queue.finish({"id": "job", "generation": "current"}, MagicMock())
+            completed.assert_called_once_with(self.root)
+            self.db.execute.side_effect = [result()]
+            self.queue.finish({"id": "cancelled", "generation": "old"}, MagicMock())
+            self.assertEqual(completed.call_count, 1)
+
     def test_rate_limit_pause_and_retry_are_explicit_sql_server_expressions(self):
         updated = MagicMock(rowcount=1)
         self.db.execute.return_value = updated

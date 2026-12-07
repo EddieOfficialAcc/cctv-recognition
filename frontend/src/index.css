@@ -84,6 +84,32 @@ main { max-width: 1600px; padding: 36px; margin: 0 auto; }
 .rules-version strong { color: #97650d; font-weight: 600; }
 .rules-card-body { display: grid; gap: 16px; padding: 0 24px 24px; }
 .rules-card-body > p { font-size: 12px; line-height: 1.8; color: #65758a; }
+.storage-history-panel { margin-bottom: 24px; }
+.storage-history-body { padding: 0 24px 24px; display: grid; gap: 16px; }
+.storage-history-note { font-size: 12px; line-height: 1.8; color: #65758a; }
+.storage-period { display: flex; align-items: center; gap: 10px; font-size: 12px; }
+.storage-period select { width: auto; padding: 8px 12px; }
+.storage-chart-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.storage-chart { margin: 0; min-width: 0; padding: 16px 12px 8px; border: 1px solid #e1e7ef; border-radius: 10px; background: #fcfcfd; color: #087f83; }
+.storage-chart-archive { color: #a71f36; }
+.storage-chart-snapshots { color: #4263bd; grid-column: 1 / -1; }
+.storage-chart figcaption { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; padding: 0 4px 12px; font-size: 12px; font-weight: 600; }
+.storage-chart figcaption strong { font-size: 20px; font-variant-numeric: tabular-nums; }
+.storage-chart svg { display: block; width: 100%; overflow: visible; }
+.storage-chart-snapshots svg { max-width: 900px; margin: auto; }
+.storage-chart text { fill: #65758a; font-size: 12px; }
+.storage-gridline { stroke: #e1e7ef; }
+.storage-line { fill: none; stroke: currentColor; stroke-width: 2; vector-effect: non-scaling-stroke; }
+.storage-point { fill: currentColor; }
+.storage-point.selected { stroke: white; stroke-width: 2; }
+.storage-selection { stroke: currentColor; stroke-dasharray: 4 4; opacity: .4; }
+.storage-sample-control { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; font-size: 12px; color: #65758a; }
+.storage-sample-control input { flex: 1; min-width: 100px; accent-color: #a71f36; }
+.storage-sample-control output { font-variant-numeric: tabular-nums; }
+@media (max-width: 800px) {
+  .storage-chart-grid { grid-template-columns: minmax(0, 1fr); }
+  .storage-history-body { padding: 0 15px 20px; }
+}
 .rules-card-body label { color: #405169; font-size: 12px; font-weight: 600; line-height: 1.8; }
 .rules-card-body textarea, .rules-card-body input, .rules-card-body select { margin-top: 7px; }
 .rules-card-body textarea { resize: vertical; min-height: 120px; line-height: 1.9; }
