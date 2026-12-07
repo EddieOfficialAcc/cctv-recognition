@@ -970,8 +970,15 @@ export function fetchInspectionRuns(signal: AbortSignal) {
     Array.isArray(value) && value.every(isSnapshotBatch), { signal, cache: 'no-store' })
 }
 
-export function fetchInspectionItems(id: string, page: number, signal: AbortSignal) {
+export interface CaptureItemFilters {
+  status: string
+  brand: CameraBrandFilter | 'UNKNOWN'
+}
+
+export function fetchInspectionItems(id: string, page: number, signal: AbortSignal, filters?: CaptureItemFilters) {
   const params = new URLSearchParams({ page: String(page), page_size: '20' })
+  if (filters?.status) params.set('status', filters.status)
+  if (filters?.brand) params.set('brand', filters.brand)
   return request(`/api/snapshot-batches/${encodeURIComponent(id)}/items?${params}`, isInspectionItemPage,
     { signal, cache: 'no-store' })
 }

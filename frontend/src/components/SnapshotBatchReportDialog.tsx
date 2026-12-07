@@ -104,8 +104,6 @@ export function SnapshotBatchReportDialog({ id, onClose }: { id: string; onClose
         <button className="button secondary" disabled={loading} onClick={() => {
           setLoading(true); setError(null); setRefresh(value => value + 1)
         }}><Icon name="refresh" size={16} />{t('refresh')}</button>
-        <a className="text-button" href={`/api/snapshot-batches/${encodeURIComponent(id)}/report`}
-          download={`snapshot-batch-${id}.json`}>{t('batchDownloadReport')}</a>
       </div>
       {loading ? <p role="status">{t('loadingTitle')}</p> : error ?
         <p className="error-message" role="alert">{errorMessage(error)}</p> :

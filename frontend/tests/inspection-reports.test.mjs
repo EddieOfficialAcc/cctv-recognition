@@ -427,10 +427,14 @@ test('inspection reports keeps batch navigation without separate detail tabs in 
       assert.match(progress, /<progress max="1616" value="39"/)
       assert.match(progress, /role="alert"/)
       assert.ok(progress.includes('Windows error 32'))
-      assert.match(progress, /snapshot-batches\/test-batch\/report/)
+      assert.doesNotMatch(progress, /snapshot-batches\/test-batch\/report/)
       const viewLabels = { en: 'View report', 'zh-Hant': '檢視報告', 'zh-Hans': '查看报告' }
       assert.ok(progress.includes(viewLabels[language]))
-      assert.match(progress, /download="snapshot-batch-test-batch.json"/)
+      assert.doesNotMatch(progress, /download=/)
+      const failureLabels = { en: 'View failed channels (27)', 'zh-Hant': '查看失敗通道（27）', 'zh-Hans': '查看失败通道（27）' }
+      const skipLabels = { en: 'View skipped channels (12)', 'zh-Hant': '查看已略過通道（12）', 'zh-Hans': '查看已跳过通道（12）' }
+      assert.ok(progress.includes(failureLabels[language]))
+      assert.ok(progress.includes(skipLabels[language]))
       const activeProgress = renderToStaticMarkup(React.createElement(Provider, null,
         React.createElement(InspectionProgress, {
           manual: true, onStop() {}, run: {
@@ -529,13 +533,25 @@ test('inspection reports keeps batch navigation without separate detail tabs in 
     }
     globalThis.fetch = async (url, options) => {
       calls.push({ url, options })
-      return Response.json(report, { headers: { 'Content-Disposition': 'attachment; filename="report.json"' } })
+      return Response.json(report)
     }
     const signal = new AbortController().signal
     assert.deepEqual(await api.fetchSnapshotBatchReport('test-batch', signal), report)
     assert.equal(calls[6].url, '/api/snapshot-batches/test-batch/report')
     assert.equal(calls[6].options.signal, signal)
     assert.equal(calls[6].options.cache, 'no-store')
+    const itemCalls = []
+    globalThis.fetch = async (url, options) => {
+      itemCalls.push({ url, options })
+      return Response.json({ items: [], total: 0, page: 1, page_size: 20 })
+    }
+    await api.fetchInspectionItems('test-batch', 2, signal, { status: 'issues', brand: 'HIKVISION' })
+    await api.fetchInspectionItems('test-batch', 1, signal, { status: 'failed', brand: 'UNKNOWN' })
+    await api.fetchInspectionItems('test-batch', 1, signal)
+    assert.equal(itemCalls[0].url, '/api/snapshot-batches/test-batch/items?page=2&page_size=20&status=issues&brand=HIKVISION')
+    assert.equal(itemCalls[1].url, '/api/snapshot-batches/test-batch/items?page=1&page_size=20&status=failed&brand=UNKNOWN')
+    assert.equal(itemCalls[2].url, '/api/snapshot-batches/test-batch/items?page=1&page_size=20')
+    assert.ok(itemCalls.every(call => call.options.signal === signal && call.options.cache === 'no-store'))
     globalThis.fetch = async () => Response.json({ ...report, id: 'wrong-batch' })
     await assert.rejects(api.fetchSnapshotBatchReport('test-batch', signal), { code: 'responseError' })
     globalThis.fetch = async () => Response.json({ ...report, items: [{ id: 'incomplete-channel' }] })

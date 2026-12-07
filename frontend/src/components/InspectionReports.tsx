@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react'
-import { fetchInspectionItems, fetchInspectionRuns, fetchSnapshotBatch, inspectionStatusKeys as statusKeys, setSnapshotChannelExcluded, startSnapshotBatch, stopSnapshotBatchBrand, type CameraBrandFilter, type InspectionItem, type InspectionItemPage, type InspectionRun, type RecognitionRecord } from '../api'
+import { useEffect, useRef, useState } from 'react'
+import { fetchInspectionItems, fetchInspectionRuns, fetchSnapshotBatch, inspectionStatusKeys as statusKeys, regionKeys, setSnapshotChannelExcluded, startSnapshotBatch, stopSnapshotBatchBrand, type CameraBrandFilter, type CaptureItemFilters, type InspectionItem, type InspectionItemPage, type InspectionRun, type RecognitionRecord } from '../api'
 import { useLocale } from '../localization'
 import { Icon } from './Icon'
 import { Dialog } from './Dialog'
@@ -8,12 +8,20 @@ import { BatchSnapshotGallery } from './BatchSnapshotGallery'
 import { reportCameraName } from '../reportShops'
 
 export function InspectionProgress({ run, manual, onViewReport, onStop, stopBusy }: {
-  run: InspectionRun; manual: boolean; onViewReport?: (id: string) => void
+  run: InspectionRun; manual: boolean; onViewReport?: (filters: CaptureItemFilters) => void
   onStop?: (brand: Exclude<CameraBrandFilter, ''>) => void; stopBusy?: boolean
 }) {
   const { t } = useLocale()
   const id = run.id
   const processed = run.completed + run.failed + run.skipped
+  function reviewActions(failed: number, skipped: number, brand: CaptureItemFilters['brand'] = '') {
+    return onViewReport && <div className="configuration-actions">
+      <button className="text-button" disabled={!failed}
+        onClick={() => onViewReport({ status: 'failed', brand })}>{t('captureViewFailed', { count: failed })}</button>
+      <button className="text-button" disabled={!skipped}
+        onClick={() => onViewReport({ status: 'skipped', brand })}>{t('captureViewSkipped', { count: skipped })}</button>
+    </div>
+  }
   return <div className="worker-panel-body">
     {run.brand_progress?.length ? <div className="capture-brand-progress">
       {run.brand_progress.map(group => {
@@ -31,6 +39,7 @@ export function InspectionProgress({ run, manual, onViewReport, onStop, stopBusy
             saved: group.saved, failed: group.failed, skipped: group.skipped,
             stopped: group.stopped, interrupted: group.interrupted,
           })}</p>
+          {reviewActions(group.failed, group.skipped, group.brand)}
           {group.brand === 'UNKNOWN' && <p className="field-hint">{t('captureBrandUnknownHint')}</p>}
           {canStop && group.brand !== 'UNKNOWN' && <button className="button secondary" disabled={stopBusy || requested}
             onClick={() => onStop(group.brand === 'HIKVISION' ? 'HIKVISION' : 'DAHAU')}>
@@ -45,6 +54,7 @@ export function InspectionProgress({ run, manual, onViewReport, onStop, stopBusy
       <p role="status">{t('captureSaved', { count: run.saved })}</p>
       {Boolean(run.stopped) && <p role="status">{t('captureStoppedCount', { count: run.stopped ?? 0 })}</p>}
       <p className="field-hint">{t('captureBrandUnknownHint')}</p>
+      {reviewActions(run.failed, run.skipped)}
     </>}
     {!run.brand_progress?.length && manual && run.status === 'running' && onStop && <div className="configuration-actions">
       {run.capture_brands?.map(brand => {
@@ -56,10 +66,8 @@ export function InspectionProgress({ run, manual, onViewReport, onStop, stopBusy
     </div>}
     {Boolean(run.stop_requested?.length) && run.status === 'running' && <p role="status">{t('captureStoppingHint')}</p>}
     {run.error && <p className="error-message" role="alert">{t('batchFailureDetail', { reason: run.error })}</p>}
-    {manual && id && <div className="configuration-actions">
-      {onViewReport && <button className="text-button" onClick={() => onViewReport(id)}>{t('batchViewReport')}</button>}
-      <a className="text-button" href={`/api/snapshot-batches/${id}/report`}
-        download={`snapshot-batch-${id}.json`}>{t('batchDownloadReport')}</a>
+    {manual && id && onViewReport && <div className="configuration-actions">
+      <button className="text-button" onClick={() => onViewReport({ status: '', brand: '' })}>{t('batchViewReport')}</button>
     </div>}
   </div>
 }
@@ -77,6 +85,8 @@ export function InspectionReports({ onSelect, onSchedules, initialBatch }: {
   const [error, setError] = useState<Error | null>(null)
   const [itemsError, setItemsError] = useState<Error | null>(null)
   const [captureDetails, setCaptureDetails] = useState(false)
+  const [captureFilters, setCaptureFilters] = useState<CaptureItemFilters>({ status: 'issues', brand: '' })
+  const captureLog = useRef<HTMLDetailsElement>(null)
   const [starting, setStarting] = useState(false)
   const [startError, setStartError] = useState<Error | null>(null)
   const [stopBusy, setStopBusy] = useState(false)
@@ -119,18 +129,33 @@ export function InspectionReports({ onSelect, onSchedules, initialBatch }: {
   useEffect(() => {
     if (!selected || !captureDetails) return
     const controller = new AbortController()
-    void fetchInspectionItems(selected, page, controller.signal).then(result => {
-      if (!controller.signal.aborted) { setItems(result); setItemsError(null) }
+    void fetchInspectionItems(selected, page, controller.signal, captureFilters).then(result => {
+      if (controller.signal.aborted) return
+      const lastPage = Math.max(1, Math.ceil(result.total / result.page_size))
+      if (page > lastPage) { setItems(null); setPage(lastPage); return }
+      setItems(result); setItemsError(null)
     }).catch(cause => {
       if (controller.signal.aborted) return
       console.error('Inspection items failed to load:', cause)
       setItemsError(cause instanceof Error ? cause : new Error(String(cause)))
     })
     return () => controller.abort()
-  }, [selected, page, refresh, itemRevision, captureDetails])
+  }, [selected, page, refresh, itemRevision, captureDetails, captureFilters])
+
+  function filterCaptures(filters: CaptureItemFilters) {
+    setCaptureFilters(filters); setPage(1); setItems(null); setItemsError(null)
+    setExclusionError(null); setExclusionSaved(false)
+  }
+
+  function viewCaptureReport(filters: CaptureItemFilters) {
+    filterCaptures(filters); setCaptureDetails(true)
+    captureLog.current?.scrollIntoView({ block: 'start' })
+    captureLog.current?.querySelector('summary')?.focus()
+  }
 
   function selectBatch(id: string) {
     setSelected(id); setItems(null); setItemsError(null); setPage(1); setCaptureDetails(false)
+    setCaptureFilters({ status: 'issues', brand: '' })
     setExclusionError(null); setExclusionSaved(false); setStopError(null); setError(null)
   }
 
@@ -239,36 +264,62 @@ export function InspectionReports({ onSelect, onSchedules, initialBatch }: {
           total: run.total, completed: run.completed, failed: run.failed, skipped: run.skipped, interrupted: run.interrupted,
         })}</span>
       </div>
-      <InspectionProgress run={run} manual onStop={brand => { void stopCapture(brand) }} stopBusy={stopBusy} />
+      <InspectionProgress run={run} manual onViewReport={viewCaptureReport}
+        onStop={brand => { void stopCapture(brand) }} stopBusy={stopBusy} />
     </section>
-    <details className="report-help capture-log" open={captureDetails}
+    <details className="report-help capture-log" ref={captureLog} open={captureDetails}
       onToggle={event => setCaptureDetails(event.currentTarget.open)}>
       <summary>{t('batchCaptureLog')}</summary>
     <div className="report-help-content">
       <p>{t('batchCaptureLogHint')}</p>
+      <div className="filter-bar capture-log-filters">
+        <label>{t('result')}<select value={captureFilters.status}
+          onChange={event => filterCaptures({ ...captureFilters, status: event.target.value })}>
+          <option value="issues">{t('captureIssues')}</option>
+          <option value="">{t('captureAllResults')}</option>
+          {['failed', 'skipped', 'completed', 'pending', 'capturing', 'captured', 'stopped', 'interrupted'].map(status =>
+            <option key={status} value={status}>{t(statusKeys[status] ?? 'runUnknown')}</option>)}
+        </select></label>
+        <label>{t('batchBrand')}<select value={captureFilters.brand} onChange={event => {
+          const brand = event.target.value
+          if (brand === '' || brand === 'DAHAU' || brand === 'HIKVISION' || brand === 'UNKNOWN') {
+            filterCaptures({ ...captureFilters, brand })
+          }
+        }}>
+          <option value="">{t('captureAllBrands')}</option>
+          <option value="DAHAU">Dahua</option><option value="HIKVISION">Hikvision</option>
+          <option value="UNKNOWN">{t('captureBrandUnknown')}</option>
+        </select></label>
+      </div>
     {exclusionError && <div className="error-message" role="alert">{errorMessage(exclusionError)}</div>}
     {exclusionSaved && <p role="status">{t('batchExclusionSaved')}</p>}
-    {itemsError && <div className="error-message" role="alert">{errorMessage(itemsError)}</div>}
+    {itemsError && <div className="error-message" role="alert">{errorMessage(itemsError)}
+      <button className="text-button" onClick={() => { setItemsError(null); setRefresh(value => value + 1) }}>{t('refresh')}</button>
+    </div>}
       <div className="table-container">
         <table><thead><tr><th scope="col">{t('shopCode')}</th><th scope="col">{t('cameraChannel')}</th>
           <th scope="col">{t('result')}</th><th scope="col">{t('captureTime')}</th>
-          <th scope="col">{t('reportDetails')}</th><th scope="col">{t('actions')}</th></tr></thead>
+          <th scope="col">{t('captureReason')}</th><th scope="col">{t('actions')}</th></tr></thead>
           <tbody>{items?.items.map(item => <tr key={item.id}>
-            <td>{item.shop_code}</td><td>{reportCameraName(item.channel, item.camera_name)}</td>
+            <td>{item.shop_code}<span className="cell-subtitle">{item.region === 'Hong Kong' || item.region === 'Macau' ?
+              t(regionKeys[item.region]) : item.region}</span></td>
+            <td>{reportCameraName(item.channel, item.camera_name)}
+              {item.recorder_index !== undefined && <span className="cell-subtitle">{t('captureRecorder', { index: item.recorder_index })}</span>}</td>
             <td>{t(statusKeys[item.status] ?? 'runUnknown')}</td><td>{formatDate(item.captured_at, true)}</td>
-            <td>{item.coverage_method === 'recorder_titles' ? t('coverageTitles') :
+            <td className="capture-reason">{item.message || t('captureNoDetails')}
+              <span className="cell-subtitle">{item.coverage_method === 'recorder_titles' ? t('coverageTitles') :
               item.coverage_method === 'count_fallback' ? t('coverageFallback') :
               item.coverage_method === 'configured_count' ? t('coverageConfiguredCount') :
               item.coverage_method === 'channel_audit' ? t('coverageChannelAudit') :
               item.coverage_method === 'discovered_channel' ? t('coverageDiscoveredChannel') :
-              item.coverage_method === 'excluded' ? t('coverageExcluded') : t('coverageNone')}
-              {item.message && <span className="cell-subtitle">{item.message}</span>}</td><td>
+              item.coverage_method === 'excluded' ? t('coverageExcluded') : t('coverageNone')}</span></td><td>
               {item.can_exclude && <button className="text-button" disabled={exclusionBusy !== null || run.status === 'running'}
                 onClick={() => { void toggleExclusion(item) }}>{t(item.excluded ? 'batchEnableChannel' : 'batchSkipChannel')}</button>}
             </td>
           </tr>)}</tbody>
         </table>
         {!items && !itemsError && <div className="empty-state" role="status">{t('loadingTitle')}</div>}
+        {items?.total === 0 && <div className="empty-state" role="status">{t('captureNoMatches')}</div>}
       </div>
       <footer className="table-footer"><span>{items ? t('recordCount', { count: items.total }) : ''}</span>
         <div className="pagination">

@@ -65,12 +65,16 @@ AI status counts filter the gallery; batch retry and per-image retry refresh the
 queue summary and results. Targeted analysis has one entry point in the AI controls.
 The collapsible **Capture log & channel settings** retains capture failures,
 coverage details and channel exclusion controls, without duplicating snapshot
-previews or recognition actions. Capture and AI reports remain downloadable.
+previews or recognition actions. Failed and skipped counts open the corresponding
+brand's channels directly in this log, with recorded reasons shown prominently.
+Capture reports are reviewed in the app; AI report downloads are unchanged.
 The batch library and snapshot gallery filter and paginate on the server
 (six batches or 24 snapshots per page). The library can browse beyond the
 latest 100 batches; the compact recent-batch selectors still show the latest 100,
 plus the currently opened batch. Gallery previews can cross page boundaries.
-The capture log is also paginated and loads only when expanded.
+The capture log loads only when expanded and defaults to failed and skipped
+channels. Capture-result and brand filters apply before pagination; **View report**
+opens all results. Legacy entries without a recorded reason are explicitly marked.
 
 Snapshot browsing metadata, AI jobs, schedules and shared settings use the
 configured SQL Server application database. The running application does not
@@ -91,8 +95,10 @@ together with the snapshot archive, and keep all backend instances using the
 same database and shared archive. Do not copy
 additional historical batch directories into an already indexed live archive;
 the one-time import is not a continuous directory watcher.
-Full JSON report downloads remain available, but are no longer used to load
-the gallery. New captures generate aspect-ratio-preserving WebP thumbnails
+The full capture-report JSON API remains available to in-app review and targeted
+AI selection without attachment/download headers. Operational report files and
+SQL capture metadata are retained for history and recovery; there is no
+download-only database storage to remove. New captures generate aspect-ratio-preserving WebP thumbnails
 bounded by 480 x 360 pixels; older images generate and retain a thumbnail on
 their first thumbnail request. Preview and download continue to use original
 JPEG evidence. Thumbnail requests require authentication, and deleting all

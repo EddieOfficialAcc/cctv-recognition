@@ -691,10 +691,19 @@ def batch_gallery(batch_id: UUID, page: Annotated[int, Query(ge=1)] = 1,
 
 @router.get("/{batch_id}/items", response_model=ItemPage)
 def batch_items(batch_id: UUID, page: Annotated[int, Query(ge=1)] = 1,
-                page_size: Annotated[int, Query(ge=1, le=100)] = 20) -> ItemPage:
+                page_size: Annotated[int, Query(ge=1, le=100)] = 20,
+                status: Literal["", "issues", "pending", "capturing", "captured", "completed",
+                                "failed", "skipped", "stopped", "interrupted"] = "",
+                brand: Literal["", "DAHAU", "HIKVISION", "UNKNOWN"] = "") -> ItemPage:
     root = RecorderSettings().snapshot_dir
     _refresh_reports(root)
     report = _read_report(root, batch_id)
+    matches = report.items
+    if status:
+        matches = [item for item in matches if
+                   (item.status in ("failed", "skipped") if status == "issues" else item.status == status)]
+    if brand:
+        matches = [item for item in matches if report.recorder_brands.get(item.recorder_index, "UNKNOWN") == brand]
     start = (page - 1) * page_size
     keys = _report_recorder_keys(report)
     exclusions = ChannelExclusions(root)
@@ -702,8 +711,8 @@ def batch_items(batch_id: UUID, page: Annotated[int, Query(ge=1)] = 1,
     items = [item.model_copy(update={
         "can_exclude": item.channel > 0 and item.recorder_index in keys,
         "excluded": item.channel in excluded.get(item.recorder_index, {}),
-    }) for item in report.items[start:start + page_size]]
-    return ItemPage(items=items, total=len(report.items),
+    }) for item in matches[start:start + page_size]]
+    return ItemPage(items=items, total=len(matches),
                     page=page, page_size=page_size)
 
 
@@ -751,13 +760,12 @@ def set_channel_exclusion(batch_id: UUID, item_id: UUID,
 
 
 @router.get("/{batch_id}/report")
-def download_report(batch_id: UUID) -> Response:
+def batch_report(batch_id: UUID) -> Response:
     root = RecorderSettings().snapshot_dir
     _refresh_reports(root)
     report = _read_report(root, batch_id)
     return Response(content=report.model_dump_json(indent=2), media_type="application/json",
-                    headers={"Content-Disposition": f'attachment; filename="snapshot-batch-{batch_id}.json"',
-                             "Cache-Control": "no-store"})
+                    headers={"Cache-Control": "no-store"})
 
 
 @router.get("/{batch_id}/items/{item_id}/evidence")

@@ -277,7 +277,13 @@ h1 { font-size: 29px; font-weight: 650; color: #172b43; letter-spacing: -.8px; l
 .batch-filters { padding: 18px 24px; }
 .batch-filters label, .batch-gallery-filters label { flex: 1 1 150px; min-width: 0; font-size: 12px; color: #596d84; }
 .batch-filters select, .batch-filters input, .batch-gallery-filters input, .batch-gallery-filters select { margin-top: 6px; }
-.batch-gallery .batch-gallery-filters { padding: 0; }
+.batch-gallery .batch-gallery-filters { padding: 0; align-items: flex-end; gap: 16px; }
+.batch-gallery-filters .configuration-actions { flex-wrap: nowrap; }
+.batch-gallery-filters .button { min-height: 44px; }
+.capture-log .capture-log-filters { padding: 0; align-items: flex-end; gap: 16px; }
+.capture-log-filters label { flex: 1 1 180px; min-width: 0; font-size: 13px; font-weight: 600; color: #40536a; }
+.capture-log-filters select { margin-top: 6px; }
+.capture-log .capture-reason { min-width: 240px; max-width: 440px; white-space: normal; overflow-wrap: anywhere; }
 .batch-gallery-filters label { font-size: 13px; font-weight: 600; color: #40536a; }
 .batch-gallery-filters label:first-child { flex: 2 1 260px; }
 .batch-gallery-filters label:nth-child(2) { flex: 1 1 150px; }

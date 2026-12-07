@@ -11,7 +11,7 @@ from unittest.mock import MagicMock, call, patch
 from urllib.error import HTTPError
 from uuid import uuid4
 
-from fastapi import BackgroundTasks
+from fastapi import BackgroundTasks, FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from PIL import Image
 
@@ -26,6 +26,86 @@ from app.snapshot_storage import SnapshotCapacityError, SnapshotStorageError, sa
 from app.snapshot_analysis import AnalysisInput, AnalysisQueue, QueueError
 from app.snapshot_catalog import SnapshotCatalog
 from tests.sqlserver_support import SqlServerArchiveTestCase
+
+
+class CaptureReviewApiTest(unittest.TestCase):
+    def setUp(self) -> None:
+        api = FastAPI()
+        api.include_router(batches.router)
+        api.dependency_overrides[require_user] = lambda: "operator"
+        self.client = TestClient(api)
+        self.addCleanup(self.client.close)
+        template = batches.Item(
+            id=uuid4(), recorder_index=1, shop_code="001", channel=1, camera_name="Entrance",
+            region="Hong Kong", status="completed", coverage_method="configured_count",
+            message="", captured_at=None, has_evidence=True, has_record=False,
+        )
+        items = [template.model_copy(update={"id": uuid4(), "channel": index + 1}) for index in range(22)]
+        for index, status, reason in (
+            (1, "failed", "Recorder authentication failed."),
+            (2, "skipped", "Excluded by operator."),
+            (3, "failed", "Recorder request timed out."),
+        ):
+            items.append(template.model_copy(update={
+                "id": uuid4(), "recorder_index": index, "channel": len(items) + 1,
+                "status": status, "message": reason, "has_evidence": False,
+            }))
+        self.report = batches.BatchReport(
+            id=uuid4(), started_at=datetime.now(timezone.utc), status="completed", items=items,
+            recorder_brands={1: "DAHAU", 2: "HIKVISION"},
+        )
+        for name, value in (
+            ("_refresh_reports", None), ("_read_report", self.report),
+            ("_report_recorder_keys", {1: "recorder-one", 2: "recorder-two"}),
+            ("RecorderSettings", RecorderSettings(_env_file=None, snapshot_dir=Path("unused-test-archive"))),
+        ):
+            mock = patch(f"app.snapshot_batches.{name}", return_value=value)
+            self.addCleanup(mock.stop)
+            mock.start()
+        exclusions = patch("app.snapshot_batches.ChannelExclusions")
+        self.addCleanup(exclusions.stop)
+        exclusions.start().return_value.get.side_effect = lambda key: {24: "operator"} if key == "recorder-two" else {}
+
+    def test_capture_filters_apply_before_pagination_and_keep_recorded_reasons(self) -> None:
+        url = f"/api/snapshot-batches/{self.report.id}/items"
+        first = self.client.get(url, params={"status": "issues", "page_size": 1}).json()
+        self.assertEqual((first["total"], len(first["items"])), (3, 1))
+        self.assertEqual(first["items"][0]["message"], "Recorder authentication failed.")
+        second = self.client.get(url, params={"status": "issues", "page_size": 1, "page": 2}).json()
+        self.assertEqual(second["items"][0]["status"], "skipped")
+        self.assertEqual(second["items"][0]["message"], "Excluded by operator.")
+        self.assertTrue(second["items"][0]["excluded"])
+        self.assertTrue(second["items"][0]["can_exclude"])
+        for status, brand, reason in (
+            ("failed", "DAHAU", "Recorder authentication failed."),
+            ("skipped", "HIKVISION", "Excluded by operator."),
+            ("failed", "UNKNOWN", "Recorder request timed out."),
+        ):
+            with self.subTest(status=status, brand=brand):
+                result = self.client.get(url, params={"status": status, "brand": brand}).json()
+                self.assertEqual(result["total"], 1)
+                self.assertEqual(result["items"][0]["message"], reason)
+        self.assertEqual(self.client.get(url).json()["total"], 25)
+        empty = self.client.get(url, params={"status": "skipped", "brand": "DAHAU"}).json()
+        self.assertEqual((empty["total"], empty["items"]), (0, []))
+        self.report.items[0].status = "capturing"
+        active = self.client.get(url, params={"status": "capturing"}).json()
+        self.assertEqual(active["total"], 1)
+        self.assertEqual(active["items"][0]["id"], str(self.report.items[0].id))
+
+    def test_capture_filters_validate_input_and_do_not_hide_missing_batches(self) -> None:
+        url = f"/api/snapshot-batches/{self.report.id}/items"
+        for params in ({"status": "invalid"}, {"brand": "invalid"}, {"page": 0}):
+            self.assertEqual(self.client.get(url, params=params).status_code, 422)
+        with patch("app.snapshot_batches._read_report", side_effect=HTTPException(404, "Snapshot batch not found.")):
+            self.assertEqual(self.client.get(url, params={"status": "failed"}).status_code, 404)
+
+    def test_capture_report_is_available_inline_without_download_headers(self) -> None:
+        response = self.client.get(f"/api/snapshot-batches/{self.report.id}/report")
+        self.assertEqual(response.status_code, 200)
+        self.assertNotIn("content-disposition", response.headers)
+        self.assertEqual(response.headers["cache-control"], "no-store")
+        self.assertEqual(response.json(), self.report.model_dump(mode="json"))
 
 
 @patch.dict(os.environ, {"SNAPSHOT_ANALYSIS_WORKER_ENABLED": "false"})
@@ -244,7 +324,7 @@ class SnapshotBatchesTest(SqlServerArchiveTestCase):
                 self.assertEqual(exported.json()["status"], "completed")
                 self.assertNotIn("192.0.2", exported.text)
                 self.assertNotIn("test-only", exported.text)
-                self.assertIn("attachment", exported.headers["content-disposition"])
+                self.assertNotIn("content-disposition", exported.headers)
                 missing = items["items"][1]["id"]
                 self.assertEqual(client.get(f"/api/snapshot-batches/{batch_id}/items/{missing}/evidence").status_code, 404)
             self.assertNotEqual(*ids)
