@@ -17,3 +17,5 @@ def isolated_archive_connect(settings):
 
 _archive_connection_patch = patch("app.archive_database.connect", isolated_archive_connect)
 _archive_connection_patch.start()
+_channel_scan_connection_patch = patch("app.channel_management.connect", isolated_archive_connect)
+_channel_scan_connection_patch.start()

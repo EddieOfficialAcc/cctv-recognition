@@ -5,7 +5,8 @@ export type Outcome = 'flagged' | 'needs_review'
 export type Region = 'Hong Kong' | 'Macau'
 
 export type ErrorCode = 'storageCapacityError' | 'storageStatusError' | 'usersForbidden' | 'usersSelfChange' | 'visionConflict' | 'rulesConflictError' | 'rulesValidationError' | 'rulesStorageError' | 'scheduleConflictError' | 'scheduleValidationError' | 'aiConfigurationError' | 'aiStorageError' | 'batchStorageError' | 'batchExclusionAmbiguous' | 'batchAlreadyRunning' | 'batchNoRecorders' | 'batchNoCaptureChannels' | 'batchStopConflict' | 'snapshotConfigurationError' | 'requestError' | 'storageError' | 'analysisError' | 'validationError' | 'notFoundError' |
-  'responseError' | 'fileTypeError' | 'fileSizeError' | 'imageCorruptError' | 'resolutionError' | 'animatedError' | 'deleteCaptureActive' | 'snapshotSourceMismatch'
+  'responseError' | 'fileTypeError' | 'fileSizeError' | 'imageCorruptError' | 'resolutionError' | 'animatedError' | 'deleteCaptureActive' | 'snapshotSourceMismatch' |
+  'channelStorageError' | 'channelScanConflictError' | 'channelScanNoChannelsError'
 
 export class ApiError extends Error {
   readonly code: ErrorCode
@@ -441,6 +442,11 @@ async function request<T>(
     if (message === 'AI review storage or configuration unavailable.') code = 'aiStorageError'
     if (message === 'Snapshot batch storage unavailable.') code = 'batchStorageError'
     if (message === 'A manual snapshot batch is already running.') code = 'batchAlreadyRunning'
+    if (url.startsWith('/api/camera-channels')) {
+      if (response.status === 503) code = 'channelStorageError'
+      if (message === 'A channel scan is already running.') code = 'channelScanConflictError'
+      if (message === 'No existing channels are configured for scanning.') code = 'channelScanNoChannelsError'
+    }
     if (message === 'Stop or finish the active capture before deleting all records.') code = 'deleteCaptureActive'
     if (message === 'No DAHAU recorders are configured for batch capture.') code = 'batchNoRecorders'
     if (message === 'No supported recorders are configured for batch capture.') code = 'batchNoRecorders'
@@ -701,11 +707,10 @@ export async function captureCameraSnapshot(
   return { image, source, stream: source === 'rtsp' && (stream === 'main' || stream === 'sub') ? stream : null }
 }
 
-export function startSnapshotBatch(recheckSkipped = false, brand: CameraBrandFilter = '', captureLimit?: number, channelAuditMax?: number) {
+export function startSnapshotBatch(recheckSkipped = false, brand: CameraBrandFilter = '', captureLimit?: number) {
   const params = new URLSearchParams({ recheck_skipped: String(recheckSkipped) })
   if (brand) params.set('brand', brand)
   if (captureLimit !== undefined) params.set('capture_limit', String(captureLimit))
-  if (channelAuditMax !== undefined) params.set('channel_audit_max', String(channelAuditMax))
   return request(`/api/snapshot-batches?${params}`, isSnapshotBatch, {
     method: 'POST', headers: { 'X-Requested-With': 'XMLHttpRequest' },
   })
@@ -735,6 +740,37 @@ export interface ChannelPage {
   total: number
   page: number
   page_size: number
+}
+
+export interface ChannelScan {
+  status: 'idle' | 'running' | 'completed' | 'failed' | 'interrupted'
+  total: number
+  checked: number
+  available: number
+  not_found: number
+  unverified: number
+  started_at: string | null
+  finished_at: string | null
+  message: string
+}
+
+function isChannelScan(value: unknown): value is ChannelScan {
+  return isObject(value) &&
+    ['idle', 'running', 'completed', 'failed', 'interrupted'].includes(String(value.status)) &&
+    ['total', 'checked', 'available', 'not_found', 'unverified'].every(key =>
+      typeof value[key] === 'number' && Number.isInteger(value[key]) && value[key] >= 0) &&
+    (value.started_at === null || isDate(value.started_at)) &&
+    (value.finished_at === null || isDate(value.finished_at)) && typeof value.message === 'string'
+}
+
+export function fetchChannelScan(signal?: AbortSignal) {
+  return request('/api/camera-channels/scan', isChannelScan, { signal, cache: 'no-store' })
+}
+
+export function startChannelScan() {
+  return request('/api/camera-channels/scan', isChannelScan, {
+    method: 'POST', headers: { 'X-Requested-With': 'XMLHttpRequest' },
+  })
 }
 
 export function fetchChannels(params: URLSearchParams, signal?: AbortSignal) {

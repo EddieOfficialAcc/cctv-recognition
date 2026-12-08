@@ -4,6 +4,44 @@ import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { createServer } from 'vite'
 
+test('channel reachability scan uses its own endpoint and validates independent scan state', async () => {
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom' })
+  const oldFetch = globalThis.fetch
+  try {
+    const api = await server.ssrLoadModule('/src/api.ts')
+    const calls = []
+    const scan = { status: 'running', total: 4, checked: 1, available: 1, not_found: 0, unverified: 0,
+      started_at: '2026-12-08T08:00:00Z', finished_at: null, message: '' }
+    globalThis.fetch = async (url, options) => {
+      calls.push({ url, options })
+      return Response.json(scan)
+    }
+    const signal = new AbortController().signal
+    assert.deepEqual(await api.startChannelScan(), scan)
+    assert.deepEqual(await api.fetchChannelScan(signal), scan)
+    assert.ok(calls.every(call => call.url === '/api/camera-channels/scan'))
+    assert.equal(calls[0].options.method, 'POST')
+    assert.equal(calls[0].options.headers['X-Requested-With'], 'XMLHttpRequest')
+    assert.equal(calls[1].options.signal, signal)
+    assert.equal(calls[1].options.cache, 'no-store')
+    for (const invalid of [{ status: 'capturing' }, { total: -1 }, { checked: '1' }, { started_at: 'bad' }]) {
+      globalThis.fetch = async () => Response.json({ ...scan, ...invalid })
+      await assert.rejects(api.fetchChannelScan(signal), { code: 'responseError' })
+    }
+    for (const [status, detail, code] of [
+      [409, 'A channel scan is already running.', 'channelScanConflictError'],
+      [422, 'No existing channels are configured for scanning.', 'channelScanNoChannelsError'],
+      [503, 'Channel management storage or configuration unavailable.', 'channelStorageError'],
+    ]) {
+      globalThis.fetch = async () => Response.json({ detail }, { status })
+      await assert.rejects(api.startChannelScan(), { code })
+    }
+  } finally {
+    globalThis.fetch = oldFetch
+    await server.close()
+  }
+})
+
 test('failed capture log requests the selected batch and preserves its recorded reason', async () => {
   const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom' })
   const oldFetch = globalThis.fetch

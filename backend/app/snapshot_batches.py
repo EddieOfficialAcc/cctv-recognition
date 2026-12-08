@@ -22,7 +22,7 @@ from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from app.auth import require_user
-from app.channel_exclusions import ChannelExclusions, ChannelObservation, exclusion_message, recorder_key
+from app.channel_exclusions import ChannelExclusionRequest, ChannelExclusions, ChannelObservation, exclusion_message, recorder_key
 from app.database import DatabaseSettings, connect
 from app.inspection import InvalidScreenshot, prepare_screenshot
 from app.storage_history import snapshot_check_finished
@@ -523,6 +523,8 @@ def start_batch(background: BackgroundTasks, recheck_skipped: bool = False,
                 brand: Literal["DAHAU", "HIKVISION"] | None = None,
                 capture_limit: Annotated[int | None, Query(ge=1, le=2147483647)] = None,
                 channel_audit_max: Annotated[int | None, Query(ge=1, le=MAX_CHANNELS)] = None) -> BatchRun:
+    if channel_audit_max is not None:
+        raise HTTPException(422, "Channel scans use /api/camera-channels/scan and do not create snapshot batches.")
     settings = RecorderSettings()
     password = settings.dahau_password.get_secret_value()
     hikvision_password = settings.hikvision_password.get_secret_value()
@@ -754,10 +756,6 @@ def _report_recorder_keys(report: BatchReport) -> dict[int, str]:
         except RecorderError:
             continue
     return keys
-
-
-class ChannelExclusionRequest(BaseModel):
-    skip: bool = Field(strict=True)
 
 
 @router.patch("/{batch_id}/items/{item_id}/exclusion", response_model=ChannelExclusionRequest)

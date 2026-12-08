@@ -13,7 +13,7 @@ class SqlServerArchiveTestCase(unittest.TestCase):
                 "snapshot_items", "snapshot_batches", "snapshot_catalog_pending", "snapshot_jobs",
                 "snapshot_comparisons", "snapshot_captures", "snapshot_stopped_sources", "snapshot_capture_stops",
                 "review_occurrences", "review_schedules", "review_seed", "checking_rules", "vision_config",
-                "channel_exclusions", "channel_observations", "channel_imports", "archive_migrations",
+                "channel_exclusions", "channel_observations", "channel_imports", "channel_scan_state", "archive_migrations",
                 "recognition_records",
             ):
                 db.execute(f"DELETE FROM dbo.{table}")

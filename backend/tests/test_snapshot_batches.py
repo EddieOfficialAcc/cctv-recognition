@@ -1290,60 +1290,21 @@ class SnapshotBatchesTest(SqlServerArchiveTestCase):
             with self.assertRaises(RecorderChannelNotFoundError):
                 recorder.snapshot(2)
 
-    def test_channel_audit_discovers_sparse_numbers_without_ai_and_preserves_manual_exclusions(self) -> None:
-        self._eligible_recorders.return_value = [("001", "Hong Kong", "192.0.2.1:81", 2)]
+    def test_channel_inventory_filters_observations_and_validates_exclusion_identity(self) -> None:
         key = recorder_key("001", "Hong Kong", "http://192.0.2.1:81")
-        store = ChannelExclusions(self.root)
-        store.set_skipped(key, 2, True)
-        AnalysisQueue(self.root).set_auto_analyze(True)
-        with TestClient(app) as client, patch(
-            "app.snapshot_batches.Recorder.snapshot",
-            side_effect=[RecorderChannelNotFoundError("Recorder returned HTTP 404."), self.image,
-                         RecorderError("Recorder request failed or timed out."), self.image,
-                         RecorderChannelNotFoundError("Recorder returned HTTP 404.")],
-        ) as snapshot, patch("app.snapshot_batches._enqueue_item") as enqueue:
-            response = client.post("/api/snapshot-batches?channel_audit_max=5")
-            self.assertEqual(response.status_code, 202)
-            self.assertEqual(response.json()["channel_audit_max"], 5)
-            self.assertEqual(snapshot.call_args_list, [call(i, canonical_only=True) for i in range(1, 6)])
-            enqueue.assert_not_called()
-            report = client.get(f"/api/snapshot-batches/{response.json()['id']}/report").json()
-            self.assertFalse(report["auto_analyze"])
-            self.assertEqual([item["channel"] for item in report["items"]], [1, 2, 3, 4, 5])
-            self.assertEqual(store.get(key), {1: "not_found", 2: "user", 5: "not_found"})
-            inventory = client.get("/api/camera-channels").json()["items"]
-            self.assertEqual([item["status"] for item in inventory],
-                             ["not_found", "available", "unverified", "available", "not_found"])
-        planned, _ = batches._plan_batch("test-only", self.root)
-        self.assertEqual([(item.channel, item.status) for item in planned.items],
-                         [(1, "skipped"), (2, "skipped"), (4, "pending")])
-        with patch("app.scheduled_inspection._recorder_identifier", return_value=str(uuid4())), patch(
-            "app.scheduled_inspection._add_item", side_effect=lambda *args: uuid4(),
-        ) as add:
-            plan = worker._prepare_recorder(
-                batches._utc_now().date(), 1, self._eligible_recorders.return_value[0],
-                set(), "test-only", store,
-            )
-        self.assertEqual([entry[0] for entry in plan.items], [4])
-        self.assertEqual([entry.args[4] for entry in add.call_args_list], [1, 2, 4])
-
-    def test_channel_inventory_imports_old_reports_filters_and_validates_exclusion_identity(self) -> None:
-        report, _ = batches._plan_batch("test-only", self.root)
-        report.status = "completed"
-        report.finished_at = batches._utc_now()
-        report.items[0].status = "completed"
-        report.items[0].has_evidence = True
-        report.items[1].status = "failed"
-        report.items[1].message = "Recorder returned HTTP 404."
-        report.items[2].status = "failed"
-        report.items[2].message = "Recorder request failed or timed out."
-        batches._write_report(self.root, report)
+        ChannelExclusions(self.root).record_observations({key: [
+            ChannelObservation(channel=1, status="available", message="", checked_at=batches._utc_now()),
+            ChannelObservation(channel=2, status="not_found", message="Recorder returned HTTP 404.",
+                               checked_at=batches._utc_now()),
+            ChannelObservation(channel=3, status="unverified", message="Recorder request failed or timed out.",
+                               checked_at=batches._utc_now()),
+        ]})
         with TestClient(app) as client:
             result = client.get("/api/camera-channels?status=not_found&search=2").json()
             self.assertEqual(result["total"], 1)
             self.assertEqual(result["items"][0]["channel"], 2)
             self.assertFalse(result["items"][0]["excluded"])
-            with patch("app.channel_management._read_report", side_effect=AssertionError("Already imported")):
+            with patch("app.snapshot_catalog.SnapshotCatalog", side_effect=AssertionError("Must not load batches")):
                 again = client.get("/api/camera-channels?status=not_found&search=2").json()
             self.assertEqual(again["items"], result["items"])
             key = result["items"][0]["recorder_key"]
@@ -1359,16 +1320,16 @@ class SnapshotBatchesTest(SqlServerArchiveTestCase):
             self.assertEqual(client.patch(f"/api/camera-channels/{key}/2", json={"skip": True}).status_code, 404)
             self.assertEqual(client.get("/api/camera-channels").json()["items"][0]["status"], "unchecked")
 
-    def test_whole_recorder_404_and_timeouts_remain_unexcluded_after_audit(self) -> None:
+    def test_whole_recorder_404_and_timeouts_remain_unexcluded_after_scan(self) -> None:
         key = recorder_key("001", "Hong Kong", "http://192.0.2.1:81")
         for error, status in (
             (RecorderChannelNotFoundError("Recorder returned HTTP 404."), "not_found"),
             (RecorderError("Recorder request failed or timed out."), "unverified"),
         ):
             with self.subTest(status=status), TestClient(app) as client, patch(
-                "app.snapshot_batches.Recorder.snapshot", side_effect=error,
+                "app.channel_management.Recorder.snapshot", side_effect=error,
             ):
-                response = client.post("/api/snapshot-batches?channel_audit_max=4")
+                response = client.post("/api/camera-channels/scan")
                 self.assertEqual(response.status_code, 202)
                 self.assertEqual(ChannelExclusions(self.root).get(key), {})
                 inventory = client.get("/api/camera-channels").json()["items"]

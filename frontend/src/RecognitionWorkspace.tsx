@@ -286,7 +286,7 @@ export function RecognitionWorkspace({ apiStatus, user, onLogout }: { apiStatus:
           view === 'vision' && user.is_superuser ? <VisionConfiguration /> :
           view === 'users' && user.is_superuser ? <UserManagement currentUsername={user.username} /> :
           view === 'configuration' ? <CameraConfiguration /> :
-          view === 'channels' ? <ChannelManagement onOpenBatch={openReports} /> :
+          view === 'channels' ? <ChannelManagement /> :
           view === 'reports' ? <InspectionReports onSelect={setSelected} onSchedules={() => setView('worker')}
             onOpenCaptureLog={openCaptureLog} initialBatch={reportBatch} /> :
           view === 'worker' ? <SnapshotWorker onOpenReports={openReports} /> : <>

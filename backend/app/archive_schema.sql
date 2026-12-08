@@ -199,6 +199,11 @@ IF OBJECT_ID(N'dbo.channel_imports', N'U') IS NULL
     CREATE TABLE dbo.channel_imports (
         report_id VARCHAR(64) COLLATE Latin1_General_100_BIN2 NOT NULL PRIMARY KEY
     );
+IF OBJECT_ID(N'dbo.channel_scan_state', N'U') IS NULL
+    CREATE TABLE dbo.channel_scan_state (
+        id INT NOT NULL PRIMARY KEY CHECK(id=1),
+        definition NVARCHAR(MAX) NOT NULL CHECK(ISJSON(definition)=1)
+    );
 IF OBJECT_ID(N'dbo.archive_migrations', N'U') IS NULL
     CREATE TABLE dbo.archive_migrations (
         name VARCHAR(64) COLLATE Latin1_General_100_BIN2 NOT NULL PRIMARY KEY,

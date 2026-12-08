@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Literal
 
 import pyodbc
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, Field, ValidationError
 
 from app.archive_database import ArchiveMigrationRequired, archive_connection, require_archive_migration
 from app.recorder import MAX_CHANNELS
@@ -26,6 +26,10 @@ class ChannelObservation(BaseModel):
     status: Literal["available", "not_found", "unverified"]
     message: str
     checked_at: datetime
+
+
+class ChannelExclusionRequest(BaseModel):
+    skip: bool = Field(strict=True)
 
 
 class ChannelExclusions:
