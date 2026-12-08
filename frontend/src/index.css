@@ -223,7 +223,7 @@ h1 { font-size: 29px; font-weight: 650; color: #172b43; letter-spacing: -.8px; l
 .worker-panel-body .capture-brand-card progress { margin-top: 0; }
 .capture-brand-card .button { justify-self: start; }
 .schedule-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr)); gap: 12px; }
-.schedule-card { border: 1px solid #dae2eb; border-radius: 8px; padding: 16px; min-width: 0; }
+.schedule-card { border: 1px solid #dae2eb; border-radius: 8px; padding: 16px; min-width: 0; font-size: 13px; }
 .schedule-card > div:first-child { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
 .schedule-card h3 { margin: 0; overflow-wrap: anywhere; }
 .schedule-card code { display: block; margin: 10px 0; overflow-wrap: anywhere; }
