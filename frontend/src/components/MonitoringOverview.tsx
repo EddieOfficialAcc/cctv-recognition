@@ -82,8 +82,6 @@ export function MonitoringOverview({ onSchedules, onReports, onManualCapture, on
         <Icon name="refresh" size={16} />{t('refresh')}
       </button>
     </div>
-    {data && <ComparisonSummary board={data.board} failed={data.boardFailed}
-      onOpenBoard={onOpenBoard} onOpenBatch={onReports} onOpenCapture={onManualCapture} />}
     <section className="monitoring-hero" aria-labelledby="monitoring-title">
       <div className="monitoring-hero-copy">
         <span className="hero-label"><Icon name="clock" size={15} />{t('monitoringAutomatic')}</span>
@@ -102,6 +100,8 @@ export function MonitoringOverview({ onSchedules, onReports, onManualCapture, on
         </li>)}
       </ol>
     </section>
+    {data && <ComparisonSummary board={data.board} failed={data.boardFailed}
+      onOpenBoard={onOpenBoard} onOpenBatch={onReports} onOpenCapture={onManualCapture} />}
     <div className={`monitoring-status${ready && !error ? ' is-ready' : ''}`} role="status">
       <Icon name={ready && !error ? 'check' : 'info'} size={19} />
       <strong>{t(statusKey)}</strong>

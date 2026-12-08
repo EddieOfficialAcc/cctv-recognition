@@ -273,10 +273,9 @@ h1 { font-size: 29px; font-weight: 650; color: #172b43; letter-spacing: -.8px; l
 .report-selection select { margin-top: 6px; }
 .report-selection .badge { justify-self: start; background: #eaf1f5; color: #304c60; margin-bottom: 7px; }
 .batch-review .filter-bar input, .batch-review .filter-bar select { min-height: 44px; font-size: 14px; }
-.batch-filters, .batch-gallery-filters { display: flex; flex-wrap: wrap; align-items: end; gap: 16px; }
-.batch-filters { padding: 18px 24px; }
-.batch-filters label, .batch-gallery-filters label { flex: 1 1 150px; min-width: 0; font-size: 12px; color: #596d84; }
-.batch-filters select, .batch-filters input, .batch-gallery-filters input, .batch-gallery-filters select { margin-top: 6px; }
+.batch-gallery-filters { display: flex; flex-wrap: wrap; align-items: end; gap: 16px; }
+.batch-gallery-filters label { flex: 1 1 150px; min-width: 0; font-size: 12px; color: #596d84; }
+.batch-gallery-filters input, .batch-gallery-filters select { margin-top: 6px; }
 .batch-gallery .batch-gallery-filters { padding: 0; align-items: flex-end; gap: 16px; }
 .batch-gallery-filters .configuration-actions { flex-wrap: nowrap; }
 .batch-gallery-filters .button { min-height: 44px; }

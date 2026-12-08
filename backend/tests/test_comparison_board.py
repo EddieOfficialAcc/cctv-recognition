@@ -4,12 +4,15 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 from uuid import uuid4
 
+import pyodbc
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.auth import require_user
+from app.comparison_board import router as comparison_router
 from app.main import app
 from app.recognition_models import RecognitionCheck, RecognitionRecord
 from app.snapshot_analysis import AnalysisInput, AnalysisQueue
@@ -17,6 +20,46 @@ from app.snapshot_batches import BatchReport
 
 
 from tests.sqlserver_support import SqlServerArchiveTestCase
+
+
+class ComparisonShopSearchTest(unittest.TestCase):
+    def test_shop_name_search_applies_before_pagination_and_keeps_regions_separate(self):
+        now = datetime.now(timezone.utc)
+        batch = BatchReport(id=uuid4(), started_at=now, status="completed", items=[])
+        rows = []
+        for region in ("Hong Kong", "Macau", "Hong Kong"):
+            item_id = uuid4()
+            record = RecognitionRecord(
+                id=item_id, shop_code="001", camera_name="Entrance", region=region,
+                filename="image.jpeg", uploaded_at=now, captured_at=now, width=100, height=100,
+                outcome="needs_review", analyzer_version="vision-llm-v1", checks=[],
+            )
+            analysis = AnalysisInput(id=item_id, shop_code="001", region=region, channel=1,
+                                     captured_at=now, path="image.jpeg", digest="digest")
+            rows.append({"status": "completed", "input": analysis.model_dump_json(),
+                         "result": record.model_dump_json(), "previous_captured_at": None, "has_previous": 0})
+        queue = MagicMock()
+        queue.connection.return_value.__enter__.return_value.execute.return_value.fetchall.return_value = rows
+        api = FastAPI()
+        api.include_router(comparison_router)
+        api.dependency_overrides[require_user] = lambda: "operator"
+        with patch("app.comparison_board.RecorderSettings", return_value=SimpleNamespace(snapshot_dir=Path("."))), \
+             patch("app.comparison_board._reports", return_value=[batch]), \
+             patch("app.comparison_board.AnalysisQueue", return_value=queue), \
+             patch("app.comparison_board._matching_snapshot_shops", return_value=[("001", "Hong Kong")]) as lookup, \
+             TestClient(api) as client:
+            response = client.get("/api/comparison-board", params={
+                "filter": "all", "search": "Central", "page": 2, "page_size": 1,
+            })
+            lookup.side_effect = pyodbc.OperationalError("private database")
+            failure = client.get("/api/comparison-board", params={"search": "Central"})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["total"], 2)
+        self.assertEqual(response.json()["items"][0]["region"], "Hong Kong")
+        self.assertEqual(lookup.call_count, 2)
+        lookup.assert_called_with("Central", include_numeric=True)
+        self.assertEqual(failure.status_code, 503)
+        self.assertNotIn("private database", failure.text)
 
 
 @patch.dict(os.environ, {"SNAPSHOT_ANALYSIS_WORKER_ENABLED": "false"})

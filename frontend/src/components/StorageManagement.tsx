@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import {
-  deleteCleanupBatch, deleteRecords, fetchCleanupBatches, fetchStorageHistory, fetchStorageStatus,
-  inspectionStatusKeys, type CleanupBatch, type CleanupBatchPage, type SessionUser, type StorageHistory, type StorageStatus,
+  deleteCleanupBatch, deleteRecords, fetchCleanupBatches, fetchStorageCapacity, fetchStorageHistory, fetchStorageStatus,
+  inspectionStatusKeys, type CleanupBatch, type CleanupBatchPage, type SessionUser, type StorageCapacity, type StorageHistory, type StorageStatus,
 } from '../api'
 import { useLocale } from '../localization'
 import { formatStorageBytes } from '../storageChart'
@@ -14,6 +14,8 @@ export function StorageManagement({ user, onReports, onRecords }: {
 }) {
   const { t, language, errorMessage, formatDate } = useLocale()
   const [data, setData] = useState<StorageStatus | null>(null)
+  const [capacity, setCapacity] = useState<StorageCapacity | null>(null)
+  const [capacityError, setCapacityError] = useState<Error | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<Error | null>(null)
   const [refresh, setRefresh] = useState(0)
@@ -48,6 +50,14 @@ export function StorageManagement({ user, onReports, onRecords }: {
 
   useEffect(() => {
     const controller = new AbortController()
+    void fetchStorageCapacity(controller.signal).then(result => {
+      if (!controller.signal.aborted) { setCapacity(result); setCapacityError(null) }
+    }).catch(cause => {
+      if (!controller.signal.aborted) {
+        console.error('Storage capacity failed to load:', cause)
+        setCapacityError(cause instanceof Error ? cause : new Error(String(cause)))
+      }
+    })
     let pending = false
     async function load(force: boolean) {
       if (pending) return
@@ -55,7 +65,7 @@ export function StorageManagement({ user, onReports, onRecords }: {
       try {
         const result = await fetchStorageStatus(controller.signal, force)
         if (!controller.signal.aborted) {
-          setData(result); setError(null); setUpdatedAt(new Date().toISOString())
+          setData(result); setCapacity(result); setCapacityError(null); setError(null); setUpdatedAt(new Date().toISOString())
         }
       } catch (cause) {
         if (!controller.signal.aborted) {
@@ -111,6 +121,7 @@ export function StorageManagement({ user, onReports, onRecords }: {
   }, [user.is_superuser, batchPage, refresh])
 
   const bytes = (value: number) => formatStorageBytes(value, language)
+  const currentCapacity = capacity ?? data
   const statusKey = { healthy: 'storageHealthy', warning: 'storageWarning', critical: 'storageCritical' } as const
   function resetHistory() { setHistory(null); setHistoryLoading(true); setHistoryError(null) }
   function reload() { setLoading(true); setError(null); resetHistory(); setRefresh(value => value + 1) }
@@ -135,24 +146,26 @@ export function StorageManagement({ user, onReports, onRecords }: {
       <button className="button secondary" onClick={reload} disabled={loading}><Icon name="refresh" size={16} />{t('refresh')}</button>
     </div>
     {error && <div className="error-message" role="alert">{errorMessage(error)} {data && t('storageStale')} <button className="text-button" onClick={reload}>{t('tryAgain')}</button></div>}
+    {capacityError && !data && <div className="error-message" role="alert">{errorMessage(capacityError)}</div>}
     {eventError && <div className="error-message" role="alert">{t('storageEventsError')}</div>}
-    {loading && !data ? <div className="empty-state" role="status"><span className="spinner large" /><p>{t('storageLoading')}</p></div> :
-      data && <>
-        <p className="storage-history-note">{t('storageUpdated', { time: formatDate(updatedAt, true) })}</p>
-        <div className="coverage-banner" role={data.status === 'critical' ? 'alert' : 'status'}>
-          <Icon name={data.status === 'healthy' ? 'info' : 'alert'} size={21} />
-          <div><strong>{t(statusKey[data.status])}</strong><p>{t(data.status === 'healthy' ? 'storageHealthyHint' : data.status === 'warning' ? 'storageWarningHint' : 'storageCriticalHint')}</p></div>
+    {data && <p className="storage-history-note">{t('storageUpdated', { time: formatDate(updatedAt, true) })}</p>}
+    {currentCapacity && <>
+        <div className="coverage-banner" role={currentCapacity.status === 'critical' ? 'alert' : 'status'}>
+          <Icon name={currentCapacity.status === 'healthy' ? 'info' : 'alert'} size={21} />
+          <div><strong>{t(statusKey[currentCapacity.status])}</strong><p>{t(currentCapacity.status === 'healthy' ? 'storageHealthyHint' : currentCapacity.status === 'warning' ? 'storageWarningHint' : 'storageCriticalHint')}</p></div>
         </div>
         <section className="stats-grid" aria-label={t('storageManagement')}>
           {([
-            ['storageFree', bytes(data.free_bytes), 'storageFreeHint'],
-            ['storageTotal', bytes(data.total_bytes), 'storageTotalHint'],
-            ['storageArchive', bytes(data.archive_bytes), 'storageArchiveHint'],
-            ['storageReserve', bytes(data.reserve_bytes), 'storageReserveHint'],
+            ['storageFree', bytes(currentCapacity.free_bytes), 'storageFreeHint'],
+            ['storageTotal', bytes(currentCapacity.total_bytes), 'storageTotalHint'],
+            ['storageArchive', data ? bytes(data.archive_bytes) : t('storageLoading'), 'storageArchiveHint'],
+            ['storageReserve', bytes(currentCapacity.reserve_bytes), 'storageReserveHint'],
           ] as const).map(([label, value, hint]) => <div className="stat-card" key={label}>
             <span className="stat-top">{t(label)}</span><strong className="stat-value">{value}</strong><span className="stat-detail">{t(hint)}</span>
           </div>)}
         </section>
+    </>}
+    {loading && !currentCapacity && <div className="empty-state" role="status"><span className="spinner large" /><p>{t('storageLoading')}</p></div>}
         <section className="records-panel storage-history-panel" aria-label={t('storageHistory')}>
           <div className="panel-heading"><h2>{t('storageHistory')}</h2>
             <label className="storage-period">{t('storagePeriod')}
@@ -171,7 +184,7 @@ export function StorageManagement({ user, onReports, onRecords }: {
               history && <StorageHistoryChart samples={history.samples} hours={hours} />}
           </div>
         </section>
-        <section className="records-panel rules-card">
+        {data && <section className="records-panel rules-card">
           <div className="panel-heading"><h2>{t('storageBreakdown')}</h2></div>
           <div className="rules-card-body">
             <p>{t('storageBatches')}: <strong>{bytes(data.batch_bytes)}</strong></p>
@@ -188,8 +201,7 @@ export function StorageManagement({ user, onReports, onRecords }: {
               <button className="button secondary" onClick={onRecords}>{t('recognitionRecords')}</button>
             </div>
           </div>
-        </section>
-      </>}
+        </section>}
     {user.is_superuser && <section className="records-panel" aria-label={t('storageCleanup')}>
       <div className="panel-heading"><h2>{t('storageCleanup')}</h2>
         <button className="button secondary compact danger" onClick={() => { setDeleteError(null); setDeleting('all') }}>

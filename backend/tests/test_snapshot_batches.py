@@ -58,6 +58,7 @@ class CaptureReviewApiTest(unittest.TestCase):
         )
         for name, value in (
             ("_refresh_reports", None), ("_read_report", self.report),
+            ("_matching_snapshot_shops", []),
             ("_report_recorder_keys", {1: "recorder-one", 2: "recorder-two"}),
             ("RecorderSettings", RecorderSettings(_env_file=None, snapshot_dir=Path("unused-test-archive"))),
         ):
@@ -222,12 +223,33 @@ class CaptureReviewApiTest(unittest.TestCase):
         self.assertEqual(self.client.get(url, params={"status": "failed", "search": "001"}).json()["total"], 2)
         self.assertEqual(self.client.get(url, params={"search": "x" * 101}).status_code, 422)
 
+    def test_capture_search_matches_shop_name_before_pagination_and_by_region(self) -> None:
+        self.report.items[1].region = "Macau"
+        url = f"/api/snapshot-batches/{self.report.id}/items"
+        with patch("app.snapshot_batches._matching_snapshot_shops", return_value=[("001", "Hong Kong")]) as lookup:
+            result = self.client.get(url, params={"search": " Central ", "page_size": 1, "page": 2}).json()
+        lookup.assert_called_once_with(" Central ", include_numeric=True)
+        self.assertEqual(result["total"], 24)
+        self.assertEqual(result["items"][0]["id"], str(self.report.items[2].id))
+
     def test_capture_report_is_available_inline_without_download_headers(self) -> None:
         response = self.client.get(f"/api/snapshot-batches/{self.report.id}/report")
         self.assertEqual(response.status_code, 200)
         self.assertNotIn("content-disposition", response.headers)
         self.assertEqual(response.headers["cache-control"], "no-store")
         self.assertEqual(response.json(), self.report.model_dump(mode="json"))
+
+
+class ShopNameLookupTest(unittest.TestCase):
+    def test_numeric_and_ambiguous_names(self) -> None:
+        with patch("app.snapshot_batches.connect") as connect, patch("app.snapshot_batches.DatabaseSettings"):
+            connect.return_value.cursor.return_value.execute.return_value.fetchall.return_value = [
+                ("001", "Hong Kong", "Central 123"), ("001", "Macau", "Other"),
+                ("002", "Hong Kong", "Central 123"), ("002", "Hong Kong", None),
+            ]
+            self.assertEqual(batches._matching_snapshot_shops(" 123 ", include_numeric=True),
+                             [("001", "Hong Kong")])
+            self.assertEqual(batches._matching_snapshot_shops("123"), [])
 
 
 class ChannelExclusionBatchReadTest(unittest.TestCase):

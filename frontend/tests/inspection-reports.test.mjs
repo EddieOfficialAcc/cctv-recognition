@@ -104,6 +104,26 @@ test('batch library and gallery request bounded server pages and validate galler
   }
 })
 
+test('batch library renders without filter controls', async () => {
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom' })
+  const oldStorage = globalThis.localStorage
+  try {
+    globalThis.localStorage = { getItem: () => 'en' }
+    const { BatchLibrary } = await server.ssrLoadModule('/src/components/BatchLibrary.tsx')
+    const { LocaleContext, useLanguageState } = await server.ssrLoadModule('/src/localization.ts')
+    function Provider({ children }) {
+      return React.createElement(LocaleContext.Provider, { value: useLanguageState() }, children)
+    }
+    const html = renderToStaticMarkup(React.createElement(Provider, null,
+      React.createElement(BatchLibrary, { revision: 0, active: true, onOpen() {} })))
+    assert.doesNotMatch(html, /batch-filters|<select|type="date"/)
+  } finally {
+    if (oldStorage === undefined) delete globalThis.localStorage
+    else globalThis.localStorage = oldStorage
+    await server.close()
+  }
+})
+
 test('batch library combines sources, preserves occurrences and filters Hong Kong capture dates inclusively', async () => {
   const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom' })
   try {

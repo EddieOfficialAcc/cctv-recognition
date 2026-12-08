@@ -51,21 +51,16 @@ export function BatchLibrary({ revision, active, onOpen }: {
   revision: number; active: boolean; onOpen: (id: string) => void
 }) {
   const { t, errorMessage } = useLocale()
-  const [source, setSource] = useState('')
-  const [schedule, setSchedule] = useState('')
-  const [status, setStatus] = useState('')
-  const [from, setFrom] = useState('')
-  const [to, setTo] = useState('')
   const [page, setPage] = useState(1)
   const [data, setData] = useState<BatchLibraryPage | null>(null)
   const [settledKey, setSettledKey] = useState('')
   const [error, setError] = useState<Error | null>(null)
-  const requestKey = JSON.stringify([page, source, schedule, status, from, to, active])
+  const requestKey = JSON.stringify([page, active])
   const loading = settledKey !== requestKey
   useEffect(() => {
     if (!active) return
     const controller = new AbortController()
-    void fetchBatchLibrary(page, { source, schedule, status, from, to }, controller.signal).then(result => {
+    void fetchBatchLibrary(page, { source: '', schedule: '', status: '', from: '', to: '' }, controller.signal).then(result => {
       if (controller.signal.aborted) return
       const last = Math.max(1, Math.ceil(result.total / result.page_size))
       if (page > last) { setPage(last); return }
@@ -76,33 +71,11 @@ export function BatchLibrary({ revision, active, onOpen }: {
       setError(cause instanceof Error ? cause : new Error(String(cause))); setSettledKey(requestKey)
     })
     return () => controller.abort()
-  }, [page, source, schedule, status, from, to, active, revision, requestKey])
+  }, [page, active, revision, requestKey])
   const pages = Math.max(1, Math.ceil((data?.total ?? 0) / 6))
   const currentPage = Math.min(page, pages)
   return <section className="records-panel batch-library" aria-label={t('batchLibrary')}>
     <div className="panel-heading"><h2>{t('batchLibrary')}</h2><span>{t('batchCount', { count: data?.total ?? 0 })}</span></div>
-    <div className="filter-bar batch-filters">
-      <label>{t('batchSource')}<select value={source} onChange={event => {
-        setSource(event.target.value); setSchedule(''); setPage(1)
-      }}><option value="">{t('batchSourceAll')}</option><option value="manual">{t('batchSourceManual')}</option>
-        <option value="scheduled">{t('batchSourceScheduled')}</option></select></label>
-      <label>{t('scheduleName')}<select value={schedule} disabled={source === 'manual'} onChange={event => {
-        setSchedule(event.target.value); setPage(1)
-      }}><option value="">{t('batchAllSchedules')}</option>
-        {data?.schedules.map(name =>
-          <option key={name} value={name}>{name}</option>)}</select></label>
-      <label>{t('scheduleStatus')}<select value={status} onChange={event => {
-        setStatus(event.target.value); setPage(1)
-      }}><option value="">{t('batchReportAllResults')}</option>
-        {['completed', 'interrupted', 'running', 'stopped'].map(value =>
-          <option key={value} value={value}>{t(inspectionStatusKeys[value] ?? 'runUnknown')}</option>)}</select></label>
-      <label>{t('batchDateFrom')}<input type="date" value={from} max={to || undefined} onChange={event => {
-        setFrom(event.target.value); setPage(1)
-      }} /></label>
-      <label>{t('batchDateTo')}<input type="date" value={to} min={from || undefined} onChange={event => {
-        setTo(event.target.value); setPage(1)
-      }} /></label>
-    </div>
     <p className="field-hint batch-library-hint">{t('batchLibraryHint')}</p>
     {loading && <p className="empty-state" role="status">{t('loadingTitle')}</p>}
     {error && !loading && <p className="error-message" role="alert">{errorMessage(error)}</p>}

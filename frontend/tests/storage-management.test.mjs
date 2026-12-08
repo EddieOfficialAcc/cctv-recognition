@@ -49,6 +49,7 @@ test('cleanup controls are visible only to superusers in each locale', async () 
         React.createElement(StorageManagement, { user: { username: 'test', is_superuser }, onReports() {}, onRecords() {} })))
       assert.ok(render(true).includes(heading))
       assert.ok(!render(false).includes(heading))
+      assert.match(render(false), /class="records-panel storage-history-panel"/)
     }
   } finally {
     if (oldStorage === undefined) delete globalThis.localStorage

@@ -5,13 +5,14 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, ValidationError
+import pyodbc
 
 from app.auth import require_user
 from app.recorder import RecorderSettings
 from app.recognition_models import RecognitionRecord
 from app.snapshot_analysis import AnalysisInput, AnalysisQueue
 from app.snapshot_analysis_api import queue_errors
-from app.snapshot_batches import _read_report, _reports
+from app.snapshot_batches import _matching_snapshot_shops, _read_report, _reports
 
 logger = logging.getLogger(__name__)
 
@@ -190,10 +191,16 @@ def get_comparison_board(
                     if any(getattr(item, category) == status for category, status in requested_checks)]
     term = search.strip().lower()
     if term:
+        try:
+            shops = set(_matching_snapshot_shops(search, include_numeric=True))
+        except pyodbc.Error as error:
+            logger.error("Comparison shop lookup failed (%s).", type(error).__name__)
+            raise HTTPException(503, "Comparison shop lookup unavailable.") from None
         filtered = [
             item for item in filtered
             if term in item.shop_code.lower() or term in item.camera_name.lower()
             or str(item.channel) == term
+            or (item.shop_code.strip(), item.region.strip()) in shops
         ]
 
     def sort_key(item: BoardItem) -> tuple:

@@ -663,9 +663,9 @@ def batch_summary(batch_id: UUID) -> BatchRun:
     return _batch_summary(root, SnapshotCatalog(root).batch(batch_id))
 
 
-def _matching_snapshot_shops(search: str) -> list[tuple[str, str]]:
+def _matching_snapshot_shops(search: str, *, include_numeric: bool = False) -> list[tuple[str, str]]:
     query = search.strip().casefold()
-    if not query or (query.isascii() and query.isdigit()):
+    if not query or (not include_numeric and query.isascii() and query.isdigit()):
         return []
     with closing(connect(DatabaseSettings())) as connection, closing(connection.cursor()) as cursor:
         rows = cursor.execute("SELECT shop_code, region, shop_name FROM dbo.cctv_config").fetchall()
@@ -712,8 +712,10 @@ def batch_items(batch_id: UUID, page: Annotated[int, Query(ge=1)] = 1,
         matches = [item for item in matches if item.capture_issue == issue]
     term = search.strip().lower()
     if term:
+        shops = set(_matching_snapshot_shops(search, include_numeric=True))
         matches = [item for item in matches if term in item.shop_code.lower()
-                   or term in item.camera_name.lower() or str(item.channel) == term]
+                   or term in item.camera_name.lower() or str(item.channel) == term
+                   or (item.shop_code.strip(), item.region.strip()) in shops]
     start = (page - 1) * page_size
     page_items = matches[start:start + page_size]
     indices = {item.recorder_index for item in page_items if item.channel > 0}

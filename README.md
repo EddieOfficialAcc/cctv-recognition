@@ -94,7 +94,8 @@ coverage details and channel exclusion controls, without duplicating snapshot
 previews or recognition actions. Failed and skipped counts open the corresponding
 brand's channels directly in this log, with recorded reasons shown prominently.
 Capture reports are reviewed in the app; AI report downloads are unchanged.
-The batch library and snapshot gallery filter and paginate on the server
+The batch library lists the newest batches first and paginates on the server;
+the snapshot gallery filters and paginates on the server
 (six batches or 24 snapshots per page). The library can browse beyond the
 latest 100 batches; the compact recent-batch selectors still show the latest 100,
 plus the currently opened batch. Gallery previews can cross page boundaries.
