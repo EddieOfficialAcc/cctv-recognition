@@ -9,6 +9,40 @@ import { Icon } from './Icon'
 import { StorageHistoryChart } from './StorageHistoryChart'
 import { Dialog } from './Dialog'
 
+export function StorageBreakdown({ data, onReports, onRecords }: {
+  data: StorageStatus; onReports: () => void; onRecords: () => void
+}) {
+  const { t, language } = useLocale()
+  const bytes = (value: number) => formatStorageBytes(value, language)
+  const details = [
+    ['storageBatches', bytes(data.batch_bytes)],
+    ['storageManual', bytes(data.manual_bytes)],
+    ['storageOther', bytes(data.other_bytes)],
+    ['storageFileCount', data.file_count.toLocaleString(language)],
+    ['storageSnapshots', data.snapshot_count.toLocaleString(language)],
+  ] as const
+  return <section className="records-panel rules-card">
+    <div className="panel-heading"><h2>{t('storageBreakdown')}</h2></div>
+    <div className="rules-card-body">
+      <dl className="storage-breakdown-grid">
+        {details.map(([label, value]) => <div key={label}>
+          <dt>{t(label)}</dt><dd>{value}</dd>
+        </div>)}
+      </dl>
+      <div className="storage-breakdown-notes">
+        <p>{t('storageWarningThreshold', { size: bytes(data.warning_bytes) })}</p>
+        <p>{t('storageCacheHint')}</p>
+        <p>{t('storageScope')}</p>
+        <p>{t('storageNoCleanup')}</p>
+      </div>
+      <div className="configuration-actions">
+        <button className="button secondary" onClick={onReports}>{t('inspectionReports')}</button>
+        <button className="button secondary" onClick={onRecords}>{t('recognitionRecords')}</button>
+      </div>
+    </div>
+  </section>
+}
+
 export function StorageManagement({ user, onReports, onRecords }: {
   user: SessionUser; onReports: () => void; onRecords: () => void
 }) {
@@ -184,24 +218,7 @@ export function StorageManagement({ user, onReports, onRecords }: {
               history && <StorageHistoryChart samples={history.samples} hours={hours} />}
           </div>
         </section>
-        {data && <section className="records-panel rules-card">
-          <div className="panel-heading"><h2>{t('storageBreakdown')}</h2></div>
-          <div className="rules-card-body">
-            <p>{t('storageBatches')}: <strong>{bytes(data.batch_bytes)}</strong></p>
-            <p>{t('storageManual')}: <strong>{bytes(data.manual_bytes)}</strong></p>
-            <p>{t('storageOther')}: <strong>{bytes(data.other_bytes)}</strong></p>
-            <p>{t('storageFiles', { count: data.file_count.toLocaleString(language) })}</p>
-            <p>{t('storageSnapshots')}: <strong>{data.snapshot_count.toLocaleString(language)}</strong></p>
-            <p>{t('storageWarningThreshold', { size: bytes(data.warning_bytes) })}</p>
-            <p>{t('storageCacheHint')}</p>
-            <p>{t('storageScope')}</p>
-            <p>{t('storageNoCleanup')}</p>
-            <div className="configuration-actions">
-              <button className="button secondary" onClick={onReports}>{t('inspectionReports')}</button>
-              <button className="button secondary" onClick={onRecords}>{t('recognitionRecords')}</button>
-            </div>
-          </div>
-        </section>}
+    {data && <StorageBreakdown data={data} onReports={onReports} onRecords={onRecords} />}
     {user.is_superuser && <section className="records-panel" aria-label={t('storageCleanup')}>
       <div className="panel-heading"><h2>{t('storageCleanup')}</h2>
         <button className="button secondary compact danger" onClick={() => { setDeleteError(null); setDeleting('all') }}>

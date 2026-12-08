@@ -19,18 +19,12 @@ export function storagePlot(samples: StorageSample[], metric: StorageMetric, hou
   const maximum = high + padding
   const end = Date.parse(samples[samples.length - 1].sampled_at)
   const start = end - hours * 3600_000
-  const gap = Math.max(60, Math.ceil(hours * 60 / 240) * 60) * 2000
   const points = samples.map((sample, index) => ({
     x: 90 + (Date.parse(sample.sampled_at) - start) / (end - start) * 600,
     y: 150 - (sample[metric] - minimum) / (maximum - minimum) * 130,
     index,
   }))
-  const paths: string[] = []
-  for (const point of points) {
-    const disconnected = point.index === 0 ||
-      Date.parse(samples[point.index].sampled_at) - Date.parse(samples[point.index - 1].sampled_at) > gap
-    if (disconnected) paths.push(`M${point.x},${point.y}`)
-    else paths[paths.length - 1] += ` L${point.x},${point.y}`
-  }
+  const paths = points.length ? [points.map((point, index) =>
+    `${index === 0 ? 'M' : 'L'}${point.x},${point.y}`).join(' ')] : []
   return { points, paths, minimum, maximum, start, end }
 }

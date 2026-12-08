@@ -357,7 +357,8 @@ original camera snapshots (not thumbnails or other archive files). Snapshot coun
 are inventory, not cumulative captures: deleting images decreases the count.
 Choose the last hour, 24 hours, 7 days or 30 days; hover or use the keyboard-accessible
 sample slider to inspect values in Hong Kong time. Each chart has an independent
-value scale, and gaps are not filled with invented readings.
+value scale. Lines connect recorded samples; values between samples are estimates,
+not additional observations.
 
 Apply the additive schema update with `python -m app.schema` from `backend/`
 before deploying this feature. Completion observations are stored in `dbo.storage_history`,

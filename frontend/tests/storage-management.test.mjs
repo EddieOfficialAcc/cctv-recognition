@@ -115,14 +115,15 @@ test('storage history validates ordered timestamped inventory samples and range 
   } finally { globalThis.fetch = oldFetch }
 })
 
-test('chart positions reflect actual time, retain changes and break across missing observations', () => {
+test('chart connects sparse observations at their actual times', () => {
   const samples = [
     { sampled_at: '2026-12-07T04:00:00Z', snapshot_count: 0 },
     { sampled_at: '2026-12-07T04:01:00Z', snapshot_count: 10 },
     { sampled_at: '2026-12-07T04:10:00Z', snapshot_count: 4 },
   ]
   const plot = storagePlot(samples, 'snapshot_count', 1)
-  assert.equal(plot.paths.length, 2)
+  assert.equal(plot.paths.length, 1)
+  assert.equal((plot.paths[0].match(/L/g) ?? []).length, 2)
   assert.equal(plot.points[2].x, 690)
   assert.ok(plot.points[1].y < plot.points[2].y)
   assert.ok(Math.abs((plot.points[2].x - plot.points[1].x) / (plot.points[1].x - plot.points[0].x) - 9) < 1e-8)
@@ -130,5 +131,48 @@ test('chart positions reflect actual time, retain changes and break across missi
     const single = storagePlot([{ sampled_at: samples[0].sampled_at, snapshot_count: value }], 'snapshot_count', 24)
     assert.ok(Number.isFinite(single.points[0].y))
     assert.ok(single.maximum > single.minimum)
+    assert.doesNotMatch(single.paths[0], /L/)
+  }
+})
+
+test('storage charts and archive details render readable localized information', async () => {
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom' })
+  const oldStorage = globalThis.localStorage
+  try {
+    const { StorageBreakdown } = await server.ssrLoadModule('/src/components/StorageManagement.tsx')
+    const { StorageHistoryChart } = await server.ssrLoadModule('/src/components/StorageHistoryChart.tsx')
+    const { LocaleContext, useLanguageState } = await server.ssrLoadModule('/src/localization.ts')
+    const data = { total_bytes: 4096, free_bytes: 2000, reserve_bytes: 100, warning_bytes: 200,
+      status: 'healthy', archive_bytes: 1200, batch_bytes: 900, manual_bytes: 200, other_bytes: 100,
+      file_count: 12, snapshot_count: 8 }
+    const samples = [
+      { ...data, sampled_at: '2026-12-07T04:00:00Z' },
+      { ...data, sampled_at: '2026-12-07T12:00:00Z', snapshot_count: 9 },
+      { ...data, sampled_at: '2026-12-08T03:00:00Z', snapshot_count: 10 },
+    ]
+    for (const [language, files, hint] of [
+      ['en', 'Files counted', 'Lines connect recorded samples'],
+      ['zh-Hant', '已計算檔案', '線條連接已記錄的取樣'],
+      ['zh-Hans', '已计算文件', '线条连接已记录的采样'],
+    ]) {
+      globalThis.localStorage = { getItem: () => language }
+      function Provider({ children }) {
+        return React.createElement(LocaleContext.Provider, { value: useLanguageState() }, children)
+      }
+      const render = element => renderToStaticMarkup(React.createElement(Provider, null, element))
+      const details = render(React.createElement(StorageBreakdown, { data, onReports() {}, onRecords() {} }))
+      assert.match(details, /<dl class="storage-breakdown-grid">/)
+      assert.equal((details.match(/<dt>/g) ?? []).length, 5)
+      assert.ok(details.includes(files))
+      assert.match(details, /<dd>12<\/dd>/)
+      assert.match(details, /class="storage-breakdown-notes"/)
+      const chart = render(React.createElement(StorageHistoryChart, { samples, hours: 24 }))
+      assert.equal((chart.match(/class="storage-line"[^>]* d="M[^"]*L[^"]*L/g) ?? []).length, 3)
+      assert.ok(chart.includes(hint))
+    }
+  } finally {
+    if (oldStorage === undefined) delete globalThis.localStorage
+    else globalThis.localStorage = oldStorage
+    await server.close()
   }
 })
