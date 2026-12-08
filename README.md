@@ -166,10 +166,52 @@ The application database login requires SELECT permission on `dbo.cctv_config`.
 Manual batches and scheduled checks select `DAHAU` and `HIKVISION` rows in
 `dbo.cctv_config` and request channels 1 through `cam_qty`, plus any higher
 channel numbers previously discovered by a channel audit. Excluded channels
-are skipped; channel numbers are never renumbered to close gaps. Dahua uses its CGI
-snapshot endpoint; Hikvision uses ISAPI. Both use HTTP Digest authentication
-and the port embedded in `internal_ip` (default 81). The separate `port` field
-is not used for capture.
+are skipped; channel numbers are never renumbered to close gaps. Dahua uses its CGI snapshot endpoint; Hikvision uses ISAPI by default. Both
+use HTTP Digest authentication and the port embedded in `internal_ip`
+(default 81). The separate `port` field is not used for capture.
+
+To capture from the recorder's live video stream instead, install the current
+backend image and set these values in the backend environment file for both
+the `backend` and `inspection-worker` services:
+
+```dotenv
+SCHEDULED_INSPECTION_CAPTURE_SOURCE=rtsp
+SCHEDULED_INSPECTION_RTSP_PORT=554
+SCHEDULED_INSPECTION_RTSP_STREAM=main
+SCHEDULED_INSPECTION_RTSP_TIMEOUT_SECONDS=8
+```
+
+If the brands use different RTSP ports or stream profiles, override the
+shared defaults with `SCHEDULED_INSPECTION_HIKVISION_RTSP_PORT`,
+`SCHEDULED_INSPECTION_DAHAU_RTSP_PORT`, `SCHEDULED_INSPECTION_HIKVISION_RTSP_STREAM`,
+and/or `SCHEDULED_INSPECTION_DAHAU_RTSP_STREAM`.
+For a staged rollout, set only
+`SCHEDULED_INSPECTION_HIKVISION_CAPTURE_SOURCE=rtsp` or
+`SCHEDULED_INSPECTION_DAHAU_CAPTURE_SOURCE=rtsp`; the other brand keeps the
+shared `snapshot_api` default. Set both only after both mappings are verified.
+
+RTSP capture is opt-in; the default `snapshot_api` mode preserves existing
+behavior until live-stream access has been tested. RTSP uses OpenCV's FFmpeg
+backend over TCP by default (`OPENCV_FFMPEG_CAPTURE_OPTIONS` can override
+OpenCV FFmpeg options), with bounded open/read timeouts, and saves a fresh
+decoded JPEG frame. Hikvision uses `/Streaming/Channels/{channel}01` for main stream
+and `02` for substream; Dahua uses `channel=N&subtype=0` for main and `1` for
+substream. These are vendor-standard URL patterns, not proof of your recorder's
+channel mapping. Configure a stream profile and RTSP port supported by the
+recorder. RTSP failure is reported as capture failure; it never falls back to
+the HTTP snapshot API, because that could silently reintroduce a mismatched
+feed. The capture log records whether an image came from the snapshot API or
+RTSP and the selected stream.
+
+Before enabling RTSP on production schedules, test one known-good channel
+from each brand against the terminal's live view at the same time. Verify
+recorder RTSP access from the backend host, channel numbering, and whether the
+terminal uses main or substream. A frame that can be decoded is not proof by
+itself that it is the intended physical camera. If channel numbering or stream
+paths differ, do not enable batch capture until its mapping is corrected.
+RTSP uses the recorder credentials already configured in `dbo.cctv_config`
+or the existing private password settings; credential-bearing URLs are never
+written to capture reports or application errors.
 
 The backend uses each row's `admin_name` and `admin_password` when present,
 falling back to `admin` and the respective private

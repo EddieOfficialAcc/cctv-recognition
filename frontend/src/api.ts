@@ -163,6 +163,8 @@ export interface InspectionItem {
   status: string
   capture_status?: CaptureStatus
   capture_issue?: CaptureIssue
+  capture_source?: 'snapshot_api' | 'rtsp' | null
+  capture_stream?: 'main' | 'sub' | null
   coverage_method: string
   message: string
   captured_at: string | null
@@ -392,6 +394,10 @@ function isInspectionItem(value: unknown): value is InspectionItem {
     (value.capture_status === undefined || (typeof value.capture_status === 'string' &&
       Object.hasOwn(captureStatusKeys, value.capture_status))) &&
     (value.capture_issue === undefined || isCaptureIssue(value.capture_issue)) &&
+    (value.capture_source === undefined || value.capture_source === null ||
+      value.capture_source === 'snapshot_api' || value.capture_source === 'rtsp') &&
+    (value.capture_stream === undefined || value.capture_stream === null ||
+      value.capture_stream === 'main' || value.capture_stream === 'sub') &&
     ['excluded', 'can_exclude'].every(key => value[key] === undefined || typeof value[key] === 'boolean')
 }
 

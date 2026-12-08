@@ -432,6 +432,8 @@ def _capture_batch(root: Path, report: BatchReport, recorders: dict[int, Recorde
                             ready.append(index)
                         continue
                     item.status = "capturing"
+                    item.capture_source = recorders[index].capture_source
+                    item.capture_stream = recorders[index].capture_stream
                     write_progress()
                     active[pool.submit(_download_snapshot, recorders[index], item.channel,
                                        report.channel_audit_max is not None)] = item

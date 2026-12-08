@@ -1,13 +1,20 @@
 """Read-only Dahua and Hikvision snapshot adapters."""
 from functools import cached_property
 import ipaddress
+import os
 from pathlib import Path
 import re
+from typing import Literal
 from urllib.error import HTTPError, URLError
 from urllib.request import (
     HTTPDigestAuthHandler, HTTPPasswordMgrWithDefaultRealm, HTTPRedirectHandler,
     OpenerDirector, ProxyHandler, build_opener,
 )
+from urllib.parse import quote, urlsplit
+
+os.environ.setdefault("OPENCV_FFMPEG_CAPTURE_OPTIONS", "rtsp_transport;tcp")
+
+import cv2
 
 from app.inspection import MAX_UPLOAD_BYTES
 from app.snapshot_storage import DEFAULT_SNAPSHOT_DIR
@@ -29,6 +36,16 @@ class RecorderSettings(BaseSettings):
     hikvision_password: SecretStr = SecretStr("")
     snapshot_dir: Path = DEFAULT_SNAPSHOT_DIR
     capture_concurrency: int = Field(default=4, ge=1, le=16)
+    capture_source: Literal["snapshot_api", "rtsp"] = "snapshot_api"
+    rtsp_port: int = Field(default=554, ge=1, le=65535)
+    rtsp_stream: Literal["main", "sub"] = "main"
+    rtsp_timeout_seconds: int = Field(default=8, ge=1, le=30)
+    dahua_capture_source: Literal["snapshot_api", "rtsp"] | None = None
+    hikvision_capture_source: Literal["snapshot_api", "rtsp"] | None = None
+    dahua_rtsp_port: int | None = Field(default=None, ge=1, le=65535)
+    hikvision_rtsp_port: int | None = Field(default=None, ge=1, le=65535)
+    dahua_rtsp_stream: Literal["main", "sub"] | None = None
+    hikvision_rtsp_stream: Literal["main", "sub"] | None = None
 
 
 class RecorderError(RuntimeError):
@@ -74,9 +91,29 @@ class Recorder:
             raise RecorderError("Recorder credentials are incomplete.")
         self.base = f"http://{_address(internal_ip)}"
         self.brand = brand.strip().upper()
+        self.username = username.strip()
+        self.password = password
+        self.settings = RecorderSettings()
         manager = HTTPPasswordMgrWithDefaultRealm()
-        manager.add_password(None, self.base, username.strip(), password)
+        manager.add_password(None, self.base, self.username, password)
         self._password_manager = manager
+
+    @property
+    def capture_source(self) -> Literal["snapshot_api", "rtsp"]:
+        brand = self.brand.lower()
+        return getattr(self.settings, f"{brand}_capture_source", None) or self.settings.capture_source
+
+    @property
+    def capture_stream(self) -> Literal["main", "sub"] | None:
+        if self.capture_source != "rtsp":
+            return None
+        brand = self.brand.lower()
+        return (getattr(self.settings, f"{brand}_rtsp_stream", None) or self.settings.rtsp_stream)
+
+    @property
+    def rtsp_port(self) -> int:
+        brand = self.brand.lower()
+        return getattr(self.settings, f"{brand}_rtsp_port", None) or self.settings.rtsp_port
 
     @cached_property
     def opener(self) -> OpenerDirector:
@@ -102,6 +139,8 @@ class Recorder:
     def snapshot(self, channel: int, *, canonical_only: bool = False) -> bytes:
         if not 1 <= channel <= MAX_CHANNELS:
             raise RecorderError("Invalid channel number.")
+        if self.capture_source == "rtsp":
+            return self._rtsp_snapshot(channel)
         if self.brand == "HIKVISION":
             paths = (
                 f"/ISAPI/Streaming/channels/{channel * 100 + 1}/picture",
@@ -114,3 +153,45 @@ class Recorder:
                     continue
             raise RecorderChannelNotFoundError("Recorder returned HTTP 404 for the configured channel.")
         return self._get(f"/cgi-bin/snapshot.cgi?channel={channel}", MAX_UPLOAD_BYTES)
+
+    def _rtsp_snapshot(self, channel: int) -> bytes:
+        address = urlsplit(self.base).hostname
+        if address is None:
+            raise RecorderError("Invalid recorder address for RTSP capture.")
+        host = f"[{address}]" if ":" in address else address
+        credentials = f"{quote(self.username, safe='')}:{quote(self.password, safe='')}@"
+        stream = 1 if self.capture_stream == "main" else 2
+        if self.brand == "HIKVISION":
+            path = f"/Streaming/Channels/{channel * 100 + stream}"
+        else:
+            subtype = 0 if self.capture_stream == "main" else 1
+            path = f"/cam/realmonitor?channel={channel}&subtype={subtype}"
+        url = f"rtsp://{credentials}{host}:{self.rtsp_port}{path}"
+        timeout_ms = self.settings.rtsp_timeout_seconds * 1000
+        options = [
+            cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, timeout_ms,
+            cv2.CAP_PROP_READ_TIMEOUT_MSEC, timeout_ms,
+        ]
+        capture = None
+        try:
+            capture = cv2.VideoCapture(url, cv2.CAP_FFMPEG, options)
+            if not capture.isOpened():
+                raise RecorderError("RTSP stream could not be opened.")
+            capture.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+            frame = None
+            for _ in range(3):
+                ok, current = capture.read()
+                if not ok or current is None:
+                    break
+                frame = current
+            if frame is None:
+                raise RecorderError("RTSP stream opened but returned no video frame.")
+            ok, encoded = cv2.imencode(".jpg", frame)
+            if not ok:
+                raise RecorderError("RTSP video frame could not be encoded.")
+            return encoded.tobytes()
+        except cv2.error:
+            raise RecorderError("RTSP capture failed. Check stream access and backend FFmpeg support.") from None
+        finally:
+            if capture is not None:
+                capture.release()

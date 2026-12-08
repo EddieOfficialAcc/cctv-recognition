@@ -72,10 +72,14 @@ class CameraConfigurationTest(unittest.TestCase):
             "app.camera_configuration.Recorder",
         ) as recorder:
             recorder.return_value.snapshot.return_value = image.getvalue()
+            recorder.return_value.capture_source = "snapshot_api"
+            recorder.return_value.capture_stream = None
             response = self.client.post("/api/camera-configuration/snapshot", json=payload)
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.headers["content-type"], "image/jpeg")
         self.assertEqual(response.headers["cache-control"], "no-store")
+        self.assertEqual(response.headers["x-capture-source"], "snapshot_api")
+        self.assertEqual(response.headers["x-capture-stream"], "snapshot_api")
         with Image.open(BytesIO(response.content)) as saved:
             self.assertEqual((saved.format, saved.size), ("JPEG", (4, 3)))
         self.assertEqual(cursor.execute.call_args.args[1:], ("001", "Hong Kong"))

@@ -10,7 +10,7 @@ from uuid import uuid4
 from PIL import Image
 
 from app import scheduled_inspection as worker
-from app.recorder import Recorder, RecorderAuthenticationError, RecorderSettings
+from app.recorder import Recorder, RecorderAuthenticationError, RecorderError, RecorderSettings, cv2
 
 
 class ScheduledInspectionTest(unittest.TestCase):
@@ -80,6 +80,80 @@ class ScheduledInspectionTest(unittest.TestCase):
             "http://192.0.2.10:81/ISAPI/Streaming/channels/301/picture",
             timeout=10,
         )
+
+    def test_rtsp_capture_uses_brand_channel_stream_and_latest_decoded_frame(self) -> None:
+        cases = (
+            ("HIKVISION", "sub", "/Streaming/Channels/302"),
+            ("HIKVISION", "main", "/Streaming/Channels/301"),
+            ("DAHAU", "sub", "/cam/realmonitor?channel=3&subtype=1"),
+            ("DAHAU", "main", "/cam/realmonitor?channel=3&subtype=0"),
+        )
+        for brand, stream, path in cases:
+            with self.subTest(brand=brand, stream=stream), patch.dict("os.environ", {
+                "SCHEDULED_INSPECTION_CAPTURE_SOURCE": "rtsp",
+                "SCHEDULED_INSPECTION_RTSP_STREAM": stream,
+                "SCHEDULED_INSPECTION_RTSP_PORT": "8554",
+            }, clear=True):
+                capture = Mock()
+                frames = [object(), object(), object()]
+                capture.isOpened.return_value = True
+                capture.read.side_effect = [(True, frame) for frame in frames]
+                encoded = Mock()
+                encoded.tobytes.return_value = b"fresh-jpeg"
+                with patch("app.recorder.cv2.VideoCapture", return_value=capture) as open_stream, patch(
+                    "app.recorder.cv2.imencode", return_value=(True, encoded),
+                ) as encode:
+                    recorder = Recorder("192.0.2.10:81", "camera user", "p@ss", brand)
+                    self.assertEqual(recorder.snapshot(3), b"fresh-jpeg")
+                open_stream.assert_called_once_with(
+                    f"rtsp://camera%20user:p%40ss@192.0.2.10:8554{path}",
+                    cv2.CAP_FFMPEG,
+                    [
+                        cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 8000,
+                        cv2.CAP_PROP_READ_TIMEOUT_MSEC, 8000,
+                    ],
+                )
+                self.assertEqual(capture.read.call_count, 3)
+                encode.assert_called_once_with(".jpg", frames[-1])
+                capture.release.assert_called_once()
+
+    def test_rtsp_capture_fails_closed_without_http_snapshot_fallback(self) -> None:
+        with patch.dict("os.environ", {"SCHEDULED_INSPECTION_CAPTURE_SOURCE": "rtsp"}, clear=True):
+            capture = Mock()
+            capture.isOpened.return_value = False
+            with patch("app.recorder.cv2.VideoCapture", return_value=capture), patch(
+                "app.recorder.build_opener",
+            ) as http_opener:
+                recorder = Recorder("192.0.2.10", "admin", "test-only", "DAHAU")
+                with self.assertRaisesRegex(RecorderError, "RTSP stream could not be opened"):
+                    recorder.snapshot(1)
+            http_opener.assert_not_called()
+            capture.release.assert_called_once()
+
+    def test_brand_specific_rtsp_settings_override_shared_defaults(self) -> None:
+        with patch.dict("os.environ", {
+            "SCHEDULED_INSPECTION_CAPTURE_SOURCE": "rtsp",
+            "SCHEDULED_INSPECTION_RTSP_STREAM": "sub",
+            "SCHEDULED_INSPECTION_RTSP_PORT": "554",
+            "SCHEDULED_INSPECTION_HIKVISION_RTSP_STREAM": "main",
+            "SCHEDULED_INSPECTION_HIKVISION_RTSP_PORT": "8554",
+        }, clear=True):
+            hikvision = Recorder("192.0.2.10", "admin", "test-only", "HIKVISION")
+            dahua = Recorder("192.0.2.11", "admin", "test-only", "DAHAU")
+            self.assertEqual((hikvision.capture_stream, hikvision.rtsp_port), ("main", 8554))
+            self.assertEqual((dahua.capture_stream, dahua.rtsp_port), ("sub", 554))
+
+    def test_brand_specific_capture_source_allows_a_staged_rtsp_rollout(self) -> None:
+        with patch.dict("os.environ", {
+            "SCHEDULED_INSPECTION_CAPTURE_SOURCE": "snapshot_api",
+            "SCHEDULED_INSPECTION_HIKVISION_CAPTURE_SOURCE": "rtsp",
+        }, clear=True):
+            hikvision = Recorder("192.0.2.10", "admin", "test-only", "HIKVISION")
+            dahua = Recorder("192.0.2.11", "admin", "test-only", "DAHAU")
+            self.assertEqual(hikvision.capture_source, "rtsp")
+            self.assertEqual(hikvision.capture_stream, "main")
+            self.assertEqual(dahua.capture_source, "snapshot_api")
+            self.assertIsNone(dahua.capture_stream)
 
     def test_enabled_worker_requires_shared_password_before_database_access(self) -> None:
         with patch.dict("os.environ", {"SCHEDULED_INSPECTION_ENABLED": "true"}, clear=True), patch(

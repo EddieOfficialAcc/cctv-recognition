@@ -137,6 +137,17 @@ class CaptureReviewApiTest(unittest.TestCase):
         with patch("app.snapshot_batches._read_report", side_effect=HTTPException(404, "Snapshot batch not found.")):
             self.assertEqual(self.client.get(url, params={"status": "failed"}).status_code, 404)
 
+    def test_capture_item_api_preserves_rtsp_source_and_stream_metadata(self) -> None:
+        item = self.report.items[0].model_copy(update={
+            "status": "completed", "has_evidence": True,
+            "capture_source": "rtsp", "capture_stream": "sub",
+        })
+        self.report.items = [item]
+        result = self.client.get(f"/api/snapshot-batches/{self.report.id}/items").json()["items"][0]
+        self.assertEqual((result["capture_source"], result["capture_stream"]), ("rtsp", "sub"))
+        restored = batches.BatchReport.model_validate_json(self.report.model_dump_json()).items[0]
+        self.assertEqual((restored.capture_source, restored.capture_stream), ("rtsp", "sub"))
+
     def test_capture_classification_preserves_legacy_reports_without_health_inferences(self) -> None:
         template = self.report.items[0]
         cases = [

@@ -174,6 +174,9 @@ def capture_snapshot(selection: SnapshotRequest) -> Response:
     finally:
         manual_capture_lock.release()
     snapshot_check_finished(settings.snapshot_dir)
+    capture_source = recorder.capture_source
+    capture_stream = recorder.capture_stream or "snapshot_api"
     return Response(content=image, media_type="image/jpeg",
                     headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
+                         "X-Capture-Source": capture_source, "X-Capture-Stream": capture_stream,
                              "Content-Disposition": f'inline; filename="snapshot-{capture_id}.jpeg"'})

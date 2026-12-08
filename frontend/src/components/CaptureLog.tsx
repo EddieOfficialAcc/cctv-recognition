@@ -114,6 +114,11 @@ export function CaptureLog({ batchId, status, revision, filters, onFiltersChange
           <td className="capture-reason">
             <strong>{t(captureIssueKeys[item.capture_issue ?? 'unknown'])}</strong>
             <span className="cell-subtitle">{item.message || t('captureNoDetails')}</span>
+            {item.capture_source && <span className="cell-subtitle">{t(
+              item.capture_source === 'rtsp'
+                ? item.capture_stream === 'sub' ? 'captureSourceRtspSub' : 'captureSourceRtspMain'
+                : 'captureSourceSnapshotApi',
+            )}</span>}
             <span className="cell-subtitle">{item.coverage_method === 'recorder_titles' ? t('coverageTitles') :
             item.coverage_method === 'count_fallback' ? t('coverageFallback') :
             item.coverage_method === 'configured_count' ? t('coverageConfiguredCount') :

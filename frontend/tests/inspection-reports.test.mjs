@@ -36,7 +36,16 @@ test('failed capture log requests the selected batch and preserves its recorded 
     assert.equal(requested.url, '/api/snapshot-batches/batch-1/items?page=1&page_size=20&status=failed&brand=HIKVISION&issue=authentication_blocked&search=002')
     assert.equal(blocked.items[0].capture_status, 'not_attempted')
     assert.equal(blocked.items[0].message, classified.message)
-    for (const invalid of [{ capture_status: 'offline' }, { capture_issue: 'healthy' }, { capture_issue: null }]) {
+    const rtspItem = { ...item, id: 'rtsp', status: 'completed', has_evidence: true,
+      capture_source: 'rtsp', capture_stream: 'sub' }
+    globalThis.fetch = async () => Response.json({ items: [rtspItem], total: 1, page: 1, page_size: 20 })
+    const rtsp = await fetchInspectionItems('batch-1', 1, signal)
+    assert.equal(rtsp.items[0].capture_source, 'rtsp')
+    assert.equal(rtsp.items[0].capture_stream, 'sub')
+    for (const invalid of [
+      { capture_status: 'offline' }, { capture_issue: 'healthy' }, { capture_issue: null },
+      { capture_source: 'guessed' }, { capture_stream: 'third' },
+    ]) {
       globalThis.fetch = async () => Response.json({
         items: [{ ...classified, ...invalid }], total: 1, page: 1, page_size: 20,
       })

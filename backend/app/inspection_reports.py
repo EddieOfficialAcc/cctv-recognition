@@ -70,6 +70,8 @@ class Item(BaseModel):
     camera_name: str
     region: str
     status: str
+    capture_source: Literal["snapshot_api", "rtsp"] | None = None
+    capture_stream: Literal["main", "sub"] | None = None
     coverage_method: str
     message: str
     captured_at: datetime | None
