@@ -12,6 +12,36 @@ test('pagination merges without mutating or duplicating items', () => {
   assert.equal(first.length, 2)
 })
 
+test('comparison capture log starts with failed results and localized guidance', async () => {
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom' })
+  const oldStorage = globalThis.localStorage
+  try {
+    const { CaptureLog } = await server.ssrLoadModule('/src/components/CaptureLog.tsx')
+    const { LocaleContext, useLanguageState } = await server.ssrLoadModule('/src/localization.ts')
+    for (const [language, hint] of [
+      ['en', 'A capture failure does not prove a camera is absent.'],
+      ['zh-Hant', '擷取失敗並不代表攝影機不存在。'],
+      ['zh-Hans', '抓取失败并不代表摄像头不存在。'],
+    ]) {
+      globalThis.localStorage = { getItem: () => language }
+      function Provider({ children }) {
+        return React.createElement(LocaleContext.Provider, { value: useLanguageState() }, children)
+      }
+      const html = renderToStaticMarkup(React.createElement(Provider, null, React.createElement(CaptureLog, {
+        batchId: 'batch-1', status: 'completed', revision: '', active: true,
+        filters: { status: 'failed', brand: '' }, onFiltersChange() {}, comparison: true,
+      })))
+      assert.match(html, /<option value="failed" selected="">/)
+      assert.ok(html.includes(hint))
+      assert.doesNotMatch(html, /AI retry uses saved images/)
+    }
+  } finally {
+    if (oldStorage === undefined) delete globalThis.localStorage
+    else globalThis.localStorage = oldStorage
+    await server.close()
+  }
+})
+
 test('cards, filters, and lightbox render localized accessible controls', async () => {
   const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom' })
   const oldStorage = globalThis.localStorage

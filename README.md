@@ -30,8 +30,9 @@ announced without replacing the list until **Reload** is selected. Evidence in
 detail views can be enlarged, zoomed, rotated, and downloaded. The board is read-only and does not
 start capture or analysis. The `counts` counters are independent: a flagged
 camera can also be missing a baseline or need scene assessment.
-The **Failed captures** button opens the same batch's capture log filtered to
-failed attempts, including the recorded reason. These are capture failures,
+The **Failed captures** button displays the same batch's capture log on the
+comparison board, initially filtered to failed attempts and their recorded reasons.
+These are capture failures,
 not proof that a camera is physically absent; skipped and interrupted channels
 are separate statuses in the log.
 

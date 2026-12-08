@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
-import { fetchInspectionItems, fetchInspectionRuns, fetchSnapshotBatch, inspectionStatusKeys as statusKeys, regionKeys, setSnapshotChannelExcluded, startSnapshotBatch, stopSnapshotBatchBrand, type CameraBrandFilter, type CaptureItemFilters, type InspectionItem, type InspectionItemPage, type InspectionRun, type RecognitionRecord } from '../api'
+import { fetchInspectionRuns, fetchSnapshotBatch, inspectionStatusKeys as statusKeys, startSnapshotBatch, stopSnapshotBatchBrand, type CameraBrandFilter, type CaptureItemFilters, type InspectionRun, type RecognitionRecord } from '../api'
 import { useLocale } from '../localization'
 import { Icon } from './Icon'
 import { Dialog } from './Dialog'
 import { BatchLibrary } from './BatchLibrary'
 import { BatchSnapshotGallery } from './BatchSnapshotGallery'
-import { reportCameraName } from '../reportShops'
+import { CaptureLog } from './CaptureLog'
 
 export function InspectionProgress({ run, manual, onViewReport, onStop, stopBusy }: {
   run: InspectionRun; manual: boolean; onViewReport?: (filters: CaptureItemFilters) => void
@@ -72,24 +72,19 @@ export function InspectionProgress({ run, manual, onViewReport, onStop, stopBusy
   </div>
 }
 
-export function InspectionReports({ onSelect, onSchedules, initialBatch, initialFailures = false }: {
-  onSelect: (record: RecognitionRecord) => void; onSchedules: () => void; initialBatch?: string; initialFailures?: boolean
+export function InspectionReports({ onSelect, onSchedules, initialBatch }: {
+  onSelect: (record: RecognitionRecord) => void; onSchedules: () => void; initialBatch?: string
 }) {
   const { t, formatDate, errorMessage } = useLocale()
   const [runs, setRuns] = useState<InspectionRun[]>([])
   const [selected, setSelected] = useState(initialBatch ?? '')
-  const [page, setPage] = useState(1)
-  const [items, setItems] = useState<InspectionItemPage | null>(null)
   const [refresh, setRefresh] = useState(0)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<Error | null>(null)
-  const [itemsError, setItemsError] = useState<Error | null>(null)
-  const [captureDetails, setCaptureDetails] = useState(Boolean(initialBatch && initialFailures))
-  const [captureFilters, setCaptureFilters] = useState<CaptureItemFilters>({
-    status: initialBatch && initialFailures ? 'failed' : 'issues', brand: '',
-  })
+  const [captureDetails, setCaptureDetails] = useState(false)
+  const [captureFilters, setCaptureFilters] = useState<CaptureItemFilters>({ status: 'issues', brand: '' })
+  const [captureLogVersion, setCaptureLogVersion] = useState(0)
   const captureLog = useRef<HTMLDetailsElement>(null)
-  const focusInitialFailures = useRef(Boolean(initialBatch && initialFailures))
   const [starting, setStarting] = useState(false)
   const [startError, setStartError] = useState<Error | null>(null)
   const [stopBusy, setStopBusy] = useState(false)
@@ -98,18 +93,8 @@ export function InspectionReports({ onSelect, onSchedules, initialBatch, initial
   const [captureBrand, setCaptureBrand] = useState<CameraBrandFilter>('')
   const [captureLimit, setCaptureLimit] = useState('')
   const [recheckSkipped, setRecheckSkipped] = useState(false)
-  const [exclusionBusy, setExclusionBusy] = useState<string | null>(null)
-  const [exclusionError, setExclusionError] = useState<Error | null>(null)
-  const [exclusionSaved, setExclusionSaved] = useState(false)
   const run = runs.find(entry => entry.id === selected)
   const itemRevision = run ? `${run.status}:${run.completed}:${run.failed}:${run.skipped}:${run.interrupted}:${run.stopped}:${run.saved}` : ''
-
-  useEffect(() => {
-    if (!focusInitialFailures.current || !run || run.id !== initialBatch || !captureLog.current) return
-    focusInitialFailures.current = false
-    captureLog.current.scrollIntoView({ block: 'start' })
-    captureLog.current.querySelector('summary')?.focus()
-  }, [run, initialBatch])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -136,25 +121,9 @@ export function InspectionReports({ onSelect, onSchedules, initialBatch, initial
     return () => clearInterval(timer)
   }, [runs, error])
 
-  useEffect(() => {
-    if (!selected || !captureDetails) return
-    const controller = new AbortController()
-    void fetchInspectionItems(selected, page, controller.signal, captureFilters).then(result => {
-      if (controller.signal.aborted) return
-      const lastPage = Math.max(1, Math.ceil(result.total / result.page_size))
-      if (page > lastPage) { setItems(null); setPage(lastPage); return }
-      setItems(result); setItemsError(null)
-    }).catch(cause => {
-      if (controller.signal.aborted) return
-      console.error('Inspection items failed to load:', cause)
-      setItemsError(cause instanceof Error ? cause : new Error(String(cause)))
-    })
-    return () => controller.abort()
-  }, [selected, page, refresh, itemRevision, captureDetails, captureFilters])
-
   function filterCaptures(filters: CaptureItemFilters) {
-    setCaptureFilters(filters); setPage(1); setItems(null); setItemsError(null)
-    setExclusionError(null); setExclusionSaved(false)
+    setCaptureFilters(filters)
+    setCaptureLogVersion(value => value + 1)
   }
 
   function viewCaptureReport(filters: CaptureItemFilters) {
@@ -164,10 +133,9 @@ export function InspectionReports({ onSelect, onSchedules, initialBatch, initial
   }
 
   function selectBatch(id: string) {
-    focusInitialFailures.current = false
-    setSelected(id); setItems(null); setItemsError(null); setPage(1); setCaptureDetails(false)
+    setSelected(id); setCaptureDetails(false)
     setCaptureFilters({ status: 'issues', brand: '' })
-    setExclusionError(null); setExclusionSaved(false); setStopError(null); setError(null)
+    setStopError(null); setError(null)
   }
 
   function reload() {
@@ -190,21 +158,6 @@ export function InspectionReports({ onSelect, onSchedules, initialBatch, initial
     }
   }
 
-  async function toggleExclusion(item: InspectionItem) {
-    setExclusionBusy(item.id); setExclusionError(null); setExclusionSaved(false)
-    try {
-      const result = await setSnapshotChannelExcluded(selected, item.id, !item.excluded)
-      setItems(current => current ? { ...current, items: current.items.map(entry =>
-        entry.id === item.id ? { ...entry, excluded: result.skip } : entry) } : current)
-      setExclusionSaved(true)
-    } catch (cause) {
-      console.error('Channel exclusion update failed:', cause)
-      setExclusionError(cause instanceof Error ? cause : new Error(String(cause)))
-    } finally {
-      setExclusionBusy(null)
-    }
-  }
-
   async function stopCapture(brand: Exclude<CameraBrandFilter, ''>) {
     if (!run?.id) return
     setStopBusy(true); setStopError(null)
@@ -218,7 +171,6 @@ export function InspectionReports({ onSelect, onSchedules, initialBatch, initial
     }
   }
 
-  const totalPages = items ? Math.max(1, Math.ceil(items.total / items.page_size)) : 1
   return <>
     <div className="page-heading inspection-page-heading"><div><p className="eyebrow">{t('operations')}</p><h1>{t('inspectionReports')}</h1>
       <p className="page-description">{t('inspectionReportsDescription')}</p></div>
@@ -281,67 +233,9 @@ export function InspectionReports({ onSelect, onSchedules, initialBatch, initial
     <details className="report-help capture-log" ref={captureLog} open={captureDetails}
       onToggle={event => setCaptureDetails(event.currentTarget.open)}>
       <summary>{t('batchCaptureLog')}</summary>
-    <div className="report-help-content">
-      <p>{t('batchCaptureLogHint')}</p>
-      {captureFilters.status === 'failed' && <p className="field-hint">{t('captureFailureInterpretation')}</p>}
-      <div className="filter-bar capture-log-filters">
-        <label>{t('result')}<select value={captureFilters.status}
-          onChange={event => filterCaptures({ ...captureFilters, status: event.target.value })}>
-          <option value="issues">{t('captureIssues')}</option>
-          <option value="">{t('captureAllResults')}</option>
-          {['failed', 'skipped', 'completed', 'pending', 'capturing', 'captured', 'stopped', 'interrupted'].map(status =>
-            <option key={status} value={status}>{t(statusKeys[status] ?? 'runUnknown')}</option>)}
-        </select></label>
-        <label>{t('batchBrand')}<select value={captureFilters.brand} onChange={event => {
-          const brand = event.target.value
-          if (brand === '' || brand === 'DAHAU' || brand === 'HIKVISION' || brand === 'UNKNOWN') {
-            filterCaptures({ ...captureFilters, brand })
-          }
-        }}>
-          <option value="">{t('captureAllBrands')}</option>
-          <option value="DAHAU">Dahua</option><option value="HIKVISION">Hikvision</option>
-          <option value="UNKNOWN">{t('captureBrandUnknown')}</option>
-        </select></label>
-      </div>
-    {exclusionError && <div className="error-message" role="alert">{errorMessage(exclusionError)}</div>}
-    {exclusionSaved && <p role="status">{t('batchExclusionSaved')}</p>}
-    {itemsError && <div className="error-message" role="alert">{errorMessage(itemsError)}
-      <button className="text-button" onClick={() => { setItemsError(null); setRefresh(value => value + 1) }}>{t('refresh')}</button>
-    </div>}
-      <div className="table-container">
-        <table><thead><tr><th scope="col">{t('shopCode')}</th><th scope="col">{t('cameraChannel')}</th>
-          <th scope="col">{t('result')}</th><th scope="col">{t('captureTime')}</th>
-          <th scope="col">{t('captureReason')}</th><th scope="col">{t('actions')}</th></tr></thead>
-          <tbody>{items?.items.map(item => <tr key={item.id}>
-            <td>{item.shop_code}<span className="cell-subtitle">{item.region === 'Hong Kong' || item.region === 'Macau' ?
-              t(regionKeys[item.region]) : item.region}</span></td>
-            <td>{reportCameraName(item.channel, item.camera_name)}
-              {item.recorder_index !== undefined && <span className="cell-subtitle">{t('captureRecorder', { index: item.recorder_index })}</span>}</td>
-            <td>{t(statusKeys[item.status] ?? 'runUnknown')}</td><td>{formatDate(item.captured_at, true)}</td>
-            <td className="capture-reason">{item.message || t('captureNoDetails')}
-              <span className="cell-subtitle">{item.coverage_method === 'recorder_titles' ? t('coverageTitles') :
-              item.coverage_method === 'count_fallback' ? t('coverageFallback') :
-              item.coverage_method === 'configured_count' ? t('coverageConfiguredCount') :
-              item.coverage_method === 'channel_audit' ? t('coverageChannelAudit') :
-              item.coverage_method === 'discovered_channel' ? t('coverageDiscoveredChannel') :
-              item.coverage_method === 'excluded' ? t('coverageExcluded') : t('coverageNone')}</span></td><td>
-              {item.can_exclude && <button className="text-button" disabled={exclusionBusy !== null || run.status === 'running'}
-                onClick={() => { void toggleExclusion(item) }}>{t(item.excluded ? 'batchEnableChannel' : 'batchSkipChannel')}</button>}
-            </td>
-          </tr>)}</tbody>
-        </table>
-        {!items && !itemsError && <div className="empty-state" role="status">{t('loadingTitle')}</div>}
-        {items?.total === 0 && <div className="empty-state" role="status">{t('captureNoMatches')}</div>}
-      </div>
-      <footer className="table-footer"><span>{items ? t('recordCount', { count: items.total }) : ''}</span>
-        <div className="pagination">
-          <button className="icon-button" disabled={!items || page === 1} aria-label={t('previousPage')}
-            onClick={() => { setItems(null); setPage(value => value - 1) }}><Icon name="chevron" size={16} style={{ transform: 'rotate(180deg)' }} /></button>
-          <span>{t('pageOf', { page, total: totalPages })}</span>
-          <button className="icon-button" disabled={!items || page >= totalPages} aria-label={t('nextPage')}
-            onClick={() => { setItems(null); setPage(value => value + 1) }}><Icon name="chevron" size={16} /></button>
-        </div></footer>
-    </div>
+      <CaptureLog key={`${run.id}:${captureLogVersion}`}
+        batchId={run.id} status={run.status} revision={`${refresh}:${itemRevision}`} active={captureDetails}
+        filters={captureFilters} onFiltersChange={filterCaptures} />
     </details>
     <BatchSnapshotGallery key={run.id} run={{ ...run, id: run.id }} revision={refresh} onSelect={onSelect} />
     </>}

@@ -701,6 +701,11 @@ textarea { resize: vertical; min-height: 85px; }
 .compare-meta div { min-width: 0; overflow-wrap: anywhere; }
 .compare-meta span:not(.badge) { color: #718095; font-size: 11px; }
 .compare-filters { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 16px 18px; border-top: 1px solid #e1e7ef; border-bottom: 1px solid #e1e7ef; }
+.comparison-capture-log { padding: 18px; }
+.comparison-capture-log h2 { margin-bottom: 12px; font-size: 16px; }
+.comparison-capture-log .report-help-content { padding: 0; color: #40536a; font-size: 13px; }
+.comparison-capture-log .table-footer { flex-wrap: wrap; color: #40536a; font-size: 12px; }
+.comparison-capture-log th { position: sticky; top: 0; z-index: 1; background: #f8fafc; }
 .compare-filters .search-field { margin-left: auto; min-width: 240px; }
 .compare-tag-filters { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; border-left: 1px solid #e1e7ef; padding-left: 8px; }
 .compare-new-results { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 20px; background: #edf5ff; }

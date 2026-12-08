@@ -69,7 +69,6 @@ export function RecognitionWorkspace({ apiStatus, user, onLogout }: { apiStatus:
   const [view, setView] = useState<keyof typeof viewLabels>('overview')
   const shopDetails = useReportShops(view === 'records' || selected !== null)
   const [reportBatch, setReportBatch] = useState<string | undefined>()
-  const [reportFailures, setReportFailures] = useState(false)
   const [smallScreen, setSmallScreen] = useState(() => typeof window !== 'undefined' && window.matchMedia('(max-width: 640px)').matches)
   const [sidebarPreference, setSidebarPreference] = useState<boolean | null>(null)
   const sidebarVisible = sidebarPreference ?? !smallScreen
@@ -102,9 +101,8 @@ export function RecognitionWorkspace({ apiStatus, user, onLogout }: { apiStatus:
     return () => { controller.abort(); clearTimeout(timer) }
   }, [])
 
-  function openReports(batch?: string, failures = false) {
+  function openReports(batch?: string) {
     setReportBatch(batch)
-    setReportFailures(failures)
     setView('reports')
   }
 
@@ -210,7 +208,7 @@ export function RecognitionWorkspace({ apiStatus, user, onLogout }: { apiStatus:
         ] as const).filter(([item]) => (item !== 'rules' && item !== 'users' && item !== 'vision') || user.is_superuser).map(([item, icon]) => <a key={item} className={`nav-item${view === item ? ' active' : ''}`} href="#main-content"
           aria-current={view === item ? 'page' : undefined} title={t(viewLabels[item])}
           onClick={() => {
-            if (item === 'reports') { setReportBatch(undefined); setReportFailures(false) }
+            if (item === 'reports') setReportBatch(undefined)
             setView(item)
             if (smallScreen) setSidebarPreference(false)
           }}>
@@ -281,8 +279,7 @@ export function RecognitionWorkspace({ apiStatus, user, onLogout }: { apiStatus:
           view === 'users' && user.is_superuser ? <UserManagement currentUsername={user.username} /> :
           view === 'configuration' ? <CameraConfiguration /> :
           view === 'channels' ? <ChannelManagement onOpenBatch={openReports} /> :
-          view === 'reports' ? <InspectionReports onSelect={setSelected} onSchedules={() => setView('worker')} initialBatch={reportBatch}
-            initialFailures={reportFailures} /> :
+          view === 'reports' ? <InspectionReports onSelect={setSelected} onSchedules={() => setView('worker')} initialBatch={reportBatch} /> :
           view === 'worker' ? <SnapshotWorker onOpenReports={openReports} /> : <>
         <div className="page-heading">
           <div><p className="eyebrow">{t('qualityAssurance')}</p><h1>{t('recognitionRecords')}</h1>

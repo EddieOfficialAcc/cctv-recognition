@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   comparisonEvidenceUrl, fetchComparisonBoard, fetchRecord,
-  type ComparisonBoard as Board, type ComparisonBoardItem, type RecognitionCheck,
+  type CaptureItemFilters, type ComparisonBoard as Board, type ComparisonBoardItem, type RecognitionCheck,
 } from '../api'
 import { mergeComparisonItems } from '../comparisonPaging'
 import { useLocale } from '../localization'
@@ -9,6 +9,7 @@ import { shopKey, useReportShops } from '../reportShops'
 import { EvidenceImage } from './EvidenceImage'
 import { Icon } from './Icon'
 import { RecordDrawer } from './RecordDrawer'
+import { CaptureLog } from './CaptureLog'
 
 type Category = RecognitionCheck['category']
 const categories = ['signal', 'scene', 'timestamp'] as const
@@ -68,7 +69,7 @@ export function ComparisonCard({ item, shop, onOpen }: {
 }
 
 export function ComparisonBoard({ onOpenReports, onOpenRecord }: {
-  onOpenReports: (batchId?: string, failures?: boolean) => void; onOpenRecord: (id: string) => void
+  onOpenReports: (batchId?: string) => void; onOpenRecord: (id: string) => void
 }) {
   const { t, formatDate, errorMessage } = useLocale()
   const shopDetails = useReportShops(true)
@@ -80,6 +81,8 @@ export function ComparisonBoard({ onOpenReports, onOpenRecord }: {
   const [polling, setPolling] = useState(false)
   const [newResults, setNewResults] = useState(false)
   const [filter, setFilter] = useState<'changed' | 'flagged' | 'all'>('changed')
+  const [showCaptureLog, setShowCaptureLog] = useState(false)
+  const [captureFilters, setCaptureFilters] = useState<CaptureItemFilters>({ status: 'failed', brand: '' })
   const [tags, setTags] = useState<Category[]>([])
   const [search, setSearch] = useState('')
   const [debouncedSearch, setDebouncedSearch] = useState('')
@@ -191,14 +194,14 @@ export function ComparisonBoard({ onOpenReports, onOpenRecord }: {
   }, [board, load])
   useEffect(() => {
     const sentinel = sentinelRef.current
-    if (!sentinel || !board || loadingInitial || board.items.length >= board.total || loadingMore || polling || moreError || error ||
+    if (showCaptureLog || !sentinel || !board || loadingInitial || board.items.length >= board.total || loadingMore || polling || moreError || error ||
         typeof IntersectionObserver === 'undefined') return
     const observer = new IntersectionObserver(entries => {
       if (entries.some(entry => entry.isIntersecting)) loadMore()
     }, { rootMargin: '400px 0px' })
     observer.observe(sentinel)
     return () => observer.disconnect()
-  }, [board, loadingInitial, loadingMore, polling, moreError, error, loadMore])
+  }, [board, loadingInitial, loadingMore, polling, moreError, error, loadMore, showCaptureLog])
 
   function reload(scroll: boolean) { reset(scroll); setRefresh(value => value + 1) }
   async function openRecord(id: string) {
@@ -228,23 +231,34 @@ export function ComparisonBoard({ onOpenReports, onOpenRecord }: {
             <div><span>{t('comparisonFilterChanged')}</span><strong>{board.counts.not_assessed + board.counts.no_baseline}</strong></div>
           </div>
           <div className="compare-filters">
-            <button className="button secondary compact" onClick={() => onOpenReports(board.batch?.id, true)}>
+            <button className={`button ${showCaptureLog ? 'primary' : 'secondary'} compact`}
+              aria-pressed={showCaptureLog} onClick={() => {
+                if (!showCaptureLog) { setCaptureFilters({ status: 'failed', brand: '' }); setShowCaptureLog(true) }
+              }}>
               {t('comparisonCaptureFailures', { count: board.batch.failed })}
             </button>
             {(['changed', 'flagged', 'all'] as const).map(value => <button key={value}
-              className={`button ${filter === value ? 'primary' : 'secondary'} compact`}
-              onClick={() => { if (filter !== value) { reset(false); setFilter(value) } }}>{t(value === 'changed' ? 'comparisonFilterChanged' :
+              className={`button ${!showCaptureLog && filter === value ? 'primary' : 'secondary'} compact`}
+              aria-pressed={!showCaptureLog && filter === value}
+              onClick={() => { setShowCaptureLog(false); if (filter !== value) { reset(false); setFilter(value) } }}>{t(value === 'changed' ? 'comparisonFilterChanged' :
                 value === 'flagged' ? 'comparisonFilterFlagged' : 'comparisonFilterAll')}</button>)}
-            <ComparisonTagFilters selected={tags} onChange={value => { reset(false); setTags(value) }} />
+            {!showCaptureLog && <><ComparisonTagFilters selected={tags} onChange={value => { reset(false); setTags(value) }} />
             <label className="search-field"><Icon name="search" size={17} /><input
               value={search} maxLength={100} placeholder={t('comparisonSearchPlaceholder')}
               onChange={event => { setSearch(event.target.value) }} /></label>
-            <button className="icon-button" aria-label={t('refresh')} onClick={() => reload(false)}><Icon name="refresh" size={16} /></button>
+            <button className="icon-button" aria-label={t('refresh')} onClick={() => reload(false)}><Icon name="refresh" size={16} /></button></>}
           </div>
+          {newResults && <div className="compare-new-results" role="status">{t('comparisonNewResults')}
+            <button className="button secondary compact" onClick={() => reload(true)}>{t('comparisonReload')}</button></div>}
+          {showCaptureLog ? <section className="capture-log comparison-capture-log" aria-label={t('batchCaptureLog')}>
+            <h2>{t('batchCaptureLog')}</h2>
+            <CaptureLog key={`${board.batch.id}:${captureFilters.status}:${captureFilters.brand}`}
+              batchId={board.batch.id} status={board.batch.status}
+              revision={`${board.batch.status}:${board.batch.failed}:${board.batch.saved}:${board.batch.total}`}
+              active filters={captureFilters} onFiltersChange={setCaptureFilters} comparison />
+          </section> : <>
           <div ref={gridRef} className="compare-grid-anchor" aria-busy={loadingInitial}
             style={gridMinHeight ? { minHeight: gridMinHeight } : undefined}>
-            {newResults && <div className="compare-new-results" role="status">{t('comparisonNewResults')}
-              <button className="button secondary compact" onClick={() => reload(true)}>{t('comparisonReload')}</button></div>}
             {loadingInitial ? null : board.items.length === 0 ? <div className="empty-state"><h2>{t('comparisonEmptyFiltered')}</h2>
               {tags.length > 0 && <button className="button secondary" onClick={() => { reset(false); setTags([]) }}>{t('reset')}</button>}</div> :
               <div className="compare-grid">{board.items.map(item => <ComparisonCard key={item.id} item={item}
@@ -259,6 +273,7 @@ export function ComparisonBoard({ onOpenReports, onOpenRecord }: {
             {board.items.length < board.total && <button className="button secondary compact" disabled={loadingMore || polling}
               onClick={loadMore}>{loadingMore ? <span role="status">{t('comparisonLoadingMore')}</span> : t('comparisonLoadMore')}</button>}
           </footer>}
+          </>}
         </>}
     {drawerRecord && drawerId && <RecordDrawer record={drawerRecord} shopDetails={shopDetails}
       onClose={() => { setDrawerId(null); setDrawerRecord(null) }} />}
