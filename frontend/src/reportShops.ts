@@ -4,6 +4,17 @@ import { fetchCameraConfiguration, type CameraConfiguration } from './api'
 export type ShopDetails = { name: string | null; company: string | null }
 export const shopKey = (code: string, region: string) => JSON.stringify([code.trim(), region.trim()])
 
+export function groupByShop<T extends { shop_code: string; region: string }>(items: T[]) {
+  const groups = new Map<string, T[]>()
+  for (const item of items) {
+    const key = shopKey(item.shop_code, item.region)
+    const group = groups.get(key)
+    if (group) group.push(item)
+    else groups.set(key, [item])
+  }
+  return [...groups.entries()]
+}
+
 export function matchesReportSearch(item: { shop_code: string; region: string; channel: number },
   shops: Map<string, ShopDetails>, search: string) {
   const query = search.trim().toLocaleLowerCase()

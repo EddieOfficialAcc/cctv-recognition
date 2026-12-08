@@ -1,5 +1,5 @@
 import type { AnalysisItem, InspectionItem, InspectionRun } from './api'
-import { matchesTargetSearch, shopKey, type ShopDetails } from './reportShops'
+import { groupByShop, matchesTargetSearch, shopKey, type ShopDetails } from './reportShops'
 
 export function filterBatchRuns(runs: InspectionRun[], source: string, schedule: string, status: string, from: string, to: string) {
   return runs.filter(run => {
@@ -23,12 +23,5 @@ export function filterBatchSnapshots(items: InspectionItem[], analysis: Map<stri
 }
 
 export function groupBatchSnapshots(items: InspectionItem[]) {
-  const groups = new Map<string, InspectionItem[]>()
-  for (const item of items) {
-    const key = shopKey(item.shop_code, item.region)
-    const group = groups.get(key)
-    if (group) group.push(item)
-    else groups.set(key, [item])
-  }
-  return [...groups.entries()].sort(([a], [b]) => a.localeCompare(b))
+  return groupByShop(items).sort(([a], [b]) => a.localeCompare(b))
 }

@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
-  comparisonEvidenceUrl, fetchComparisonBoard, fetchRecord,
+  comparisonEvidenceUrl, fetchComparisonBoard, fetchRecord, regionKeys,
   type CaptureItemFilters, type ComparisonBoard as Board, type ComparisonBoardItem, type RecognitionCheck,
 } from '../api'
 import { mergeComparisonItems } from '../comparisonPaging'
 import { useLocale } from '../localization'
-import { shopKey, useReportShops } from '../reportShops'
+import { groupByShop, useReportShops, type ShopDetails } from '../reportShops'
 import { EvidenceImage } from './EvidenceImage'
 import { Icon } from './Icon'
 import { RecordDrawer } from './RecordDrawer'
@@ -88,6 +88,22 @@ export function ComparisonCard({ item, shop, onOpen }: {
       <span key={index}>{reason}</span>)}</p>
     <button className="row-action" onClick={() => onOpen(item.id)}>{t('comparisonOpenRecord')}<Icon name="chevron" size={14} /></button>
   </article>
+}
+
+export function ComparisonShopGroups({ items, shops, onOpen }: {
+  items: ComparisonBoardItem[]; shops: Map<string, ShopDetails>; onOpen: (id: string) => void
+}) {
+  const { t } = useLocale()
+  return <div className="compare-shops">{groupByShop(items).map(([key, group]) => {
+    const first = group[0]
+    const details = shops.get(key)
+    return <section key={key} className="snapshot-shop">
+      <h3>{first.shop_code} · {details?.name || '—'} <span className="field-hint">
+        {t(regionKeys[first.region])}{details?.company && ` · ${details.company}`}</span></h3>
+      <div className="compare-grid">{group.map(item => <ComparisonCard key={item.id} item={item}
+        shop={details?.name} onOpen={onOpen} />)}</div>
+    </section>
+  })}</div>
 }
 
 export function ComparisonBoard({ onOpenReports, onOpenRecord, initialCapture = null }: {
@@ -278,8 +294,7 @@ export function ComparisonBoard({ onOpenReports, onOpenRecord, initialCapture = 
             style={gridMinHeight ? { minHeight: gridMinHeight } : undefined}>
             {loadingInitial ? null : board.items.length === 0 ? <div className="empty-state"><h2>{t('comparisonEmptyFiltered')}</h2>
               {tags.length > 0 && <button className="button secondary" onClick={() => { reset(false); setTags([]) }}>{t('reset')}</button>}</div> :
-              <div className="compare-grid">{board.items.map(item => <ComparisonCard key={item.id} item={item}
-                shop={shopDetails.shops.get(shopKey(item.shop_code, item.region))?.name} onOpen={id => void openRecord(id)} />)}</div>}
+              <ComparisonShopGroups items={board.items} shops={shopDetails.shops} onOpen={id => void openRecord(id)} />}
             <div ref={sentinelRef} className="compare-sentinel">
               {moreError && <div className="error-message" role="alert">{t('comparisonLoadMoreError')}{' '}
                 <button className="text-button" onClick={loadMore}>{t('tryAgain')}</button></div>}
