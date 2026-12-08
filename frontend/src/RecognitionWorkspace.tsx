@@ -1,7 +1,7 @@
 import { Component, lazy, Suspense, useEffect, useRef, useState, type ErrorInfo, type ReactNode } from 'react'
 import {
   authRequest, categoryKeys, checkKeys, deleteRecords, fetchRecords, fetchStorageCapacity, regionKeys,
-  type RecognitionPage, type RecognitionRecord, type SessionUser, type StorageCapacity,
+  type CaptureItemFilters, type RecognitionPage, type RecognitionRecord, type SessionUser, type StorageCapacity,
 } from './api'
 import { EvidenceImage } from './components/EvidenceImage'
 import { Dialog } from './components/Dialog'
@@ -69,6 +69,7 @@ export function RecognitionWorkspace({ apiStatus, user, onLogout }: { apiStatus:
   const [view, setView] = useState<keyof typeof viewLabels>('overview')
   const shopDetails = useReportShops(view === 'records' || selected !== null)
   const [reportBatch, setReportBatch] = useState<string | undefined>()
+  const [comparisonTarget, setComparisonTarget] = useState<{ batchId: string; filters: CaptureItemFilters } | null>(null)
   const [smallScreen, setSmallScreen] = useState(() => typeof window !== 'undefined' && window.matchMedia('(max-width: 640px)').matches)
   const [sidebarPreference, setSidebarPreference] = useState<boolean | null>(null)
   const sidebarVisible = sidebarPreference ?? !smallScreen
@@ -104,6 +105,11 @@ export function RecognitionWorkspace({ apiStatus, user, onLogout }: { apiStatus:
   function openReports(batch?: string) {
     setReportBatch(batch)
     setView('reports')
+  }
+
+  function openCaptureLog(batchId: string, filters: CaptureItemFilters) {
+    setComparisonTarget({ batchId, filters })
+    setView('compare')
   }
 
   useEffect(() => {
@@ -209,6 +215,7 @@ export function RecognitionWorkspace({ apiStatus, user, onLogout }: { apiStatus:
           aria-current={view === item ? 'page' : undefined} title={t(viewLabels[item])}
           onClick={() => {
             if (item === 'reports') setReportBatch(undefined)
+            if (item === 'compare') setComparisonTarget(null)
             setView(item)
             if (smallScreen) setSidebarPreference(false)
           }}>
@@ -271,15 +278,17 @@ export function RecognitionWorkspace({ apiStatus, user, onLogout }: { apiStatus:
         {view === 'overview' ? <MonitoringOverview onSchedules={() => setView('worker')} onReports={openReports}
           onManualCapture={() => openReports()}
           onCameras={() => setView('configuration')} onRecords={() => setView('records')}
-          onOpenBoard={() => setView('compare')} /> :
-          view === 'compare' ? <ComparisonBoard onOpenReports={openReports} onOpenRecord={() => {}} /> :
+          onOpenBoard={() => { setComparisonTarget(null); setView('compare') }} /> :
+          view === 'compare' ? <ComparisonBoard key={comparisonTarget?.batchId ?? 'latest'} initialCapture={comparisonTarget}
+            onOpenReports={openReports} onOpenRecord={() => {}} /> :
           view === 'storage' ? <StorageManagement user={user} onReports={() => openReports()} onRecords={() => setView('records')} /> :
           view === 'rules' && user.is_superuser ? <CheckingRules /> :
           view === 'vision' && user.is_superuser ? <VisionConfiguration /> :
           view === 'users' && user.is_superuser ? <UserManagement currentUsername={user.username} /> :
           view === 'configuration' ? <CameraConfiguration /> :
           view === 'channels' ? <ChannelManagement onOpenBatch={openReports} /> :
-          view === 'reports' ? <InspectionReports onSelect={setSelected} onSchedules={() => setView('worker')} initialBatch={reportBatch} /> :
+          view === 'reports' ? <InspectionReports onSelect={setSelected} onSchedules={() => setView('worker')}
+            onOpenCaptureLog={openCaptureLog} initialBatch={reportBatch} /> :
           view === 'worker' ? <SnapshotWorker onOpenReports={openReports} /> : <>
         <div className="page-heading">
           <div><p className="eyebrow">{t('qualityAssurance')}</p><h1>{t('recognitionRecords')}</h1>

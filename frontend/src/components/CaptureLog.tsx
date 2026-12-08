@@ -7,14 +7,13 @@ import { useLocale } from '../localization'
 import { reportCameraName } from '../reportShops'
 import { Icon } from './Icon'
 
-export function CaptureLog({ batchId, status, revision, active, filters, onFiltersChange, comparison = false }: {
+export function CaptureLog({ batchId, status, revision, filters, onFiltersChange, search = '' }: {
   batchId: string
   status: string
   revision: string
-  active: boolean
   filters: CaptureItemFilters
   onFiltersChange: (filters: CaptureItemFilters) => void
-  comparison?: boolean
+  search?: string
 }) {
   const { t, formatDate, errorMessage } = useLocale()
   const [page, setPage] = useState(1)
@@ -26,9 +25,8 @@ export function CaptureLog({ batchId, status, revision, active, filters, onFilte
   const [exclusionSaved, setExclusionSaved] = useState(false)
 
   useEffect(() => {
-    if (!active) return
     const controller = new AbortController()
-    void fetchInspectionItems(batchId, page, controller.signal, filters).then(result => {
+    void fetchInspectionItems(batchId, page, controller.signal, filters, search).then(result => {
       if (controller.signal.aborted) return
       const lastPage = Math.max(1, Math.ceil(result.total / result.page_size))
       if (page > lastPage) { setItems(null); setPage(lastPage); return }
@@ -39,13 +37,13 @@ export function CaptureLog({ batchId, status, revision, active, filters, onFilte
       setItemsError(cause instanceof Error ? cause : new Error(String(cause)))
     })
     return () => controller.abort()
-  }, [active, batchId, page, filters, refresh, revision])
+  }, [batchId, page, filters, refresh, revision, search])
 
   useEffect(() => {
-    if (!comparison || !active || status !== 'running') return
+    if (status !== 'running') return
     const timer = setInterval(() => setRefresh(value => value + 1), 10000)
     return () => clearInterval(timer)
-  }, [comparison, active, status])
+  }, [status])
 
   async function toggleExclusion(item: InspectionItem) {
     setExclusionBusy(item.id); setExclusionError(null); setExclusionSaved(false)
@@ -64,7 +62,7 @@ export function CaptureLog({ batchId, status, revision, active, filters, onFilte
 
   const totalPages = items ? Math.max(1, Math.ceil(items.total / items.page_size)) : 1
   return <div className="report-help-content">
-    <p>{t(comparison ? 'comparisonCaptureLogHint' : 'batchCaptureLogHint')}</p>
+    <p>{t('comparisonCaptureLogHint')}</p>
     {filters.status === 'failed' && <p className="field-hint">{t('captureFailureInterpretation')}</p>}
     <div className="filter-bar capture-log-filters">
       <label>{t('result')}<select value={filters.status}

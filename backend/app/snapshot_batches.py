@@ -694,7 +694,8 @@ def batch_items(batch_id: UUID, page: Annotated[int, Query(ge=1)] = 1,
                 page_size: Annotated[int, Query(ge=1, le=100)] = 20,
                 status: Literal["", "issues", "pending", "capturing", "captured", "completed",
                                 "failed", "skipped", "stopped", "interrupted"] = "",
-                brand: Literal["", "DAHAU", "HIKVISION", "UNKNOWN"] = "") -> ItemPage:
+                brand: Literal["", "DAHAU", "HIKVISION", "UNKNOWN"] = "",
+                search: Annotated[str, Query(max_length=100)] = "") -> ItemPage:
     root = RecorderSettings().snapshot_dir
     _refresh_reports(root)
     report = _read_report(root, batch_id)
@@ -704,6 +705,10 @@ def batch_items(batch_id: UUID, page: Annotated[int, Query(ge=1)] = 1,
                    (item.status in ("failed", "skipped") if status == "issues" else item.status == status)]
     if brand:
         matches = [item for item in matches if report.recorder_brands.get(item.recorder_index, "UNKNOWN") == brand]
+    term = search.strip().lower()
+    if term:
+        matches = [item for item in matches if term in item.shop_code.lower()
+                   or term in item.camera_name.lower() or str(item.channel) == term]
     start = (page - 1) * page_size
     page_items = matches[start:start + page_size]
     indices = {item.recorder_index for item in page_items if item.channel > 0}

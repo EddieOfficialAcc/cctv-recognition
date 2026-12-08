@@ -32,6 +32,28 @@ export function ComparisonTagFilters({ selected, onChange }: {
   </div>
 }
 
+export function ComparisonFilterBar({ showCaptureLog, failed, filter, tags, search, onCapture, onView, onTags, onSearch, onRefresh }: {
+  showCaptureLog: boolean; failed: number; filter: 'changed' | 'flagged' | 'all'; tags: Category[]; search: string
+  onCapture: () => void; onView: (value: 'changed' | 'flagged' | 'all') => void
+  onTags: (value: Category[]) => void; onSearch: (value: string) => void; onRefresh: () => void
+}) {
+  const { t } = useLocale()
+  return <div className="compare-filters">
+    <button className={`button ${showCaptureLog ? 'primary' : 'secondary'} compact`}
+      aria-pressed={showCaptureLog} onClick={onCapture}>{t('comparisonCaptureFailures', { count: failed })}</button>
+    {(['changed', 'flagged', 'all'] as const).map(value => <button key={value}
+      className={`button ${!showCaptureLog && filter === value ? 'primary' : 'secondary'} compact`}
+      aria-pressed={!showCaptureLog && filter === value} onClick={() => onView(value)}>
+      {t(value === 'changed' ? 'comparisonFilterChanged' : value === 'flagged' ? 'comparisonFilterFlagged' : 'comparisonFilterAll')}
+    </button>)}
+    <ComparisonTagFilters selected={showCaptureLog ? [] : tags} onChange={onTags} />
+    <label className="search-field"><Icon name="search" size={17} /><input
+      value={search} maxLength={100} placeholder={t('comparisonSearchPlaceholder')}
+      onChange={event => onSearch(event.target.value)} /></label>
+    <button className="icon-button" aria-label={t('refresh')} onClick={onRefresh}><Icon name="refresh" size={16} /></button>
+  </div>
+}
+
 export function ComparisonCard({ item, shop, onOpen }: {
   item: ComparisonBoardItem; shop?: string | null; onOpen: (id: string) => void
 }) {
@@ -68,8 +90,9 @@ export function ComparisonCard({ item, shop, onOpen }: {
   </article>
 }
 
-export function ComparisonBoard({ onOpenReports, onOpenRecord }: {
+export function ComparisonBoard({ onOpenReports, onOpenRecord, initialCapture = null }: {
   onOpenReports: (batchId?: string) => void; onOpenRecord: (id: string) => void
+  initialCapture?: { batchId: string; filters: CaptureItemFilters } | null
 }) {
   const { t, formatDate, errorMessage } = useLocale()
   const shopDetails = useReportShops(true)
@@ -81,8 +104,11 @@ export function ComparisonBoard({ onOpenReports, onOpenRecord }: {
   const [polling, setPolling] = useState(false)
   const [newResults, setNewResults] = useState(false)
   const [filter, setFilter] = useState<'changed' | 'flagged' | 'all'>('changed')
-  const [showCaptureLog, setShowCaptureLog] = useState(false)
-  const [captureFilters, setCaptureFilters] = useState<CaptureItemFilters>({ status: 'failed', brand: '' })
+  const [showCaptureLog, setShowCaptureLog] = useState(initialCapture !== null)
+  const [captureFilters, setCaptureFilters] = useState<CaptureItemFilters>(
+    initialCapture?.filters ?? { status: 'failed', brand: '' },
+  )
+  const [captureVersion, setCaptureVersion] = useState(0)
   const [tags, setTags] = useState<Category[]>([])
   const [search, setSearch] = useState('')
   const [debouncedSearch, setDebouncedSearch] = useState('')
@@ -118,9 +144,10 @@ export function ComparisonBoard({ onOpenReports, onOpenRecord }: {
   }, [invalidate])
   const paramsFor = useCallback((page: number) => {
     const params = new URLSearchParams({ filter, page: String(page), page_size: '30', search: debouncedSearch })
+    if (initialCapture) params.set('batch_id', initialCapture.batchId)
     tags.forEach(category => params.append('checks', `${category}:flagged`))
     return params
-  }, [filter, debouncedSearch, tags])
+  }, [filter, debouncedSearch, tags, initialCapture])
 
   const load = useCallback(async (mode: 'initial' | 'more' | 'poll') => {
     if (requestRef.current) return
@@ -225,37 +252,27 @@ export function ComparisonBoard({ onOpenReports, onOpenRecord }: {
         <button className="button primary" onClick={() => onOpenReports(undefined)}>{t('comparisonStartCapture')}</button></div> :
         <>
           <div className="compare-batch-summary">
-            <div><span>{t('comparisonLatest')}</span><strong>{formatDate(board.batch.started_at, true)}</strong></div>
+            <div><span>{t(initialCapture ? 'comparisonSelected' : 'comparisonLatest')}</span><strong>{formatDate(board.batch.started_at, true)}</strong></div>
             <div><span>{t('comparisonFilterAll')}</span><strong>{board.counts.total}</strong></div>
             <div><span>{t('issuesFlagged')}</span><strong>{board.counts.flagged}</strong></div>
             <div><span>{t('comparisonFilterChanged')}</span><strong>{board.counts.not_assessed + board.counts.no_baseline}</strong></div>
           </div>
-          <div className="compare-filters">
-            <button className={`button ${showCaptureLog ? 'primary' : 'secondary'} compact`}
-              aria-pressed={showCaptureLog} onClick={() => {
-                if (!showCaptureLog) { setCaptureFilters({ status: 'failed', brand: '' }); setShowCaptureLog(true) }
-              }}>
-              {t('comparisonCaptureFailures', { count: board.batch.failed })}
-            </button>
-            {(['changed', 'flagged', 'all'] as const).map(value => <button key={value}
-              className={`button ${!showCaptureLog && filter === value ? 'primary' : 'secondary'} compact`}
-              aria-pressed={!showCaptureLog && filter === value}
-              onClick={() => { setShowCaptureLog(false); if (filter !== value) { reset(false); setFilter(value) } }}>{t(value === 'changed' ? 'comparisonFilterChanged' :
-                value === 'flagged' ? 'comparisonFilterFlagged' : 'comparisonFilterAll')}</button>)}
-            {!showCaptureLog && <><ComparisonTagFilters selected={tags} onChange={value => { reset(false); setTags(value) }} />
-            <label className="search-field"><Icon name="search" size={17} /><input
-              value={search} maxLength={100} placeholder={t('comparisonSearchPlaceholder')}
-              onChange={event => { setSearch(event.target.value) }} /></label>
-            <button className="icon-button" aria-label={t('refresh')} onClick={() => reload(false)}><Icon name="refresh" size={16} /></button></>}
-          </div>
+          <ComparisonFilterBar showCaptureLog={showCaptureLog} failed={board.batch.failed}
+            filter={filter} tags={tags} search={search}
+            onCapture={() => {
+              setCaptureFilters({ status: 'failed', brand: '' }); setCaptureVersion(value => value + 1); setShowCaptureLog(true)
+            }}
+            onView={value => { setShowCaptureLog(false); if (filter !== value) { reset(false); setFilter(value) } }}
+            onTags={value => { setShowCaptureLog(false); reset(false); setTags(value) }}
+            onSearch={setSearch} onRefresh={() => reload(false)} />
           {newResults && <div className="compare-new-results" role="status">{t('comparisonNewResults')}
             <button className="button secondary compact" onClick={() => reload(true)}>{t('comparisonReload')}</button></div>}
           {showCaptureLog ? <section className="capture-log comparison-capture-log" aria-label={t('batchCaptureLog')}>
             <h2>{t('batchCaptureLog')}</h2>
-            <CaptureLog key={`${board.batch.id}:${captureFilters.status}:${captureFilters.brand}`}
+            <CaptureLog key={`${board.batch.id}:${captureFilters.status}:${captureFilters.brand}:${debouncedSearch}:${captureVersion}`}
               batchId={board.batch.id} status={board.batch.status}
-              revision={`${board.batch.status}:${board.batch.failed}:${board.batch.saved}:${board.batch.total}`}
-              active filters={captureFilters} onFiltersChange={setCaptureFilters} comparison />
+              revision={`${board.batch.status}:${board.batch.failed}:${board.batch.saved}:${board.batch.total}:${refresh}`}
+              filters={captureFilters} onFiltersChange={setCaptureFilters} search={debouncedSearch} />
           </section> : <>
           <div ref={gridRef} className="compare-grid-anchor" aria-busy={loadingInitial}
             style={gridMinHeight ? { minHeight: gridMinHeight } : undefined}>

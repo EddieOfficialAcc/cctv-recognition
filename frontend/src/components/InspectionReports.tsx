@@ -1,11 +1,10 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { fetchInspectionRuns, fetchSnapshotBatch, inspectionStatusKeys as statusKeys, startSnapshotBatch, stopSnapshotBatchBrand, type CameraBrandFilter, type CaptureItemFilters, type InspectionRun, type RecognitionRecord } from '../api'
 import { useLocale } from '../localization'
 import { Icon } from './Icon'
 import { Dialog } from './Dialog'
 import { BatchLibrary } from './BatchLibrary'
 import { BatchSnapshotGallery } from './BatchSnapshotGallery'
-import { CaptureLog } from './CaptureLog'
 
 export function InspectionProgress({ run, manual, onViewReport, onStop, stopBusy }: {
   run: InspectionRun; manual: boolean; onViewReport?: (filters: CaptureItemFilters) => void
@@ -72,8 +71,9 @@ export function InspectionProgress({ run, manual, onViewReport, onStop, stopBusy
   </div>
 }
 
-export function InspectionReports({ onSelect, onSchedules, initialBatch }: {
-  onSelect: (record: RecognitionRecord) => void; onSchedules: () => void; initialBatch?: string
+export function InspectionReports({ onSelect, onSchedules, onOpenCaptureLog, initialBatch }: {
+  onSelect: (record: RecognitionRecord) => void; onSchedules: () => void
+  onOpenCaptureLog: (batchId: string, filters: CaptureItemFilters) => void; initialBatch?: string
 }) {
   const { t, formatDate, errorMessage } = useLocale()
   const [runs, setRuns] = useState<InspectionRun[]>([])
@@ -81,10 +81,6 @@ export function InspectionReports({ onSelect, onSchedules, initialBatch }: {
   const [refresh, setRefresh] = useState(0)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<Error | null>(null)
-  const [captureDetails, setCaptureDetails] = useState(false)
-  const [captureFilters, setCaptureFilters] = useState<CaptureItemFilters>({ status: 'issues', brand: '' })
-  const [captureLogVersion, setCaptureLogVersion] = useState(0)
-  const captureLog = useRef<HTMLDetailsElement>(null)
   const [starting, setStarting] = useState(false)
   const [startError, setStartError] = useState<Error | null>(null)
   const [stopBusy, setStopBusy] = useState(false)
@@ -94,7 +90,6 @@ export function InspectionReports({ onSelect, onSchedules, initialBatch }: {
   const [captureLimit, setCaptureLimit] = useState('')
   const [recheckSkipped, setRecheckSkipped] = useState(false)
   const run = runs.find(entry => entry.id === selected)
-  const itemRevision = run ? `${run.status}:${run.completed}:${run.failed}:${run.skipped}:${run.interrupted}:${run.stopped}:${run.saved}` : ''
 
   useEffect(() => {
     const controller = new AbortController()
@@ -121,20 +116,8 @@ export function InspectionReports({ onSelect, onSchedules, initialBatch }: {
     return () => clearInterval(timer)
   }, [runs, error])
 
-  function filterCaptures(filters: CaptureItemFilters) {
-    setCaptureFilters(filters)
-    setCaptureLogVersion(value => value + 1)
-  }
-
-  function viewCaptureReport(filters: CaptureItemFilters) {
-    filterCaptures(filters); setCaptureDetails(true)
-    captureLog.current?.scrollIntoView({ block: 'start' })
-    captureLog.current?.querySelector('summary')?.focus()
-  }
-
   function selectBatch(id: string) {
-    setSelected(id); setCaptureDetails(false)
-    setCaptureFilters({ status: 'issues', brand: '' })
+    setSelected(id)
     setStopError(null); setError(null)
   }
 
@@ -227,16 +210,9 @@ export function InspectionReports({ onSelect, onSchedules, initialBatch }: {
           total: run.total, completed: run.completed, failed: run.failed, skipped: run.skipped, interrupted: run.interrupted,
         })}</span>
       </div>
-      <InspectionProgress run={run} manual onViewReport={viewCaptureReport}
+      <InspectionProgress run={run} manual onViewReport={filters => onOpenCaptureLog(selected, filters)}
         onStop={brand => { void stopCapture(brand) }} stopBusy={stopBusy} />
     </section>
-    <details className="report-help capture-log" ref={captureLog} open={captureDetails}
-      onToggle={event => setCaptureDetails(event.currentTarget.open)}>
-      <summary>{t('batchCaptureLog')}</summary>
-      <CaptureLog key={`${run.id}:${captureLogVersion}`}
-        batchId={run.id} status={run.status} revision={`${refresh}:${itemRevision}`} active={captureDetails}
-        filters={captureFilters} onFiltersChange={filterCaptures} />
-    </details>
     <BatchSnapshotGallery key={run.id} run={{ ...run, id: run.id }} revision={refresh} onSelect={onSelect} />
     </>}
     </div>}

@@ -137,6 +137,19 @@ class CaptureReviewApiTest(unittest.TestCase):
         with patch("app.snapshot_batches._read_report", side_effect=HTTPException(404, "Snapshot batch not found.")):
             self.assertEqual(self.client.get(url, params={"status": "failed"}).status_code, 404)
 
+    def test_capture_search_combines_filters_before_pagination(self) -> None:
+        url = f"/api/snapshot-batches/{self.report.id}/items"
+        result = self.client.get(url, params={"status": "failed", "search": "24", "page_size": 1}).json()
+        self.assertEqual((result["total"], result["items"]), (0, []))
+        result = self.client.get(url, params={"status": "failed", "search": "25", "page_size": 1}).json()
+        self.assertEqual(result["total"], 1)
+        self.assertEqual(result["items"][0]["channel"], 25)
+        result = self.client.get(url, params={"status": "failed", "brand": "DAHAU", "search": " ENTRANCE "}).json()
+        self.assertEqual(result["total"], 1)
+        self.assertEqual(result["items"][0]["channel"], 23)
+        self.assertEqual(self.client.get(url, params={"status": "failed", "search": "001"}).json()["total"], 2)
+        self.assertEqual(self.client.get(url, params={"search": "x" * 101}).status_code, 422)
+
     def test_capture_report_is_available_inline_without_download_headers(self) -> None:
         response = self.client.get(f"/api/snapshot-batches/{self.report.id}/report")
         self.assertEqual(response.status_code, 200)

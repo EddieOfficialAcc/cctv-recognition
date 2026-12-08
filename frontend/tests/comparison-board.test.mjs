@@ -28,8 +28,8 @@ test('comparison capture log starts with failed results and localized guidance',
         return React.createElement(LocaleContext.Provider, { value: useLanguageState() }, children)
       }
       const html = renderToStaticMarkup(React.createElement(Provider, null, React.createElement(CaptureLog, {
-        batchId: 'batch-1', status: 'completed', revision: '', active: true,
-        filters: { status: 'failed', brand: '' }, onFiltersChange() {}, comparison: true,
+        batchId: 'batch-1', status: 'completed', revision: '',
+        filters: { status: 'failed', brand: '' }, onFiltersChange() {},
       })))
       assert.match(html, /<option value="failed" selected="">/)
       assert.ok(html.includes(hint))
@@ -46,7 +46,7 @@ test('cards, filters, and lightbox render localized accessible controls', async 
   const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom' })
   const oldStorage = globalThis.localStorage
   try {
-    const { ComparisonCard, ComparisonTagFilters } = await server.ssrLoadModule('/src/components/ComparisonBoard.tsx')
+    const { ComparisonCard, ComparisonFilterBar, ComparisonTagFilters } = await server.ssrLoadModule('/src/components/ComparisonBoard.tsx')
     const { ImageLightbox } = await server.ssrLoadModule('/src/components/ImageLightbox.tsx')
     const { LocaleContext, useLanguageState } = await server.ssrLoadModule('/src/localization.ts')
     const { isComparisonBoard } = await server.ssrLoadModule('/src/api.ts')
@@ -80,6 +80,14 @@ test('cards, filters, and lightbox render localized accessible controls', async 
       const filters = render(React.createElement(ComparisonTagFilters, { selected: ['scene'], onChange() {} }))
       assert.equal((filters.match(/aria-pressed="true"/g) ?? []).length, 1)
       assert.equal((filters.match(/aria-pressed="false"/g) ?? []).length, 2)
+      const bar = render(React.createElement(ComparisonFilterBar, {
+        showCaptureLog: true, failed: 5, filter: 'changed', tags: ['scene'], search: '',
+        onCapture() {}, onView() {}, onTags() {}, onSearch() {}, onRefresh() {},
+      }))
+      assert.ok(bar.includes(label))
+      assert.equal((bar.match(/<button/g) ?? []).length, 8)
+      assert.match(bar, /<input[^>]*placeholder=/)
+      assert.equal((bar.match(/aria-pressed="true"/g) ?? []).length, 1)
       const lightbox = render(React.createElement(ImageLightbox, { src: '/evidence', alt: 'Camera evidence', onClose() {} }))
       assert.match(lightbox, /alt="Camera evidence"/)
       assert.equal((lightbox.match(/<button/g) ?? []).length, 7)

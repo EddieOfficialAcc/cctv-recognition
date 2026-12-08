@@ -975,10 +975,11 @@ export interface CaptureItemFilters {
   brand: CameraBrandFilter | 'UNKNOWN'
 }
 
-export function fetchInspectionItems(id: string, page: number, signal: AbortSignal, filters?: CaptureItemFilters) {
+export function fetchInspectionItems(id: string, page: number, signal: AbortSignal, filters?: CaptureItemFilters, search = '') {
   const params = new URLSearchParams({ page: String(page), page_size: '20' })
   if (filters?.status) params.set('status', filters.status)
   if (filters?.brand) params.set('brand', filters.brand)
+  if (search.trim()) params.set('search', search.trim())
   return request(`/api/snapshot-batches/${encodeURIComponent(id)}/items?${params}`, isInspectionItemPage,
     { signal, cache: 'no-store' })
 }

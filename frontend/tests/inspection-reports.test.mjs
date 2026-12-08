@@ -23,6 +23,8 @@ test('failed capture log requests the selected batch and preserves its recorded 
     assert.equal(requested.options.signal, signal)
     assert.equal(result.items[0].message, item.message)
     assert.equal(result.items[0].status, 'failed')
+    await fetchInspectionItems('batch-1', 1, signal, { status: 'failed', brand: 'DAHAU' }, '  002  ')
+    assert.equal(requested.url, '/api/snapshot-batches/batch-1/items?page=1&page_size=20&status=failed&brand=DAHAU&search=002')
   } finally {
     globalThis.fetch = oldFetch
     await server.close()
