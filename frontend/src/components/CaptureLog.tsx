@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import {
   fetchInspectionItems, inspectionStatusKeys as statusKeys, regionKeys, setSnapshotChannelExcluded,
+  captureStatusKeys, captureIssueKeys, isCaptureIssue,
   type CaptureItemFilters, type InspectionItem, type InspectionItemPage,
 } from '../api'
 import { useLocale } from '../localization'
@@ -63,7 +64,8 @@ export function CaptureLog({ batchId, status, revision, filters, onFiltersChange
   const totalPages = items ? Math.max(1, Math.ceil(items.total / items.page_size)) : 1
   return <div className="report-help-content">
     <p>{t('comparisonCaptureLogHint')}</p>
-    {filters.status === 'failed' && <p className="field-hint">{t('captureFailureInterpretation')}</p>}
+    <p className="field-hint">{t('captureHealthSeparation')}</p>
+    <p className="field-hint">{t('captureFailureInterpretation')}</p>
     <div className="filter-bar capture-log-filters">
       <label>{t('result')}<select value={filters.status}
         onChange={event => onFiltersChange({ ...filters, status: event.target.value })}>
@@ -71,6 +73,14 @@ export function CaptureLog({ batchId, status, revision, filters, onFiltersChange
         <option value="">{t('captureAllResults')}</option>
         {['failed', 'skipped', 'completed', 'pending', 'capturing', 'captured', 'stopped', 'interrupted'].map(value =>
           <option key={value} value={value}>{t(statusKeys[value] ?? 'runUnknown')}</option>)}
+      </select></label>
+      <label>{t('captureIssue')}<select value={filters.issue ?? ''} onChange={event => {
+        const issue = event.target.value
+        if (issue === '' || isCaptureIssue(issue)) onFiltersChange({ ...filters, issue })
+      }}>
+        <option value="">{t('captureAllIssues')}</option>
+        {Object.entries(captureIssueKeys).map(([value, key]) =>
+          <option key={value} value={value}>{t(key)}</option>)}
       </select></label>
       <label>{t('batchBrand')}<select value={filters.brand} onChange={event => {
         const brand = event.target.value
@@ -90,15 +100,20 @@ export function CaptureLog({ batchId, status, revision, filters, onFiltersChange
     </div>}
     <div className="table-container">
       <table><thead><tr><th scope="col">{t('shopCode')}</th><th scope="col">{t('cameraChannel')}</th>
-        <th scope="col">{t('result')}</th><th scope="col">{t('captureTime')}</th>
+        <th scope="col">{t('captureOutcome')}</th><th scope="col">{t('captureCameraHealth')}</th>
+        <th scope="col">{t('captureTime')}</th>
         <th scope="col">{t('captureReason')}</th><th scope="col">{t('actions')}</th></tr></thead>
         <tbody>{items?.items.map(item => <tr key={item.id}>
           <td>{item.shop_code}<span className="cell-subtitle">{item.region === 'Hong Kong' || item.region === 'Macau' ?
             t(regionKeys[item.region]) : item.region}</span></td>
           <td>{reportCameraName(item.channel, item.camera_name)}
             {item.recorder_index !== undefined && <span className="cell-subtitle">{t('captureRecorder', { index: item.recorder_index })}</span>}</td>
-          <td>{t(statusKeys[item.status] ?? 'runUnknown')}</td><td>{formatDate(item.captured_at, true)}</td>
-          <td className="capture-reason">{item.message || t('captureNoDetails')}
+          <td>{t(item.capture_status ? captureStatusKeys[item.capture_status] : statusKeys[item.status] ?? 'runUnknown')}</td>
+          <td>{t(item.has_evidence ? 'captureHealthSeparateReview' : 'captureHealthUnknown')}</td>
+          <td>{formatDate(item.captured_at, true)}</td>
+          <td className="capture-reason">
+            <strong>{t(captureIssueKeys[item.capture_issue ?? 'unknown'])}</strong>
+            <span className="cell-subtitle">{item.message || t('captureNoDetails')}</span>
             <span className="cell-subtitle">{item.coverage_method === 'recorder_titles' ? t('coverageTitles') :
             item.coverage_method === 'count_fallback' ? t('coverageFallback') :
             item.coverage_method === 'configured_count' ? t('coverageConfiguredCount') :

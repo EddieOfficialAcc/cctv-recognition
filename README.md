@@ -38,6 +38,25 @@ progress links in the inspection center open the log for that specific batch
 and selected status and brand. Capture failures are not proof that a camera is
 physically absent; skipped and interrupted channels are separate statuses.
 
+The shared capture log separates **Capture outcome** from **Camera health**.
+Saved evidence is labelled **Snapshot saved**, not healthy: an image can still
+show video loss. Without a saved snapshot, health is **Unknown**; use the separate
+image/AI review or verify the recorder rather than inferring offline status.
+Channels blocked by an earlier authentication rejection are **Not attempted**,
+not individual connection failures.
+
+An issue-category filter distinguishes network/timeouts, authentication,
+authentication-blocked channels, snapshot API/channel-mapping errors, other
+HTTP errors, invalid images, archive errors, configuration and exclusions.
+Categories identify the recorded failure, not a proven root cause. In particular,
+HTTP 400/404 does not establish that a camera is missing. Original error text
+remains visible; unfamiliar historical messages are explicitly unclassified.
+The item API adds derived `capture_status` and `capture_issue` fields, including
+for older reports, and accepts an `issue` filter before pagination. Existing
+`status` values, aggregate failure counts, evidence and exclusion rules are
+unchanged; failure totals still include authentication-blocked channels.
+No database migration, recapture, automatic retry or protocol fallback is added.
+
 When `AUTO_INSPECTION_ENABLED=true`, the backend seeds exactly one managed
 weekly schedule for Monday 09:30 Hong Kong time. The compose backend sets this
 variable to `"true"`; local processes must set it in the process environment,

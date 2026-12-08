@@ -26,7 +26,7 @@ from app.channel_exclusions import ChannelExclusions, ChannelObservation, exclus
 from app.database import DatabaseSettings, connect
 from app.inspection import InvalidScreenshot, prepare_screenshot
 from app.storage_history import snapshot_check_finished
-from app.inspection_reports import Item, ItemPage, Run
+from app.inspection_reports import CaptureIssue, Item, ItemPage, Run
 from app.recorder import (
     MAX_CHANNELS, Recorder, RecorderAuthenticationError, RecorderChannelNotFoundError,
     RecorderError, RecorderSettings, _address,
@@ -695,7 +695,8 @@ def batch_items(batch_id: UUID, page: Annotated[int, Query(ge=1)] = 1,
                 status: Literal["", "issues", "pending", "capturing", "captured", "completed",
                                 "failed", "skipped", "stopped", "interrupted"] = "",
                 brand: Literal["", "DAHAU", "HIKVISION", "UNKNOWN"] = "",
-                search: Annotated[str, Query(max_length=100)] = "") -> ItemPage:
+                search: Annotated[str, Query(max_length=100)] = "",
+                issue: CaptureIssue | None = None) -> ItemPage:
     root = RecorderSettings().snapshot_dir
     _refresh_reports(root)
     report = _read_report(root, batch_id)
@@ -705,6 +706,8 @@ def batch_items(batch_id: UUID, page: Annotated[int, Query(ge=1)] = 1,
                    (item.status in ("failed", "skipped") if status == "issues" else item.status == status)]
     if brand:
         matches = [item for item in matches if report.recorder_brands.get(item.recorder_index, "UNKNOWN") == brand]
+    if issue is not None:
+        matches = [item for item in matches if item.capture_issue == issue]
     term = search.strip().lower()
     if term:
         matches = [item for item in matches if term in item.shop_code.lower()

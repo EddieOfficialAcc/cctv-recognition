@@ -25,6 +25,23 @@ test('failed capture log requests the selected batch and preserves its recorded 
     assert.equal(result.items[0].status, 'failed')
     await fetchInspectionItems('batch-1', 1, signal, { status: 'failed', brand: 'DAHAU' }, '  002  ')
     assert.equal(requested.url, '/api/snapshot-batches/batch-1/items?page=1&page_size=20&status=failed&brand=DAHAU&search=002')
+    const classified = { ...item, capture_status: 'not_attempted', capture_issue: 'authentication_blocked',
+      message: 'Not attempted: recorder authentication failed on a previous channel.' }
+    globalThis.fetch = async (url, options) => {
+      requested = { url, options }
+      return Response.json({ items: [classified], total: 1, page: 1, page_size: 20 })
+    }
+    const blocked = await fetchInspectionItems('batch-1', 1, signal,
+      { status: 'failed', brand: 'HIKVISION', issue: 'authentication_blocked' }, '002')
+    assert.equal(requested.url, '/api/snapshot-batches/batch-1/items?page=1&page_size=20&status=failed&brand=HIKVISION&issue=authentication_blocked&search=002')
+    assert.equal(blocked.items[0].capture_status, 'not_attempted')
+    assert.equal(blocked.items[0].message, classified.message)
+    for (const invalid of [{ capture_status: 'offline' }, { capture_issue: 'healthy' }, { capture_issue: null }]) {
+      globalThis.fetch = async () => Response.json({
+        items: [{ ...classified, ...invalid }], total: 1, page: 1, page_size: 20,
+      })
+      await assert.rejects(fetchInspectionItems('batch-1', 1, signal), { code: 'responseError' })
+    }
   } finally {
     globalThis.fetch = oldFetch
     await server.close()

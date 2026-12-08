@@ -285,7 +285,7 @@ export function ComparisonBoard({ onOpenReports, onOpenRecord, initialCapture = 
             <button className="button secondary compact" onClick={() => reload(true)}>{t('comparisonReload')}</button></div>}
           {showCaptureLog ? <section className="capture-log comparison-capture-log" aria-label={t('batchCaptureLog')}>
             <h2>{t('batchCaptureLog')}</h2>
-            <CaptureLog key={`${board.batch.id}:${captureFilters.status}:${captureFilters.brand}:${debouncedSearch}:${captureVersion}`}
+            <CaptureLog key={`${board.batch.id}:${captureFilters.status}:${captureFilters.brand}:${captureFilters.issue ?? ''}:${debouncedSearch}:${captureVersion}`}
               batchId={board.batch.id} status={board.batch.status}
               revision={`${board.batch.status}:${board.batch.failed}:${board.batch.saved}:${board.batch.total}:${refresh}`}
               filters={captureFilters} onFiltersChange={setCaptureFilters} search={debouncedSearch} />

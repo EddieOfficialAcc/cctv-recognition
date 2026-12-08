@@ -18,10 +18,10 @@ test('comparison capture log starts with failed results and localized guidance',
   try {
     const { CaptureLog } = await server.ssrLoadModule('/src/components/CaptureLog.tsx')
     const { LocaleContext, useLanguageState } = await server.ssrLoadModule('/src/localization.ts')
-    for (const [language, hint] of [
-      ['en', 'A capture failure does not prove a camera is absent.'],
-      ['zh-Hant', '擷取失敗並不代表攝影機不存在。'],
-      ['zh-Hans', '抓取失败并不代表摄像头不存在。'],
+    for (const [language, hint, health, blocked] of [
+      ['en', 'A capture failure does not prove a camera is absent.', 'Camera health', 'Not attempted after authentication failure'],
+      ['zh-Hant', '擷取失敗並不代表攝影機不存在。', '攝影機健康狀態', '因先前驗證失敗而未嘗試'],
+      ['zh-Hans', '抓取失败并不代表摄像头不存在。', '摄像机健康状态', '因先前身份验证失败而未尝试'],
     ]) {
       globalThis.localStorage = { getItem: () => language }
       function Provider({ children }) {
@@ -33,6 +33,8 @@ test('comparison capture log starts with failed results and localized guidance',
       })))
       assert.match(html, /<option value="failed" selected="">/)
       assert.ok(html.includes(hint))
+      assert.ok(html.includes(health))
+      assert.ok(html.includes(blocked))
       assert.doesNotMatch(html, /AI retry uses saved images/)
     }
   } finally {

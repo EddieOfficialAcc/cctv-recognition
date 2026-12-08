@@ -137,6 +137,67 @@ class CaptureReviewApiTest(unittest.TestCase):
         with patch("app.snapshot_batches._read_report", side_effect=HTTPException(404, "Snapshot batch not found.")):
             self.assertEqual(self.client.get(url, params={"status": "failed"}).status_code, 404)
 
+    def test_capture_classification_preserves_legacy_reports_without_health_inferences(self) -> None:
+        template = self.report.items[0]
+        cases = [
+            ("failed", "Recorder request failed or timed out.", False, "unavailable", "network"),
+            ("failed", "Recorder authentication failed or digest is unsupported.", False, "unavailable", "authentication"),
+            ("failed", "Not attempted: recorder authentication failed on a previous channel.",
+             False, "not_attempted", "authentication_blocked"),
+            ("failed", "Recorder returned HTTP 404.", False, "unavailable", "endpoint"),
+            ("failed", "Recorder returned HTTP 404 for the configured channel.", False, "unavailable", "endpoint"),
+            ("failed", "Recorder returned HTTP 400.", False, "unavailable", "endpoint"),
+            ("failed", "Recorder returned HTTP 503.", False, "unavailable", "request"),
+            ("failed", "The screenshot is corrupt or cannot be decoded safely.", False, "unavailable", "invalid_image"),
+            ("failed", "Could not write snapshot to the local archive.", False, "unavailable", "storage"),
+            ("failed", "Unrecognized historical error.", False, "unavailable", "unknown"),
+            ("completed", "", True, "saved", "none"),
+            ("failed", "Historical AI analysis failed.", True, "saved", "none"),
+            ("pending", "", False, "pending", "none"),
+            ("capturing", "", False, "capturing", "none"),
+            ("stopped", "Stopped by user.", False, "stopped", "none"),
+            ("interrupted", "Worker interrupted.", False, "interrupted", "none"),
+        ]
+        for status, message, saved, outcome, issue in cases:
+            with self.subTest(message=message, status=status):
+                item = template.model_copy(update={"status": status, "message": message, "has_evidence": saved})
+                self.report.items = [item]
+                response = self.client.get(f"/api/snapshot-batches/{self.report.id}/items")
+                self.assertEqual(response.status_code, 200)
+                result = response.json()["items"][0]
+                self.assertEqual((result["capture_status"], result["capture_issue"]), (outcome, issue))
+                self.assertEqual((result["status"], result["message"]), (status, message))
+                restored = batches.BatchReport.model_validate_json(self.report.model_dump_json()).items[0]
+                self.assertEqual((restored.capture_status, restored.capture_issue), (outcome, issue))
+        for coverage, issue in (("none", "configuration"), ("excluded", "excluded")):
+            item = template.model_copy(update={
+                "status": "skipped", "coverage_method": coverage, "has_evidence": False,
+            })
+            self.assertEqual((item.capture_status, item.capture_issue), ("not_attempted", issue))
+
+    def test_capture_issue_filter_combines_with_search_brand_and_pagination(self) -> None:
+        template = self.report.items[-1]
+        self.report.items = [
+            template.model_copy(update={
+                "id": uuid4(), "recorder_index": index, "shop_code": shop, "message": message,
+            })
+            for index, shop, message in (
+                (1, "001", "Recorder returned HTTP 404."),
+                (1, "001", "Recorder returned HTTP 400."),
+                (1, "002", "Recorder returned HTTP 404."),
+                (2, "001", "Recorder returned HTTP 404."),
+                (1, "001", "Recorder request failed or timed out."),
+            )
+        ]
+        url = f"/api/snapshot-batches/{self.report.id}/items"
+        result = self.client.get(url, params={
+            "status": "failed", "brand": "DAHAU", "search": "001", "issue": "endpoint",
+            "page_size": 1, "page": 2,
+        }).json()
+        self.assertEqual((result["total"], len(result["items"])), (2, 1))
+        self.assertEqual(result["items"][0]["message"], "Recorder returned HTTP 400.")
+        self.assertEqual(self.client.get(url, params={"issue": "offline"}).status_code, 422)
+
     def test_capture_search_combines_filters_before_pagination(self) -> None:
         url = f"/api/snapshot-batches/{self.report.id}/items"
         result = self.client.get(url, params={"status": "failed", "search": "24", "page_size": 1}).json()

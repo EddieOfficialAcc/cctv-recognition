@@ -161,6 +161,8 @@ export interface InspectionItem {
   camera_name: string
   region: string
   status: string
+  capture_status?: CaptureStatus
+  capture_issue?: CaptureIssue
   coverage_method: string
   message: string
   captured_at: string | null
@@ -291,6 +293,27 @@ export const inspectionStatusKeys: Record<string, MessageKey> = {
   capturing: 'runCapturing', stopped: 'runStopped',
 }
 
+export const captureStatusKeys = {
+  saved: 'captureOutcomeSaved', unavailable: 'captureOutcomeUnavailable', not_attempted: 'captureOutcomeNotAttempted',
+  pending: 'runPending', capturing: 'runCapturing', stopped: 'runStopped', interrupted: 'runInterrupted',
+  unknown: 'runUnknown',
+} as const satisfies Record<string, MessageKey>
+
+export type CaptureStatus = keyof typeof captureStatusKeys
+
+export const captureIssueKeys = {
+  none: 'captureIssueNone', network: 'captureIssueNetwork', authentication: 'captureIssueAuthentication',
+  authentication_blocked: 'captureIssueAuthenticationBlocked', endpoint: 'captureIssueEndpoint',
+  request: 'captureIssueRequest', invalid_image: 'captureIssueInvalidImage', storage: 'captureIssueStorage',
+  configuration: 'captureIssueConfiguration', excluded: 'captureIssueExcluded', unknown: 'captureIssueUnknown',
+} as const satisfies Record<string, MessageKey>
+
+export type CaptureIssue = keyof typeof captureIssueKeys
+
+export function isCaptureIssue(value: unknown): value is CaptureIssue {
+  return typeof value === 'string' && Object.hasOwn(captureIssueKeys, value)
+}
+
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null
 }
@@ -366,6 +389,9 @@ function isInspectionItem(value: unknown): value is InspectionItem {
       (typeof value.recorder_index === 'number' && Number.isInteger(value.recorder_index) && value.recorder_index > 0)) &&
     (value.captured_at === null || typeof value.captured_at === 'string') &&
     typeof value.has_evidence === 'boolean' && typeof value.has_record === 'boolean' &&
+    (value.capture_status === undefined || (typeof value.capture_status === 'string' &&
+      Object.hasOwn(captureStatusKeys, value.capture_status))) &&
+    (value.capture_issue === undefined || isCaptureIssue(value.capture_issue)) &&
     ['excluded', 'can_exclude'].every(key => value[key] === undefined || typeof value[key] === 'boolean')
 }
 
@@ -973,12 +999,14 @@ export function fetchInspectionRuns(signal: AbortSignal) {
 export interface CaptureItemFilters {
   status: string
   brand: CameraBrandFilter | 'UNKNOWN'
+  issue?: CaptureIssue | ''
 }
 
 export function fetchInspectionItems(id: string, page: number, signal: AbortSignal, filters?: CaptureItemFilters, search = '') {
   const params = new URLSearchParams({ page: String(page), page_size: '20' })
   if (filters?.status) params.set('status', filters.status)
   if (filters?.brand) params.set('brand', filters.brand)
+  if (filters?.issue) params.set('issue', filters.issue)
   if (search.trim()) params.set('search', search.trim())
   return request(`/api/snapshot-batches/${encodeURIComponent(id)}/items?${params}`, isInspectionItemPage,
     { signal, cache: 'no-store' })
