@@ -110,6 +110,12 @@ deploying this version; see **SQL Server archive migration** below.
 New report writes update this index; a durable pending-write journal repairs
 an interrupted file/index update on subsequent reads. Existing batch reports
 without legacy local databases are imported once on first use, without changing their images.
+Large channel audits update only changed catalog items, with at most 500 items
+per SQL statement in the same transaction. The batch summary is published last.
+Once the initial catalog is imported, readers skip duplicate journal repairs
+while another request holds the catalog lock, then query the committed index.
+The pending-write journal is retained until its writer completes, so interrupted
+file/index updates remain recoverable. No schema update is needed for this optimization.
 For a large archive, pre-run the import from `backend/` before reopening browsing:
 
 ```powershell

@@ -19,6 +19,8 @@ from app.archive_database import (
 from app.migrate_archive_sqlserver import TABLES, _ensure_empty, _legacy_rows, migrate
 from app.snapshot_analysis import AnalysisQueue, JobCancelled, QueueError
 from app.snapshot_catalog import SnapshotCatalog
+from app.snapshot_batches import BatchReport
+from app.inspection_reports import Item
 
 
 def result(*rows, **row):
@@ -77,6 +79,18 @@ class SqlArchiveDatabaseTest(unittest.TestCase):
         with patch.object(db, "execute", return_value=result(code=-1)):
             with self.assertRaises(pyodbc.OperationalError):
                 db.lock("queue")
+
+    def test_nonblocking_lock_only_treats_contention_as_unavailable(self):
+        db = ArchiveDatabase(MagicMock())
+        for code in (0, 1, -1, -2, -3, -999, None):
+            with self.subTest(code=code), patch.object(
+                db, "execute", return_value=result() if code is None else result(code=code),
+            ):
+                if code is None or code < -1:
+                    with self.assertRaises(pyodbc.OperationalError):
+                        db.try_lock("catalog")
+                else:
+                    self.assertEqual(db.try_lock("catalog"), code >= 0)
 
     def test_existing_local_files_require_explicit_migration_without_reading_them(self):
         with TemporaryDirectory() as folder:
@@ -235,6 +249,86 @@ class SqlQueueCatalogTest(unittest.TestCase):
         self.assertIn("b.status<>'running'", sql)
         self.assertIn("NOT EXISTS", sql)
         self.assertIn("dbo.channel_imports", sql)
+
+    def test_large_catalog_report_uses_bounded_sql_batches_without_losing_items(self):
+        items = [Item(
+            id=uuid4(), recorder_index=1, shop_code="001", region="Hong Kong",
+            channel=index % 256 + 1, camera_name=f"Camera {index}",
+            status="failed", coverage_method="channel_audit", message="Recorder request timed out.",
+            captured_at=None, has_evidence=False, has_record=False,
+        ) for index in range(1201)]
+        report = BatchReport(id=uuid4(), started_at=datetime.now(timezone.utc), items=items)
+        SnapshotCatalog._store(self.db, report)
+        chunks = [json.loads(entry.args[1][0]) for entry in self.db.execute.call_args_list
+                  if entry.args[0].startswith("MERGE")]
+        self.assertGreater(len(chunks), 1)
+        self.assertLessEqual(max(map(len, chunks)), 500)
+        stored = [item for chunk in chunks for item in chunk]
+        self.assertEqual([item["id"] for item in stored], [str(item.id) for item in items])
+        self.assertEqual([json.loads(item["item"])["camera_name"] for item in stored],
+                         [item.camera_name for item in items])
+
+    def test_catalog_progress_only_sends_changed_and_new_items(self):
+        unchanged = Item(
+            id=uuid4(), recorder_index=1, shop_code="001", region="Hong Kong",
+            channel=1, camera_name="\u5165\u53e3", status="pending", coverage_method="channel_audit",
+            message="", captured_at=None, has_evidence=False, has_record=False,
+        )
+        changed = unchanged.model_copy(update={"id": uuid4(), "channel": 2})
+        added = unchanged.model_copy(update={"id": uuid4(), "channel": 3})
+        prior = [unchanged, changed]
+        changed = changed.model_copy(update={"status": "failed", "message": "Recorder request timed out."})
+        report = BatchReport(
+            id=uuid4(), started_at=datetime.now(timezone.utc), items=[unchanged, changed, added],
+        )
+        self.db.execute.side_effect = [
+            result(*[dict(id=str(item.id), digest=hashlib.sha256(
+                item.model_dump_json().encode("utf-16le"),
+            ).digest()) for item in prior]),
+            result(), result(),
+        ]
+        SnapshotCatalog._store(self.db, report)
+        writes = [entry for entry in self.db.execute.call_args_list if entry.args[0].startswith("MERGE")]
+        self.assertEqual(len(writes), 1)
+        entries = json.loads(writes[0].args[1][0])
+        self.assertEqual([entry["id"] for entry in entries], [str(changed.id), str(added.id)])
+        self.assertEqual(json.loads(entries[0]["item"])["message"], changed.message)
+        self.assertTrue(self.db.execute.call_args.args[0].startswith("UPDATE dbo.snapshot_batches"))
+
+    def test_catalog_reader_uses_committed_index_while_another_writer_repairs(self):
+        catalog = SnapshotCatalog(self.root)
+        self.db.execute.side_effect = [result(imported=True), result(id=str(uuid4()))]
+        self.db.try_lock.return_value = False
+        with patch.object(catalog, "_store") as store:
+            catalog.ensure_imported()
+        self.db.try_lock.assert_called_once_with("cctv_snapshot_catalog")
+        self.db.lock.assert_not_called()
+        store.assert_not_called()
+        self.assertEqual(self.db.execute.call_count, 2)
+
+    def test_initial_catalog_import_still_waits_for_exclusive_lock(self):
+        catalog = SnapshotCatalog(self.root)
+        self.db.execute.side_effect = [result(imported=False), result(), result(imported=True), result()]
+        catalog.ensure_imported()
+        self.db.lock.assert_called_once_with("cctv_snapshot_catalog")
+        self.db.try_lock.assert_not_called()
+
+    def test_pending_catalog_repair_retains_writer_journal(self):
+        catalog = SnapshotCatalog(self.root)
+        identifier = uuid4()
+        report = BatchReport(id=identifier, started_at=datetime.now(timezone.utc), items=[])
+        directory = self.root / "batches" / str(identifier)
+        directory.mkdir(parents=True)
+        (directory / "report.json").write_text(report.model_dump_json(), encoding="utf-8")
+        self.db.execute.side_effect = [
+            result(imported=True), result(id=str(identifier)), result(imported=True),
+            result(id=str(identifier)),
+        ]
+        self.db.try_lock.return_value = True
+        with patch.object(catalog, "_store") as store:
+            catalog.ensure_imported()
+        store.assert_called_once_with(self.db, report)
+        self.assertFalse(any("DELETE" in entry.args[0] for entry in self.db.execute.call_args_list))
 
     def test_unavailable_sql_server_raises_storage_error_without_local_fallback(self):
         # Exercise the actual connection context, not the test database stub.

@@ -1,6 +1,7 @@
 """Indexed SQL Server browsing metadata for the snapshot archive."""
 from datetime import date, datetime, timezone
 from contextlib import contextmanager
+import hashlib
 import json
 import logging
 from pathlib import Path, PurePosixPath
@@ -31,7 +32,12 @@ class SnapshotCatalog:
             pending = db.execute("SELECT TOP (1) 1 FROM dbo.snapshot_catalog_pending").fetchone()
             if imported and not pending:
                 return
-            db.lock("cctv_snapshot_catalog")
+            if imported:
+                # Another writer can repair the journal; browse the last committed index meanwhile.
+                if not db.try_lock("cctv_snapshot_catalog"):
+                    return
+            else:
+                db.lock("cctv_snapshot_catalog")
             imported = db.execute("SELECT imported FROM dbo.snapshot_catalog_state WHERE id=1").fetchone()[0]
             paths = ((self.root / "batches").glob("*/report.json") if not imported else
                      [self.root / "batches" / row[0] / "report.json"
@@ -43,7 +49,8 @@ class SnapshotCatalog:
                 if path.parent.name != str(report.id):
                     raise ValueError("Snapshot report directory does not match its ID.")
                 self._store(db, report)
-            db.execute("UPDATE dbo.snapshot_catalog_state SET imported=1 WHERE id=1")
+            if not imported:
+                db.execute("UPDATE dbo.snapshot_catalog_state SET imported=1 WHERE id=1")
 
     @staticmethod
     def _store(db: ArchiveDatabase, report: "BatchReport") -> None:
@@ -54,19 +61,25 @@ class SnapshotCatalog:
         values = (report.started_at.timestamp(), day, report.status, report.schedule_name,
                   report.summary().model_dump_json(),
                   len({(item.shop_code.strip(), item.region.strip()) for item in report.items if item.has_evidence}))
-        db.execute(
-            "UPDATE dbo.snapshot_batches SET started=?, day=?, status=?, schedule=?, summary=?, shops=? WHERE id=?; "
-            "IF @@ROWCOUNT=0 INSERT INTO dbo.snapshot_batches(started,day,status,schedule,summary,shops,id) "
-            "VALUES(?,?,?,?,?,?,?)", (*values, identifier, *values, identifier),
-        )
-        items = [dict(id=str(item.id), batch_id=identifier, shop=item.shop_code.strip(),
-                      region=item.region.strip(), recorder=item.recorder_index, channel=item.channel,
-                      camera=item.camera_name, saved=item.has_evidence, item=item.model_dump_json(),
-                      path=(Path("batches") / identifier / day / str(item.recorder_index) /
-                            f"channel-{item.channel:03d}.jpeg").as_posix(),
-                      shop_search=item.shop_code.strip().casefold(), camera_search=item.camera_name.casefold())
-                 for item in report.items]
-        db.execute(
+        existing = {row["id"]: row["digest"] for row in db.execute(
+            "SELECT id, HASHBYTES('SHA2_256', item) AS digest FROM dbo.snapshot_items WHERE batch_id=?",
+            (identifier,),
+        )}
+        items = []
+        for item in report.items:
+            serialized = item.model_dump_json()
+            # HASHBYTES hashes SQL Server NVARCHAR values as UTF-16LE.
+            if existing.get(str(item.id)) == hashlib.sha256(serialized.encode("utf-16le")).digest():
+                continue
+            items.append(dict(
+                id=str(item.id), batch_id=identifier, shop=item.shop_code.strip(),
+                region=item.region.strip(), recorder=item.recorder_index, channel=item.channel,
+                camera=item.camera_name, saved=item.has_evidence, item=serialized,
+                path=(Path("batches") / identifier / day / str(item.recorder_index) /
+                      f"channel-{item.channel:03d}.jpeg").as_posix(),
+                shop_search=item.shop_code.strip().casefold(), camera_search=item.camera_name.casefold(),
+            ))
+        merge = (
             "MERGE dbo.snapshot_items WITH (HOLDLOCK) AS target USING OPENJSON(?) WITH ("
             "id VARCHAR(36), batch_id VARCHAR(36), shop NVARCHAR(50), region NVARCHAR(20), "
             "recorder INT, channel INT, camera NVARCHAR(100), saved BIT, item NVARCHAR(MAX), "
@@ -80,8 +93,14 @@ class SnapshotCatalog:
             "WHEN NOT MATCHED THEN INSERT "
             "(id,batch_id,shop,region,recorder,channel,camera,saved,item,path,shop_search,camera_search) "
             "VALUES(source.id,source.batch_id,source.shop,source.region,source.recorder,source.channel,"
-            "source.camera,source.saved,source.item,source.path,source.shop_search,source.camera_search);",
-            (json.dumps(items, ensure_ascii=False),),
+            "source.camera,source.saved,source.item,source.path,source.shop_search,source.camera_search);"
+        )
+        for start in range(0, len(items), 500):
+            db.execute(merge, (json.dumps(items[start:start + 500], ensure_ascii=False),))
+        db.execute(
+            "UPDATE dbo.snapshot_batches SET started=?, day=?, status=?, schedule=?, summary=?, shops=? WHERE id=?; "
+            "IF @@ROWCOUNT=0 INSERT INTO dbo.snapshot_batches(started,day,status,schedule,summary,shops,id) "
+            "VALUES(?,?,?,?,?,?,?)", (*values, identifier, *values, identifier),
         )
 
     @contextmanager

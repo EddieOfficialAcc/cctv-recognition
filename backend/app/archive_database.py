@@ -96,6 +96,18 @@ class ArchiveDatabase:
         if result is None or result[0] < 0:
             raise pyodbc.OperationalError("Could not acquire archive transaction lock.")
 
+    def try_lock(self, resource: str) -> bool:
+        result = self.execute(
+            "DECLARE @result int; EXEC @result=sp_getapplock "
+            "@Resource=?, @LockMode='Exclusive', @LockOwner='Transaction', @LockTimeout=0; SELECT @result",
+            (resource,),
+        ).fetchone()
+        if result is not None and result[0] == -1:
+            return False
+        if result is None or result[0] < 0:
+            raise pyodbc.OperationalError("Could not acquire archive transaction lock.")
+        return True
+
 
 @contextmanager
 def archive_connection():
