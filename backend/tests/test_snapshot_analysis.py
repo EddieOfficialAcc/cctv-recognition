@@ -1,7 +1,9 @@
 import base64
-from contextlib import closing
+from contextlib import closing, nullcontext
 from datetime import datetime, timedelta, timezone
+import hashlib
 from io import BytesIO
+import json
 import os
 from pathlib import Path
 import sqlite3
@@ -105,6 +107,23 @@ class SnapshotAnalysisTest(SqlServerArchiveTestCase):
         self.process()
         self.assertEqual(reopened.page(self.source).summary.completed, 1)
         self.assertEqual(self.analyze_screenshot.call_count, 2)
+
+    def test_existing_rejections_are_requeued_once_without_resuming_stopped_reports(self):
+        rejected, _ = self.enqueue()
+        self.analyze_screenshot.side_effect = AnalysisError("Vision analysis service rejected the request.")
+        self.process()
+        other, _ = self.enqueue()
+        self.analyze_screenshot.side_effect = AnalysisError("Vision analysis is not configured.")
+        self.process()
+        self.queue.stop_source(self.source)
+        self.queue.recover_rejected_reviews()
+        states = {item.id: item.status for item in self.queue.page(self.source).items}
+        self.assertEqual(states, {rejected: "stopped", other: "failed"})
+        self.queue.resume_source(self.source)
+        self.analyze_screenshot.side_effect = AnalysisError("Vision analysis service rejected the request.")
+        self.process()
+        self.queue.recover_rejected_reviews()
+        self.assertEqual(self.queue.page(self.source, status="failed").total, 2)
 
     def test_changed_capture_does_not_trigger_ai_review(self):
         _, path = self.enqueue()
@@ -405,41 +424,49 @@ class SnapshotAnalysisTest(SqlServerArchiveTestCase):
         self.assertEqual(self.analyze_screenshot.call_count, 2)
         self.assertIsNone(reopened.claim("replacement"))
 
-    def test_transient_retries_continue_until_success_and_honor_long_retry_after(self):
+    def test_transient_retry_limit_honors_retry_after_and_allows_manual_retry(self):
         self.enqueue()
         self.analyze_screenshot.side_effect = RetryableAnalysisError("HTTP 429", 900, True)
         start = int(time.time())
-        for index in range(12):
+        for index in range(6):
             now = start + 1001 * index
             with patch("app.snapshot_analysis.time.time", return_value=now):
                 self.queue.lead(self.owner, now)
                 self.process()
                 self.assertIsNone(self.queue.claim(self.owner))
                 item = self.queue.page(self.source).items[0]
-                self.assertEqual(item.status, "queued")
-                self.assertEqual(item.retry_at.timestamp(), now + 900)
-        self.assertEqual(self.analyze_screenshot.call_count, 12)
-        self.assertEqual(self.queue.page(self.source).summary.failed, 0)
+                self.assertEqual(item.attempts, index + 1)
+                if index < 5:
+                    self.assertEqual(item.status, "queued")
+                    self.assertEqual(item.retry_at.timestamp(), now + 900)
+                else:
+                    self.assertEqual(item.status, "failed")
+                    self.assertIsNone(item.retry_at)
+                    self.assertIn("retry manually", item.message)
+        self.assertEqual(self.analyze_screenshot.call_count, 6)
+        self.assertEqual(self.queue.page(self.source).summary.failed, 1)
+        self.queue.retry_failed(self.source)
+        self.assertEqual(self.queue.page(self.source).items[0].attempts, 0)
         self.analyze_screenshot.side_effect = None
-        with patch("app.snapshot_analysis.time.time", return_value=start + 12012):
-            self.queue.lead(self.owner, start + 12012)
+        with patch("app.snapshot_analysis.time.time", return_value=start + 6006):
+            self.queue.lead(self.owner, start + 6006)
             self.process()
             self.assertIsNone(self.queue.claim(self.owner))
         self.assertEqual(self.queue.page(self.source).summary.completed, 1)
-        self.assertEqual(self.analyze_screenshot.call_count, 13)
+        self.assertEqual(self.analyze_screenshot.call_count, 7)
 
-    def test_retry_delay_caps_at_five_minutes_and_still_allows_stop_and_restart_recovery(self):
+    def test_retry_backoff_allows_stop_and_restart_recovery(self):
         self.enqueue()
         self.analyze_screenshot.side_effect = RetryableAnalysisError("HTTP 503")
         with self.queue.connection() as db:
-            db.execute("UPDATE dbo.snapshot_jobs SET attempts=1000000")
+            db.execute("UPDATE dbo.snapshot_jobs SET attempts=3")
         now = int(time.time())
         with patch("app.snapshot_analysis.time.time", return_value=now):
             self.process()
             item = self.queue.page(self.source).items[0]
             self.assertEqual(item.status, "queued")
-            self.assertEqual(item.attempts, 1000001)
-            self.assertEqual(item.retry_at.timestamp(), now + 300)
+            self.assertEqual(item.attempts, 4)
+            self.assertEqual(item.retry_at.timestamp(), now + 32)
             self.assertIsNone(self.queue.claim(self.owner))
             self.queue.stop_source(self.source)
             self.assertEqual(self.queue.page(self.source).summary.stopped, 1)
@@ -1013,3 +1040,117 @@ class SnapshotAnalysisTest(SqlServerArchiveTestCase):
         self.assertEqual((page.summary.queued, page.items[0].id), (1, item_id))
         self.analyze_screenshot.assert_not_called()
         self.save_record.assert_not_called()
+
+
+class SnapshotRetryUnitTest(unittest.TestCase):
+    def test_provider_and_storage_failures_stop_after_five_automatic_retries(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            image = b"archived snapshot"
+            (root / "image.jpeg").write_bytes(image)
+            item = analysis.AnalysisInput(
+                id=uuid4(), shop_code="001", region="Hong Kong", channel=1,
+                captured_at=datetime.now(timezone.utc), path="image.jpeg",
+                digest=hashlib.sha256(image).hexdigest(),
+            )
+            row = {"id": str(item.id), "input": item.model_dump_json(), "result": None,
+                   "generation": "generation", "attempts": 0}
+            queue = analysis.AnalysisQueue(root)
+            db = MagicMock()
+            db.execute.return_value.rowcount = 1
+            for error in (RetryableAnalysisError("Provider rejected request."),
+                          pyodbc.OperationalError("Storage unavailable")):
+                with self.subTest(error=type(error).__name__), patch.object(
+                    queue, "connection", side_effect=lambda: nullcontext(db),
+                ), patch("app.snapshot_analysis.repository.get_record", return_value=None), patch.object(
+                    queue, "select_comparison", return_value=None,
+                ), patch("app.snapshot_analysis.analyze_screenshot", side_effect=error) as review, patch(
+                    "app.snapshot_analysis.time.time", return_value=100,
+                ):
+                    for attempt in range(6):
+                        row["attempts"] = attempt
+                        db.reset_mock()
+                        analysis.process_item(queue, row)
+                        parameters = db.execute.call_args.args[1]
+                        self.assertEqual(parameters[:2], (attempt < 5, attempt < 5))
+                        self.assertEqual(parameters[3], 100 + 4 * 2 ** attempt if attempt < 5 else 0)
+                    self.assertIn("retry manually", parameters[2])
+                    self.assertEqual(review.call_count, 6)
+
+    def test_rejected_review_is_retried_with_archived_image_and_can_complete(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            image = b"archived snapshot"
+            (root / "image.jpeg").write_bytes(image)
+            item = analysis.AnalysisInput(
+                id=uuid4(), shop_code="001", region="Hong Kong", channel=1,
+                captured_at=datetime.now(timezone.utc), path="image.jpeg",
+                digest=hashlib.sha256(image).hexdigest(),
+            )
+            row = {"id": str(item.id), "input": item.model_dump_json(), "result": None,
+                   "generation": "generation", "attempts": 0}
+            queue = MagicMock(root=root)
+            queue.select_comparison.return_value = None
+            queue.cache_result.return_value = True
+            result = ScreenshotAnalysis(
+                evidence=image, width=32, height=24, analyzer_version="vision-llm-v2",
+                checks=[RecognitionCheck(category="signal", status="pass", explanation="Visible.")],
+            )
+            with patch("app.snapshot_analysis.repository.get_record", return_value=None), patch(
+                "app.snapshot_analysis.analyze_screenshot",
+                side_effect=[RetryableAnalysisError("Provider rejected request."), result],
+            ) as review:
+                analysis.process_item(queue, row)
+                queue.fail.assert_called_once_with(row, "Provider rejected request.", delay=4, rate_limited=False)
+                queue.finish.assert_not_called()
+                row["attempts"] = 1
+                analysis.process_item(queue, row)
+            self.assertEqual(review.call_count, 2)
+            self.assertEqual([call.args[0] for call in review.call_args_list], [image, image])
+            self.assertEqual(queue.finish.call_args.args[1].id, item.id)
+            self.assertEqual(queue.finish.call_args.args[2], image)
+
+    def test_http_rejection_then_success_runs_real_review_pipeline(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            buffer = BytesIO()
+            Image.new("RGB", (32, 24), "gray").save(buffer, "JPEG")
+            image = buffer.getvalue()
+            (root / "image.jpeg").write_bytes(image)
+            item = analysis.AnalysisInput(
+                id=uuid4(), shop_code="001", region="Hong Kong", channel=1,
+                captured_at=datetime.now(timezone.utc), path="image.jpeg",
+                digest=hashlib.sha256(image).hexdigest(),
+            )
+            row = {"id": str(item.id), "input": item.model_dump_json(), "result": None,
+                   "generation": "generation", "attempts": 0}
+            queue = MagicMock(root=root)
+            queue.select_comparison.return_value = None
+            queue.cache_result.return_value = True
+            explanation = {"en": "Visible.", "zh_hant": "可見。", "zh_hans": "可见。"}
+            result = {
+                "signal": {"status": "pass", "explanation": explanation},
+                "scene": {"status": "not_assessed", "explanation": explanation},
+                "timestamp": {"state": "missing", "reading": None, "comparison": "not_assessed"},
+            }
+            rejected, accepted = MagicMock(), MagicMock()
+            rejected.status = 400
+            rejected.getheader.return_value = None
+            accepted.status = 200
+            accepted.read.return_value = json.dumps({
+                "choices": [{"message": {"content": json.dumps(result)}}],
+            }).encode()
+            with patch("app.snapshot_analysis.repository.get_record", return_value=None), patch(
+                "app.vision_analysis.load_vision_settings", return_value=VisionSettings(api_key="test-key"),
+            ), patch("app.vision_analysis.load_checking_rules", return_value=RuleValues()), patch(
+                "app.vision_analysis.HTTPSConnection",
+            ) as factory:
+                factory.return_value.getresponse.side_effect = [rejected, accepted]
+                analysis.process_item(queue, row)
+                self.assertEqual(queue.fail.call_args.kwargs["delay"], 4)
+                self.assertFalse(queue.finish.called)
+                row["attempts"] = 1
+                analysis.process_item(queue, row)
+            self.assertEqual(factory.return_value.request.call_count, 2)
+            self.assertEqual(queue.finish.call_args.args[1].id, item.id)
+            self.assertEqual(queue.finish.call_args.args[2], image)

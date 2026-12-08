@@ -128,6 +128,21 @@ class SqlQueueCatalogTest(unittest.TestCase):
         self.addCleanup(mocked.stop)
         self.queue = AnalysisQueue(self.root)
 
+    def test_rejected_review_recovery_is_transactional_and_runs_once(self):
+        self.db.execute.side_effect = [result(), result(), result()]
+        self.queue.recover_rejected_reviews()
+        self.db.lock.assert_called_once_with("cctv_snapshot_queue")
+        select, update, marker = self.db.execute.call_args_list
+        self.assertIn("retry-rejected-reviews-v1", select.args[0])
+        self.assertIn("snapshot_stopped_sources", update.args[0])
+        self.assertIn("j.status='failed'", update.args[0])
+        self.assertIn("Vision analysis service rejected the request.", update.args[1])
+        self.assertIn("INSERT INTO dbo.archive_migrations", marker.args[0])
+        self.db.reset_mock()
+        self.db.execute.side_effect = [result(done=1)]
+        self.queue.recover_rejected_reviews()
+        self.assertEqual(self.db.execute.call_count, 1)
+
     def test_enqueue_serializes_digest_and_prevents_duplicate_jobs_under_sql_lock(self):
         image = self.root / "image.jpeg"
         image.write_bytes(b"synthetic-image")
@@ -185,13 +200,31 @@ class SqlQueueCatalogTest(unittest.TestCase):
         updated = MagicMock(rowcount=1)
         self.db.execute.return_value = updated
         with patch("app.snapshot_analysis.time.time", return_value=100):
-            self.queue.fail({"id": "job", "generation": "generation"}, "Retry", delay=60, rate_limited=True)
+            self.queue.fail({"id": "job", "generation": "generation", "attempts": 0},
+                            "Retry", delay=60, rate_limited=True)
         sql, parameters = self.db.execute.call_args_list[0].args
         self.assertIn("UPDATE j", sql)
         self.assertIn("?=1", sql)
         self.assertIn("dbo.snapshot_stopped_sources", sql)
         self.assertEqual(parameters[3], 160)
         self.assertEqual(self.db.execute.call_args.args[1], (160, 160))
+
+    def test_retry_limit_allows_five_retries_then_fails_and_keeps_rate_limit_pause(self):
+        self.db.execute.return_value = MagicMock(rowcount=1)
+        with patch("app.snapshot_analysis.time.time", return_value=100):
+            for attempts in range(7):
+                with self.subTest(attempts=attempts):
+                    self.db.reset_mock()
+                    self.queue.fail({"id": "job", "generation": "generation", "attempts": attempts},
+                                    "Provider rejected request.", delay=60, rate_limited=True)
+                    parameters = self.db.execute.call_args_list[0].args[1]
+                    self.assertEqual(parameters[:2], (attempts < 5, attempts < 5))
+                    self.assertEqual(parameters[3], 160 if attempts < 5 else 0)
+                    if attempts < 5:
+                        self.assertEqual(parameters[2], "Provider rejected request.")
+                    else:
+                        self.assertIn("retry manually", parameters[2])
+                    self.assertEqual(self.db.execute.call_args.args[1], (160, 160))
 
     def test_gallery_uses_server_offset_and_returns_only_current_page_jobs(self):
         catalog = SnapshotCatalog(self.root)

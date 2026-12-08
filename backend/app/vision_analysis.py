@@ -192,15 +192,13 @@ def _request(settings: VisionSettings, content: list[dict], rules: RuleValues | 
         response = connection.getresponse()
         if response.status != 200:
             logger.error("Vision API returned HTTP %s.", response.status)
-            if response.status in (408, 429, 500, 502, 503, 504):
-                raise RetryableAnalysisError(
-                    f"Vision service temporarily unavailable (HTTP {response.status}).",
-                    _retry_after(response.getheader("Retry-After")), response.status == 429,
-                )
-            raise AnalysisError("Vision analysis service rejected the request.")
+            raise RetryableAnalysisError(
+                f"Vision service rejected or could not process the request (HTTP {response.status}).",
+                _retry_after(response.getheader("Retry-After")), response.status == 429,
+            )
         raw = response.read(1_048_577)
         if len(raw) > 1_048_576:
-            raise AnalysisError("Vision analysis response was too large.")
+            raise RetryableAnalysisError("Vision analysis response was too large.")
         payload = json.loads(raw)
         result = VisionResponse.model_validate_json(payload["choices"][0]["message"]["content"])
         return result
@@ -209,7 +207,7 @@ def _request(settings: VisionSettings, content: list[dict], rules: RuleValues | 
         raise RetryableAnalysisError("Vision analysis service is temporarily unreachable.") from None
     except (ValueError, KeyError, IndexError, TypeError, ValidationError) as error:
         logger.error("Vision analysis request or response failed (%s).", type(error).__name__)
-        raise AnalysisError("Vision analysis service is unavailable or returned an invalid response.") from None
+        raise RetryableAnalysisError("Vision analysis service is unavailable or returned an invalid response.") from None
     finally:
         connection.close()
 
@@ -219,9 +217,9 @@ def _visual_check(category: Literal["signal", "scene"], result: VisualCheck) -> 
     try:
         storage_length = len(explanation.encode("utf-16-le")) // 2
     except UnicodeEncodeError:
-        raise AnalysisError("Vision analysis explanation contains invalid text.") from None
+        raise RetryableAnalysisError("Vision analysis explanation contains invalid text.") from None
     if storage_length > 1000:
-        raise AnalysisError("Vision analysis explanation exceeds the storage limit.")
+        raise RetryableAnalysisError("Vision analysis explanation exceeds the storage limit.")
     return RecognitionCheck(
         category=category, status=result.status,
         explanation=explanation,

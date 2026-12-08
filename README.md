@@ -280,13 +280,19 @@ Retries use the archived image and pinned comparison, without camera recapture.
 If a complete AI result was cached before a database failure, it is reused rather
 than requesting the model again. Otherwise the snapshot's combined AI review is
 resent (not just one detection goal), which may incur provider charges. Each
-temporary failure retries without an attempt limit, with exponential delays
-starting at 4 seconds and capped at 5 minutes; longer provider `Retry-After`
-delays are honored. Rate limits pause the queue. Use **Stop** to pause a report;
-in-flight requests finish. Retrying may incur charges indefinitely until recovery
-or an operator stops the report. Permanent rejections are not automatically repeated. Repeated clicks cannot
-reset a queued or in-progress job or create duplicate work. A safety rejection
-may persist after a retry. Signal, timestamp and camera movement checks are
+provider failure, rejection (including safety filtering), invalid response or
+result storage failure receives at most five automatic retries after the initial
+attempt. Delays are 4, 8, 16, 32 and 64 seconds; longer provider `Retry-After`
+delays are honored. After five unsuccessful retries, the review is marked failed
+for manual handling. A manual retry starts a new retry allowance. On
+first worker startup after this change, previously failed provider rejections and
+invalid responses are requeued once; stopped reports remain stopped. Other
+failures, such as invalid configuration or missing snapshots, still require
+manual correction. Rate limits pause the queue. Use **Stop** to pause a report;
+in-flight requests finish. Retrying may incur charges, and persistent rejections
+may never succeed.
+Repeated clicks cannot reset a queued or in-progress job or create duplicate
+work. Signal, timestamp and camera movement checks are
 AI-only; there is no local OCR or pixel-analysis fallback.
 
 For a running batch, **Inspection center** can stop capture separately for each
@@ -540,10 +546,10 @@ and requires manual review; an individual model's warning is preserved in the
 record's **Independent model findings** even if it is not confirmed by the other
 model. Agreement is per check category, not proof that both identified the same
 underlying defect, and does not guarantee correctness.
-Transient API failures/rate limits use the queue's unlimited-attempt, backoff retry policy;
-neither model alone can supply a dual-verified result. A permanent API failure
-or invalid response is explicitly shown with all aggregate checks **Not assessed**
-and any successful model findings retained for manual review.
+API failures, rejections and invalid responses use the queue's five-retry,
+backoff policy; neither model alone can supply a dual-verified result.
+Other permanent review failures are explicitly shown with all aggregate checks
+**Not assessed** and any successful model findings retained for manual review.
 
 The settings and both keys entered in the UI are stored without application-level
 encryption in SQL Server's `dbo.vision_config`. Restrict access to that table,

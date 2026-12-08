@@ -30,6 +30,7 @@ from app.vision_analysis import AnalysisError, RetryableAnalysisError
 
 logger = logging.getLogger(__name__)
 LEASE_SECONDS = 60
+MAX_AUTOMATIC_RETRIES = 5
 AnalysisStatus = Literal["queued", "analyzing", "completed", "failed", "stopped"]
 
 
@@ -353,6 +354,25 @@ class AnalysisQueue:
             db.execute("UPDATE dbo.snapshot_jobs SET status='queued', available=0, message='' "
                        "WHERE source=? AND status='stopped'", (source,))
 
+    def recover_rejected_reviews(self) -> None:
+        with self.connection() as db:
+            db.lock("cctv_snapshot_queue")
+            if db.execute("SELECT 1 FROM dbo.archive_migrations WHERE name='retry-rejected-reviews-v1'").fetchone():
+                return
+            updated = db.execute(
+                "UPDATE j SET status=CASE WHEN EXISTS "
+                "(SELECT 1 FROM dbo.snapshot_stopped_sources s WHERE s.source=j.source) "
+                "THEN 'stopped' ELSE 'queued' END, attempts=0, available=0, message='' "
+                "FROM dbo.snapshot_jobs j WHERE j.status='failed' AND j.message IN (?, ?, ?, ?, ?)",
+                ("Vision analysis service rejected the request.",
+                 "Vision analysis service is unavailable or returned an invalid response.",
+                 "Vision analysis response was too large.",
+                 "Vision analysis explanation contains invalid text.",
+                 "Vision analysis explanation exceeds the storage limit."),
+            )
+            db.execute("INSERT INTO dbo.archive_migrations(name) VALUES('retry-rejected-reviews-v1')")
+            logger.info("Recovered %s previously rejected AI reviews for retry.", updated.rowcount)
+
     def lead(self, owner: str, now: float) -> bool:
         with self.connection() as db:
             db.lock("cctv_snapshot_queue")
@@ -418,7 +438,9 @@ class AnalysisQueue:
         snapshot_check_finished(self.root)
 
     def fail(self, row, message: str, *, delay: float | None = None, rate_limited: bool = False) -> None:
-        retry = delay is not None
+        retry = delay is not None and row["attempts"] < MAX_AUTOMATIC_RETRIES
+        if delay is not None and not retry:
+            message += " Automatic retry limit reached; retry manually."
         available = time.time() + delay if delay is not None else 0
         with self.connection() as db:
             updated = db.execute("UPDATE j SET status=CASE WHEN ?=1 AND EXISTS "
@@ -426,7 +448,7 @@ class AnalysisQueue:
                        "WHEN ?=1 THEN 'queued' ELSE 'failed' END, message=?, available=? "
                        "FROM dbo.snapshot_jobs j WHERE j.id=? AND j.generation=? AND j.status='analyzing'",
                        (retry, retry, message, available if retry else 0, row["id"], row["generation"]))
-            if rate_limited and updated.rowcount:
+            if rate_limited and delay is not None and updated.rowcount:
                 db.execute("UPDATE dbo.snapshot_control SET paused_until="
                            "CASE WHEN paused_until>? THEN paused_until ELSE ? END WHERE id=1", (available, available))
 
@@ -503,6 +525,7 @@ class AnalysisWorker:
         active: set[Future] = set()
         recover = False
         history_indexed = False
+        rejections_recovered = False
         try:
             with ThreadPoolExecutor(max_workers=self.concurrency, thread_name_prefix="vision") as pool:
                 while not self.stopped.is_set() or active:
@@ -524,6 +547,9 @@ class AnalysisWorker:
                             self.owner = str(uuid4())
                             recover = False
                         if self.queue.lead(self.owner, time.time()):
+                            if not rejections_recovered:
+                                self.queue.recover_rejected_reviews()
+                                rejections_recovered = True
                             while not self.stopped.is_set() and not recover and len(active) < self.concurrency:
                                 row = self.queue.claim(self.owner)
                                 if row is None:

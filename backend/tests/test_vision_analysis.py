@@ -274,6 +274,43 @@ class VisionAnalysisTest(unittest.TestCase):
             clock.now.return_value = datetime(2026, 11, 24, 2, 30, tzinfo=timezone.utc)
             self.assertEqual(_retry_after("Tue, 24 Nov 2026 02:32:00 GMT"), 120)
 
+    def test_provider_rejections_and_filtered_responses_are_retryable(self):
+        filtered = json.dumps({
+            "choices": [{"finish_reason": "content_filter", "message": {"content": None}}],
+        }).encode()
+        for status, content in ((400, b""), (401, b""), (403, b""), (200, filtered), (200, b"not-json")):
+            with self.subTest(status=status, content=content), patch(
+                "app.vision_analysis.HTTPSConnection",
+            ) as factory:
+                response = factory.return_value.getresponse.return_value
+                response.status = status
+                response.getheader.return_value = None
+                response.read.return_value = content
+                with self.assertRaises(RetryableAnalysisError):
+                    _request(VisionSettings(), [])
+                if status != 200:
+                    response.read.assert_not_called()
+                factory.return_value.close.assert_called_once()
+
+    def test_dual_provider_rejection_retries_instead_of_saving_partial_review(self):
+        def request(settings, content, rules):
+            if settings.deployment == "secondary-model":
+                raise RetryableAnalysisError("Provider rejected request.")
+            return VisionResponse.model_validate(model_result())
+
+        with patch("app.vision_analysis.load_vision_settings", return_value=self.dual_settings()), patch(
+            "app.vision_analysis._request", side_effect=request,
+        ):
+            with self.assertRaises(RetryableAnalysisError):
+                analyze(b"image", [], datetime.now(timezone.utc), None, previous_capture=b"previous")
+
+    def test_invalid_provider_explanation_is_retryable(self):
+        response = model_result()
+        response["signal"]["explanation"] = {language: "😀" * 250 for language in ("en", "zh_hant", "zh_hans")}
+        with patch("app.vision_analysis._request", return_value=VisionResponse.model_validate(response)):
+            with self.assertRaises(RetryableAnalysisError):
+                analyze(b"image", [], datetime.now(timezone.utc), None)
+
     def test_one_request_includes_ordered_images_and_three_checks(self):
         body = {"choices": [{"message": {"content": json.dumps(model_result())}}]}
         with patch("app.vision_analysis.HTTPSConnection") as factory:
