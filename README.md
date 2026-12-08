@@ -163,6 +163,14 @@ The application database login requires SELECT permission on `dbo.cctv_config`.
 
 ### Recorder snapshots
 
+For a single-channel pilot, open **Camera configuration → Capture snapshot**,
+choose a recorder and channel, then select **Capture method → RTSP live stream**
+and **Main stream** or **Substream**. The preview identifies the actual source
+and stream confirmed by the backend. This request does not change batch or
+scheduled capture settings. Rebuild both frontend and backend for this control;
+the UI rejects images whose response does not confirm the requested source or
+stream, including an older backend that ignores the new selection.
+
 Manual batches and scheduled checks select `DAHAU` and `HIKVISION` rows in
 `dbo.cctv_config` and request channels 1 through `cam_qty`, plus any higher
 channel numbers previously discovered by a channel audit. Excluded channels
@@ -185,6 +193,7 @@ If the brands use different RTSP ports or stream profiles, override the
 shared defaults with `SCHEDULED_INSPECTION_HIKVISION_RTSP_PORT`,
 `SCHEDULED_INSPECTION_DAHAU_RTSP_PORT`, `SCHEDULED_INSPECTION_HIKVISION_RTSP_STREAM`,
 and/or `SCHEDULED_INSPECTION_DAHAU_RTSP_STREAM`.
+The `DAHAU` spelling matches the existing database brand and environment prefix.
 For a staged rollout, set only
 `SCHEDULED_INSPECTION_HIKVISION_CAPTURE_SOURCE=rtsp` or
 `SCHEDULED_INSPECTION_DAHAU_CAPTURE_SOURCE=rtsp`; the other brand keeps the

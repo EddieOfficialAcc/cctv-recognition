@@ -7,7 +7,7 @@ from uuid import uuid4
 
 import pyodbc
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, ValidationError, model_validator
 
 from app.auth import require_user
 from app.database import DatabaseSettings, connect
@@ -51,6 +51,14 @@ class SnapshotRequest(BaseModel):
     shop_code: str = Field(min_length=1, max_length=50)
     region: str = Field(min_length=1, max_length=20)
     channel: int = Field(strict=True, ge=1, le=MAX_CHANNELS)
+    capture_source: Literal["snapshot_api", "rtsp"] | None = None
+    capture_stream: Literal["main", "sub"] | None = None
+
+    @model_validator(mode="after")
+    def validate_stream(self) -> "SnapshotRequest":
+        if self.capture_stream is not None and self.capture_source != "rtsp":
+            raise ValueError("A capture stream requires RTSP capture.")
+        return self
 
 
 class SnapshotRecorder(BaseModel):
@@ -155,8 +163,10 @@ def capture_snapshot(selection: SnapshotRequest) -> Response:
     if not manual_capture_lock.acquire(blocking=False):
         raise HTTPException(429, "Another manual capture is in progress. Try again shortly.")
     try:
-        recorder = (Recorder(address, username, password, brand)
-                    if brand != "DAHAU" else Recorder(address, username, password))
+        recorder = Recorder(
+            address, username, password, brand,
+            capture_source=selection.capture_source, capture_stream=selection.capture_stream,
+        )
         image = prepare_screenshot(recorder.snapshot(selection.channel))
         capture_id = str(uuid4())
         day = datetime.now(timezone(timedelta(hours=8))).date()
@@ -178,5 +188,5 @@ def capture_snapshot(selection: SnapshotRequest) -> Response:
     capture_stream = recorder.capture_stream or "snapshot_api"
     return Response(content=image, media_type="image/jpeg",
                     headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
-                         "X-Capture-Source": capture_source, "X-Capture-Stream": capture_stream,
+                             "X-Capture-Source": capture_source, "X-Capture-Stream": capture_stream,
                              "Content-Disposition": f'inline; filename="snapshot-{capture_id}.jpeg"'})

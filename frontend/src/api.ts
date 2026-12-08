@@ -5,7 +5,7 @@ export type Outcome = 'flagged' | 'needs_review'
 export type Region = 'Hong Kong' | 'Macau'
 
 export type ErrorCode = 'storageCapacityError' | 'storageStatusError' | 'usersForbidden' | 'usersSelfChange' | 'visionConflict' | 'rulesConflictError' | 'rulesValidationError' | 'rulesStorageError' | 'scheduleConflictError' | 'scheduleValidationError' | 'aiConfigurationError' | 'aiStorageError' | 'batchStorageError' | 'batchExclusionAmbiguous' | 'batchAlreadyRunning' | 'batchNoRecorders' | 'batchNoCaptureChannels' | 'batchStopConflict' | 'snapshotConfigurationError' | 'requestError' | 'storageError' | 'analysisError' | 'validationError' | 'notFoundError' |
-  'responseError' | 'fileTypeError' | 'fileSizeError' | 'imageCorruptError' | 'resolutionError' | 'animatedError' | 'deleteCaptureActive'
+  'responseError' | 'fileTypeError' | 'fileSizeError' | 'imageCorruptError' | 'resolutionError' | 'animatedError' | 'deleteCaptureActive' | 'snapshotSourceMismatch'
 
 export class ApiError extends Error {
   readonly code: ErrorCode
@@ -660,11 +660,23 @@ export function fetchSnapshotRecorders(signal: AbortSignal) {
     { signal, cache: 'no-store' })
 }
 
-export async function captureCameraSnapshot(shop_code: string, region: string, channel: number) {
+export type CaptureSource = 'snapshot_api' | 'rtsp'
+export type CaptureStream = 'main' | 'sub'
+
+export interface CameraSnapshot {
+  image: Blob
+  source: CaptureSource
+  stream: CaptureStream | null
+}
+
+export async function captureCameraSnapshot(
+  shop_code: string, region: string, channel: number,
+  options: { capture_source?: CaptureSource; capture_stream?: CaptureStream } = {},
+): Promise<CameraSnapshot> {
   const response = await fetch('/api/camera-configuration/snapshot', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
-    body: JSON.stringify({ shop_code, region, channel }),
+    body: JSON.stringify({ shop_code, region, channel, ...options }),
   })
   if (!response.ok) {
     if (response.status === 401) window.dispatchEvent(new Event('cctv-session-expired'))
@@ -678,7 +690,15 @@ export async function captureCameraSnapshot(shop_code: string, region: string, c
   }
   const image = await response.blob()
   if (image.type !== 'image/jpeg' || !image.size) throw new Error('Empty or invalid snapshot response.')
-  return image
+  const source = response.headers.get('X-Capture-Source')
+  const stream = response.headers.get('X-Capture-Stream')
+  if ((source !== 'snapshot_api' && source !== 'rtsp') ||
+    (source === 'rtsp' && stream !== 'main' && stream !== 'sub') ||
+    (options.capture_source !== undefined && source !== options.capture_source) ||
+    (options.capture_stream !== undefined && stream !== options.capture_stream)) {
+    throw new ApiError('snapshotSourceMismatch', 'The backend did not confirm the requested capture source and stream.')
+  }
+  return { image, source, stream: source === 'rtsp' && (stream === 'main' || stream === 'sub') ? stream : null }
 }
 
 export function startSnapshotBatch(recheckSkipped = false, brand: CameraBrandFilter = '', captureLimit?: number, channelAuditMax?: number) {

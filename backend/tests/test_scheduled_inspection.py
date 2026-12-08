@@ -137,23 +137,26 @@ class ScheduledInspectionTest(unittest.TestCase):
             "SCHEDULED_INSPECTION_RTSP_PORT": "554",
             "SCHEDULED_INSPECTION_HIKVISION_RTSP_STREAM": "main",
             "SCHEDULED_INSPECTION_HIKVISION_RTSP_PORT": "8554",
+            "SCHEDULED_INSPECTION_DAHAU_RTSP_STREAM": "main",
+            "SCHEDULED_INSPECTION_DAHAU_RTSP_PORT": "9554",
         }, clear=True):
             hikvision = Recorder("192.0.2.10", "admin", "test-only", "HIKVISION")
             dahua = Recorder("192.0.2.11", "admin", "test-only", "DAHAU")
             self.assertEqual((hikvision.capture_stream, hikvision.rtsp_port), ("main", 8554))
-            self.assertEqual((dahua.capture_stream, dahua.rtsp_port), ("sub", 554))
+            self.assertEqual((dahua.capture_stream, dahua.rtsp_port), ("main", 9554))
 
     def test_brand_specific_capture_source_allows_a_staged_rtsp_rollout(self) -> None:
-        with patch.dict("os.environ", {
-            "SCHEDULED_INSPECTION_CAPTURE_SOURCE": "snapshot_api",
-            "SCHEDULED_INSPECTION_HIKVISION_CAPTURE_SOURCE": "rtsp",
-        }, clear=True):
-            hikvision = Recorder("192.0.2.10", "admin", "test-only", "HIKVISION")
-            dahua = Recorder("192.0.2.11", "admin", "test-only", "DAHAU")
-            self.assertEqual(hikvision.capture_source, "rtsp")
-            self.assertEqual(hikvision.capture_stream, "main")
-            self.assertEqual(dahua.capture_source, "snapshot_api")
-            self.assertIsNone(dahua.capture_stream)
+        for brand, other_brand in (("HIKVISION", "DAHAU"), ("DAHAU", "HIKVISION")):
+            with self.subTest(brand=brand), patch.dict("os.environ", {
+                "SCHEDULED_INSPECTION_CAPTURE_SOURCE": "snapshot_api",
+                f"SCHEDULED_INSPECTION_{brand}_CAPTURE_SOURCE": "rtsp",
+            }, clear=True):
+                selected = Recorder("192.0.2.10", "admin", "test-only", brand)
+                other = Recorder("192.0.2.11", "admin", "test-only", other_brand)
+                self.assertEqual(selected.capture_source, "rtsp")
+                self.assertEqual(selected.capture_stream, "main")
+                self.assertEqual(other.capture_source, "snapshot_api")
+                self.assertIsNone(other.capture_stream)
 
     def test_enabled_worker_requires_shared_password_before_database_access(self) -> None:
         with patch.dict("os.environ", {"SCHEDULED_INSPECTION_ENABLED": "true"}, clear=True), patch(

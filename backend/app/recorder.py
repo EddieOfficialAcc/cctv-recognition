@@ -40,11 +40,11 @@ class RecorderSettings(BaseSettings):
     rtsp_port: int = Field(default=554, ge=1, le=65535)
     rtsp_stream: Literal["main", "sub"] = "main"
     rtsp_timeout_seconds: int = Field(default=8, ge=1, le=30)
-    dahua_capture_source: Literal["snapshot_api", "rtsp"] | None = None
+    dahau_capture_source: Literal["snapshot_api", "rtsp"] | None = None
     hikvision_capture_source: Literal["snapshot_api", "rtsp"] | None = None
-    dahua_rtsp_port: int | None = Field(default=None, ge=1, le=65535)
+    dahau_rtsp_port: int | None = Field(default=None, ge=1, le=65535)
     hikvision_rtsp_port: int | None = Field(default=None, ge=1, le=65535)
-    dahua_rtsp_stream: Literal["main", "sub"] | None = None
+    dahau_rtsp_stream: Literal["main", "sub"] | None = None
     hikvision_rtsp_stream: Literal["main", "sub"] | None = None
 
 
@@ -86,7 +86,11 @@ def _address(value: str) -> str:
 
 
 class Recorder:
-    def __init__(self, internal_ip: str, username: str, password: str, brand: str = "DAHAU"):
+    def __init__(
+        self, internal_ip: str, username: str, password: str, brand: str = "DAHAU", *,
+        capture_source: Literal["snapshot_api", "rtsp"] | None = None,
+        capture_stream: Literal["main", "sub"] | None = None,
+    ):
         if not username.strip() or not password.strip():
             raise RecorderError("Recorder credentials are incomplete.")
         self.base = f"http://{_address(internal_ip)}"
@@ -94,6 +98,8 @@ class Recorder:
         self.username = username.strip()
         self.password = password
         self.settings = RecorderSettings()
+        self._capture_source = capture_source
+        self._capture_stream = capture_stream
         manager = HTTPPasswordMgrWithDefaultRealm()
         manager.add_password(None, self.base, self.username, password)
         self._password_manager = manager
@@ -101,14 +107,14 @@ class Recorder:
     @property
     def capture_source(self) -> Literal["snapshot_api", "rtsp"]:
         brand = self.brand.lower()
-        return getattr(self.settings, f"{brand}_capture_source", None) or self.settings.capture_source
+        return self._capture_source or getattr(self.settings, f"{brand}_capture_source", None) or self.settings.capture_source
 
     @property
     def capture_stream(self) -> Literal["main", "sub"] | None:
         if self.capture_source != "rtsp":
             return None
         brand = self.brand.lower()
-        return (getattr(self.settings, f"{brand}_rtsp_stream", None) or self.settings.rtsp_stream)
+        return self._capture_stream or getattr(self.settings, f"{brand}_rtsp_stream", None) or self.settings.rtsp_stream
 
     @property
     def rtsp_port(self) -> int:

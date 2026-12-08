@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 from PIL import Image
+import numpy as np
 import pyodbc
 from fastapi.testclient import TestClient
 
@@ -83,7 +84,9 @@ class CameraConfigurationTest(unittest.TestCase):
         with Image.open(BytesIO(response.content)) as saved:
             self.assertEqual((saved.format, saved.size), ("JPEG", (4, 3)))
         self.assertEqual(cursor.execute.call_args.args[1:], ("001", "Hong Kong"))
-        recorder.assert_called_once_with("192.0.2.1:81", "admin", "dummy-only")
+        recorder.assert_called_once_with(
+            "192.0.2.1:81", "admin", "dummy-only", "DAHAU", capture_source=None, capture_stream=None,
+        )
         recorder.return_value.snapshot.assert_called_once_with(2)
         files = list(self.archive.rglob("*.jpeg"))
         self.assertEqual(len(files), 1)
@@ -92,6 +95,88 @@ class CameraConfigurationTest(unittest.TestCase):
         self.assertEqual(files[0].read_bytes(), response.content)
         self.assertIn(".jpeg", response.headers["content-disposition"])
         self.monitoring.assert_called_once_with(self.archive)
+
+    def test_manual_rtsp_selection_drives_transport_without_changing_the_default(self) -> None:
+        app.dependency_overrides[require_user] = lambda: "operator"
+        self.addCleanup(app.dependency_overrides.pop, require_user, None)
+        for brand, path in (
+            ("HIKVISION", "/Streaming/Channels/202"),
+            ("DAHAU", "/cam/realmonitor?channel=2&subtype=1"),
+        ):
+            with self.subTest(brand=brand):
+                connection = MagicMock()
+                connection.cursor.return_value.execute.return_value.fetchall.return_value = [
+                    (brand, "192.0.2.1:81", 2, "camera user", "test-only"),
+                ]
+                capture = MagicMock()
+                capture.isOpened.return_value = True
+                capture.read.return_value = (True, np.zeros((3, 4, 3), dtype=np.uint8))
+                payload = {"shop_code": "001", "region": "Hong Kong", "channel": 2}
+                with patch.dict("os.environ", {
+                    "SCHEDULED_INSPECTION_CAPTURE_SOURCE": "snapshot_api",
+                    f"SCHEDULED_INSPECTION_{brand}_CAPTURE_SOURCE": "snapshot_api",
+                    f"SCHEDULED_INSPECTION_{brand}_RTSP_STREAM": "main",
+                    f"SCHEDULED_INSPECTION_{brand}_RTSP_PORT": "8554",
+                }), patch("app.camera_configuration.DatabaseSettings"), patch(
+                    "app.camera_configuration.connect", return_value=connection,
+                ), patch("app.recorder.cv2.VideoCapture", return_value=capture) as video, patch(
+                    "app.recorder.Recorder._get",
+                ) as http:
+                    response = self.client.post("/api/camera-configuration/snapshot", json={
+                        **payload, "capture_source": "rtsp", "capture_stream": "sub",
+                    })
+                    self.assertEqual(response.status_code, 200)
+                    self.assertEqual(response.headers["x-capture-source"], "rtsp")
+                    self.assertEqual(response.headers["x-capture-stream"], "sub")
+                    self.assertEqual(video.call_args.args[0], f"rtsp://camera%20user:test-only@192.0.2.1:8554{path}")
+                    http.assert_not_called()
+                    capture.release.assert_called_once()
+                    with Image.open(BytesIO(response.content)) as image:
+                        self.assertEqual((image.format, image.size), ("JPEG", (4, 3)))
+                    http.return_value = response.content
+                    default = self.client.post("/api/camera-configuration/snapshot", json=payload)
+                    self.assertEqual(default.status_code, 200)
+                    self.assertEqual(default.headers["x-capture-source"], "snapshot_api")
+                    self.assertEqual(video.call_count, 1)
+                    http.assert_called_once()
+
+    def test_manual_rtsp_failure_does_not_save_or_fall_back_to_http(self) -> None:
+        app.dependency_overrides[require_user] = lambda: "operator"
+        self.addCleanup(app.dependency_overrides.pop, require_user, None)
+        connection = MagicMock()
+        connection.cursor.return_value.execute.return_value.fetchall.return_value = [
+            ("DAHAU", "192.0.2.1", 2, "admin", "test-only"),
+        ]
+        capture = MagicMock()
+        capture.isOpened.return_value = False
+        with patch("app.camera_configuration.DatabaseSettings"), patch(
+            "app.camera_configuration.connect", return_value=connection,
+        ), patch("app.recorder.cv2.VideoCapture", return_value=capture), patch(
+            "app.recorder.Recorder._get",
+        ) as http:
+            response = self.client.post("/api/camera-configuration/snapshot", json={
+                "shop_code": "001", "region": "Hong Kong", "channel": 1, "capture_source": "rtsp",
+            })
+        self.assertEqual(response.status_code, 502)
+        http.assert_not_called()
+        capture.release.assert_called_once()
+        self.assertEqual(list(self.archive.rglob("*.jpeg")), [])
+        self.monitoring.assert_not_called()
+
+    def test_invalid_capture_selection_is_rejected_before_database_access(self) -> None:
+        app.dependency_overrides[require_user] = lambda: "operator"
+        self.addCleanup(app.dependency_overrides.pop, require_user, None)
+        for options in (
+            {"capture_source": "invalid"}, {"capture_source": "rtsp", "capture_stream": "invalid"},
+            {"capture_source": "snapshot_api", "capture_stream": "main"}, {"capture_stream": "sub"},
+        ):
+            with self.subTest(options=options), patch(
+                "app.camera_configuration.connect", side_effect=AssertionError("unexpected database access"),
+            ):
+                response = self.client.post("/api/camera-configuration/snapshot", json={
+                    "shop_code": "001", "region": "Hong Kong", "channel": 1, **options,
+                })
+                self.assertEqual(response.status_code, 422)
 
     def test_manual_snapshot_rejects_unconfigured_channel_without_contacting_recorder(self) -> None:
         app.dependency_overrides[require_user] = lambda: "operator"
