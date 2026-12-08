@@ -68,7 +68,7 @@ export function ComparisonCard({ item, shop, onOpen }: {
 }
 
 export function ComparisonBoard({ onOpenReports, onOpenRecord }: {
-  onOpenReports: (batchId?: string) => void; onOpenRecord: (id: string) => void
+  onOpenReports: (batchId?: string, failures?: boolean) => void; onOpenRecord: (id: string) => void
 }) {
   const { t, formatDate, errorMessage } = useLocale()
   const shopDetails = useReportShops(true)
@@ -228,6 +228,9 @@ export function ComparisonBoard({ onOpenReports, onOpenRecord }: {
             <div><span>{t('comparisonFilterChanged')}</span><strong>{board.counts.not_assessed + board.counts.no_baseline}</strong></div>
           </div>
           <div className="compare-filters">
+            <button className="button secondary compact" onClick={() => onOpenReports(board.batch?.id, true)}>
+              {t('comparisonCaptureFailures', { count: board.batch.failed })}
+            </button>
             {(['changed', 'flagged', 'all'] as const).map(value => <button key={value}
               className={`button ${filter === value ? 'primary' : 'secondary'} compact`}
               onClick={() => { if (filter !== value) { reset(false); setFilter(value) } }}>{t(value === 'changed' ? 'comparisonFilterChanged' :

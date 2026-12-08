@@ -72,8 +72,8 @@ export function InspectionProgress({ run, manual, onViewReport, onStop, stopBusy
   </div>
 }
 
-export function InspectionReports({ onSelect, onSchedules, initialBatch }: {
-  onSelect: (record: RecognitionRecord) => void; onSchedules: () => void; initialBatch?: string
+export function InspectionReports({ onSelect, onSchedules, initialBatch, initialFailures = false }: {
+  onSelect: (record: RecognitionRecord) => void; onSchedules: () => void; initialBatch?: string; initialFailures?: boolean
 }) {
   const { t, formatDate, errorMessage } = useLocale()
   const [runs, setRuns] = useState<InspectionRun[]>([])
@@ -84,9 +84,12 @@ export function InspectionReports({ onSelect, onSchedules, initialBatch }: {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<Error | null>(null)
   const [itemsError, setItemsError] = useState<Error | null>(null)
-  const [captureDetails, setCaptureDetails] = useState(false)
-  const [captureFilters, setCaptureFilters] = useState<CaptureItemFilters>({ status: 'issues', brand: '' })
+  const [captureDetails, setCaptureDetails] = useState(Boolean(initialBatch && initialFailures))
+  const [captureFilters, setCaptureFilters] = useState<CaptureItemFilters>({
+    status: initialBatch && initialFailures ? 'failed' : 'issues', brand: '',
+  })
   const captureLog = useRef<HTMLDetailsElement>(null)
+  const focusInitialFailures = useRef(Boolean(initialBatch && initialFailures))
   const [starting, setStarting] = useState(false)
   const [startError, setStartError] = useState<Error | null>(null)
   const [stopBusy, setStopBusy] = useState(false)
@@ -100,6 +103,13 @@ export function InspectionReports({ onSelect, onSchedules, initialBatch }: {
   const [exclusionSaved, setExclusionSaved] = useState(false)
   const run = runs.find(entry => entry.id === selected)
   const itemRevision = run ? `${run.status}:${run.completed}:${run.failed}:${run.skipped}:${run.interrupted}:${run.stopped}:${run.saved}` : ''
+
+  useEffect(() => {
+    if (!focusInitialFailures.current || !run || run.id !== initialBatch || !captureLog.current) return
+    focusInitialFailures.current = false
+    captureLog.current.scrollIntoView({ block: 'start' })
+    captureLog.current.querySelector('summary')?.focus()
+  }, [run, initialBatch])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -154,6 +164,7 @@ export function InspectionReports({ onSelect, onSchedules, initialBatch }: {
   }
 
   function selectBatch(id: string) {
+    focusInitialFailures.current = false
     setSelected(id); setItems(null); setItemsError(null); setPage(1); setCaptureDetails(false)
     setCaptureFilters({ status: 'issues', brand: '' })
     setExclusionError(null); setExclusionSaved(false); setStopError(null); setError(null)
@@ -272,6 +283,7 @@ export function InspectionReports({ onSelect, onSchedules, initialBatch }: {
       <summary>{t('batchCaptureLog')}</summary>
     <div className="report-help-content">
       <p>{t('batchCaptureLogHint')}</p>
+      {captureFilters.status === 'failed' && <p className="field-hint">{t('captureFailureInterpretation')}</p>}
       <div className="filter-bar capture-log-filters">
         <label>{t('result')}<select value={captureFilters.status}
           onChange={event => filterCaptures({ ...captureFilters, status: event.target.value })}>

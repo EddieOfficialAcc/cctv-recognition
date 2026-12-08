@@ -4,6 +4,31 @@ import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { createServer } from 'vite'
 
+test('failed capture log requests the selected batch and preserves its recorded reason', async () => {
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom' })
+  const oldFetch = globalThis.fetch
+  try {
+    const { fetchInspectionItems } = await server.ssrLoadModule('/src/api.ts')
+    const signal = new AbortController().signal
+    const item = { id: 'item', recorder_index: 1, shop_code: '002', channel: 2, camera_name: 'Channel 2',
+      region: 'Hong Kong', status: 'failed', coverage_method: 'configured_count',
+      message: 'Recorder request failed or timed out.', captured_at: null, has_evidence: false, has_record: false }
+    let requested
+    globalThis.fetch = async (url, options) => {
+      requested = { url, options }
+      return Response.json({ items: [item], total: 1, page: 1, page_size: 20 })
+    }
+    const result = await fetchInspectionItems('batch-1', 1, signal, { status: 'failed', brand: '' })
+    assert.equal(requested.url, '/api/snapshot-batches/batch-1/items?page=1&page_size=20&status=failed')
+    assert.equal(requested.options.signal, signal)
+    assert.equal(result.items[0].message, item.message)
+    assert.equal(result.items[0].status, 'failed')
+  } finally {
+    globalThis.fetch = oldFetch
+    await server.close()
+  }
+})
+
 test('batch library and gallery request bounded server pages and validate gallery status metadata', async () => {
   const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom' })
   const oldFetch = globalThis.fetch
