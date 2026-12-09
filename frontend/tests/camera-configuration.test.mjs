@@ -125,3 +125,33 @@ test('manual capture exposes localized RTSP selection without changing the defau
     await server.close()
   }
 })
+
+test('manual HTTP capture accepts RTSP only with explicit connection-fallback evidence', async () => {
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom' })
+  const oldFetch = globalThis.fetch
+  try {
+    const { captureCameraSnapshot } = await server.ssrLoadModule('/src/api.ts')
+    let fallback = ''
+    let stream = 'main'
+    globalThis.fetch = async () => new Response(new Blob(['jpeg'], { type: 'image/jpeg' }), {
+      headers: { 'X-Capture-Source': 'rtsp', 'X-Capture-Stream': stream, 'X-Capture-Fallback': fallback },
+    })
+    const options = { capture_source: 'snapshot_api' }
+    await assert.rejects(captureCameraSnapshot('001', 'Hong Kong', 2, options),
+      error => error.code === 'snapshotSourceMismatch')
+    fallback = 'http_connection'
+    const result = await captureCameraSnapshot('001', 'Hong Kong', 2, options)
+    assert.equal(result.source, 'rtsp')
+    assert.equal(result.stream, 'main')
+    stream = 'sub'
+    assert.equal((await captureCameraSnapshot('001', 'Hong Kong', 2, options)).stream, 'sub')
+    await assert.rejects(captureCameraSnapshot('001', 'Hong Kong', 2, { capture_source: 'rtsp', capture_stream: 'main' }),
+      error => error.code === 'snapshotSourceMismatch')
+    stream = 'invalid'
+    await assert.rejects(captureCameraSnapshot('001', 'Hong Kong', 2, options),
+      error => error.code === 'snapshotSourceMismatch')
+  } finally {
+    globalThis.fetch = oldFetch
+    await server.close()
+  }
+})

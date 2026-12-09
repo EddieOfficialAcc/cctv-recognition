@@ -463,7 +463,7 @@ def _capture_batch(root: Path, report: BatchReport, recorders: dict[int, Recorde
                         item.status = "completed"
                         if recorders[index].rtsp_fallback_reason:
                             item.message = (f"{recorders[index].rtsp_fallback_reason} "
-                                            "Using RTSP fallback for this scheduled batch.")
+                                            "Using RTSP fallback for this capture batch.")
                         try:
                             snapshot_thumbnail(_evidence_path(root, report, item))
                         except SnapshotStorageError as error:
@@ -569,7 +569,8 @@ def start_batch(background: BackgroundTasks, recheck_skipped: bool = False,
                 raise HTTPException(422, "No eligible channels are available for limited capture.")
         report.auto_analyze = auto_analyze
         _write_report(settings.snapshot_dir, report)
-        background.add_task(_capture_batch, settings.snapshot_dir, report, recorders, connection)
+        background.add_task(_capture_batch, settings.snapshot_dir, report, recorders, connection,
+                            allow_rtsp_fallback=settings.rtsp_fallback_enabled)
         return report.summary()
     except Exception:
         _release_lock(connection)

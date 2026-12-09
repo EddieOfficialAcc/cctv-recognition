@@ -177,7 +177,7 @@ class Recorder:
             self.rtsp_fallback_reason = str(error)
             self._capture_source = "rtsp"
             logger.warning(
-                "HTTP snapshot connection failed for %s; using RTSP for the rest of this scheduled batch.",
+                "HTTP snapshot connection failed for %s; using RTSP for this capture and remaining recorder channels.",
                 self.base,
             )
             return self._rtsp_snapshot(channel)

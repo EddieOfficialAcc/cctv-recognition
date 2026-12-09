@@ -68,7 +68,7 @@ for older reports, and accepts an `issue` filter before pagination. Existing
 `status` values, aggregate failure counts, evidence and exclusion rules are
 unchanged; failure totals still include authentication-blocked channels.
 No database migration or recapture is required. Historical failures are not
-retried automatically; scheduled connection fallback is described below.
+retried automatically; connection fallback for new captures is described below.
 
 When `AUTO_INSPECTION_ENABLED=true`, the backend seeds exactly one managed
 weekly schedule for Monday 09:30 Hong Kong time. The compose backend sets this
@@ -189,7 +189,10 @@ and **Main stream** or **Substream**. The preview identifies the actual source
 and stream confirmed by the backend. This request does not change batch or
 scheduled capture settings. Rebuild both frontend and backend for this control;
 the UI rejects images whose response does not confirm the requested source or
-stream, including an older backend that ignores the new selection.
+stream, including an older backend that ignores the new selection. An HTTP
+selection may return RTSP only when the backend explicitly confirms an HTTP
+connection fallback with `X-Capture-Fallback: http_connection`; the preview
+then identifies the actual RTSP stream.
 
 Manual batches and scheduled checks select `DAHAU` and `HIKVISION` rows in
 `dbo.cctv_config` and request channels 1 through `cam_qty`, plus any higher
@@ -201,22 +204,26 @@ Verify the recorder's actual HTTP port: working iVMS live video does not prove
 the configured HTTP port is reachable. Capture never guesses ports or modifies
 the recorder configuration.
 
-Scheduled checks, including catch-up checks, automatically fall back from
+Manual single-channel captures, manual batches and scheduled checks (including
+catch-up checks) automatically fall back from
 `snapshot_api` to RTSP when the HTTP connection is refused, disconnected or
 times out. They retry the same channel using the same recorder credentials and
 configured RTSP port/stream. The rest of that recorder's channels use RTSP for
 this batch, even if its first RTSP channel fails, avoiding repeated HTTP
-timeouts. A new scheduled batch tries the configured source again. HTTP
-authentication failures, HTTP error responses (including 400/404), invalid
+timeouts. A new batch or single-channel request tries the configured source
+again. HTTP authentication failures, HTTP error responses (including 400/404), invalid
 images and archive failures do not trigger this fallback. RTSP failures remain
 visible capture failures; they are not saved as successful evidence.
 
-Fallback is enabled by default only for scheduled checks. Manual captures,
-manual batches and channel reachability scans keep their explicitly configured
-transport. Set `SCHEDULED_INSPECTION_RTSP_FALLBACK_ENABLED=false` to disable it.
-Deploy the updated backend image and recreate `backend` and any
-`inspection-worker` service to activate this behavior; no frontend rebuild or
-database migration is needed. Wait for active captures to finish before
+Fallback is enabled by default for scheduled and manual captures, including an
+explicit HTTP selection in the manual snapshot dialog. Channel reachability
+scans keep their configured transport and never enable this fallback.
+Set `SCHEDULED_INSPECTION_RTSP_FALLBACK_ENABLED=false` to disable fallback
+for both manual and scheduled captures.
+Deploy the updated frontend and backend images and recreate `backend` and any
+`inspection-worker` service to activate this behavior. The frontend update is
+needed to accept a confirmed RTSP fallback from an explicit HTTP selection;
+no database migration is needed. Wait for active captures to finish before
 recreating these services.
 
 The existing recorder concurrency limit and sequential per-recorder channels
@@ -224,8 +231,10 @@ are unchanged. Healthy HTTP captures do not open RTSP streams or make extra
 requests. A failing recorder adds one HTTP failure wait per batch (the existing
 10-second request timeout), followed by RTSP open/read work within the existing
 RTSP timeouts; fallback cannot guarantee zero additional latency or CPU usage.
-The capture log records the actual source and stream, including the first
+The batch capture log records the actual source and stream, including the first
 fallback attempt, and saved fallback images carry an explanatory message.
+Single-channel captures retain their existing one-at-a-time lock, and the
+response headers and preview identify the actual capture source and stream.
 
 To capture from the recorder's live video stream instead, install the current
 backend image and set these values in the backend environment file for both
@@ -248,8 +257,8 @@ For a staged rollout, set only
 `SCHEDULED_INSPECTION_DAHAU_CAPTURE_SOURCE=rtsp`; the other brand keeps the
 shared `snapshot_api` default. Set both only after both mappings are verified.
 
-Explicit RTSP capture remains opt-in; scheduled HTTP connection failures use
-the fallback policy above. RTSP uses OpenCV's FFmpeg
+Explicit RTSP capture remains opt-in; manual and scheduled HTTP connection
+failures use the fallback policy above. RTSP uses OpenCV's FFmpeg
 backend over TCP by default (`OPENCV_FFMPEG_CAPTURE_OPTIONS` can override
 OpenCV FFmpeg options), with bounded open/read timeouts, and saves a fresh
 decoded JPEG frame. Hikvision uses `/Streaming/Channels/{channel}01` for main stream

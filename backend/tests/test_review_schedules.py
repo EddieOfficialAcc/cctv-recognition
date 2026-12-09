@@ -1,3 +1,4 @@
+import asyncio
 from datetime import date, datetime, timedelta, timezone
 from io import BytesIO
 import os
@@ -10,6 +11,7 @@ from unittest.mock import MagicMock, call, patch
 from urllib.error import URLError
 from uuid import uuid4
 
+from fastapi import BackgroundTasks
 from fastapi.testclient import TestClient
 from PIL import Image
 from pydantic import ValidationError
@@ -65,12 +67,14 @@ class ScheduledCaptureFallbackTest(unittest.TestCase):
             ("_acquire_lock", MagicMock()), ("_release_lock", None), ("_recover_interrupted", None),
             ("snapshot_check_finished", None), ("ChannelExclusions", MagicMock()),
             ("AnalysisQueue", MagicMock()), ("_plan_batch", (self.report, self.recorders)),
+            ("ensure_snapshot_capacity", None),
         ):
             mocked = patch(f"app.snapshot_batches.{name}", return_value=result)
             setattr(self, name, mocked.start())
             self.addCleanup(mocked.stop)
         self.queue = self.AnalysisQueue.return_value
         self.queue.capture_stops_at_boundary.return_value = set()
+        self.queue.auto_analyze.return_value = False
         writing = patch("app.snapshot_batches._write_report", side_effect=batches._write_report_file)
         writing.start()
         self.addCleanup(writing.stop)
@@ -138,7 +142,37 @@ class ScheduledCaptureFallbackTest(unittest.TestCase):
         self.assertEqual(self.queue.register_capture.call_count, 3)
         self.assertEqual(self.queue.enqueue.call_count, 3)
 
-    def test_manual_batch_does_not_enable_scheduled_fallback(self):
+    def test_manual_batch_enables_fallback_and_records_actual_sources(self):
+        background = BackgroundTasks()
+        with patch("app.recorder.Recorder._rtsp_snapshot", return_value=self.image) as rtsp:
+            batches.start_batch(background)
+            asyncio.run(background())
+        report = batches._read_report(self.root, self.report.id)
+        self.assertEqual([item.status for item in report.items], ["completed"] * 4)
+        self.assertEqual(
+            [(item.capture_source, item.capture_stream) for item in report.items],
+            [("rtsp", "main"), ("rtsp", "main"), ("snapshot_api", None), ("snapshot_api", None)],
+        )
+        self.assertIn("RTSP fallback", report.items[0].message)
+        self.assertEqual(rtsp.call_args_list, [call(1), call(2)])
+        self.assertEqual(self.open_http.call_count, 3)
+        self.assertEqual(self.queue.register_capture.call_count, 4)
+        self.queue.enqueue.assert_not_called()
+        self._release_lock.assert_called_once()
+
+    def test_manual_batch_respects_disabled_fallback(self):
+        self.settings.rtsp_fallback_enabled = False
+        background = BackgroundTasks()
+        with patch("app.recorder.Recorder._rtsp_snapshot") as rtsp:
+            batches.start_batch(background)
+            asyncio.run(background())
+        report = batches._read_report(self.root, self.report.id)
+        self.assertEqual([item.status for item in report.items], ["failed", "failed", "completed", "completed"])
+        self.assertTrue(all(item.capture_source == "snapshot_api" for item in report.items))
+        self.assertEqual(self.open_http.call_count, 4)
+        rtsp.assert_not_called()
+
+    def test_batch_without_opt_in_keeps_configured_transport(self):
         with patch("app.recorder.Recorder._rtsp_snapshot") as rtsp:
             batches._capture_batch(self.root, self.report, self.recorders, MagicMock())
         report = batches._read_report(self.root, self.report.id)

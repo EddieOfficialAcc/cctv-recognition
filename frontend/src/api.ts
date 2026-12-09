@@ -699,9 +699,11 @@ export async function captureCameraSnapshot(
   if (image.type !== 'image/jpeg' || !image.size) throw new Error('Empty or invalid snapshot response.')
   const source = response.headers.get('X-Capture-Source')
   const stream = response.headers.get('X-Capture-Stream')
+  const httpFallback = source === 'rtsp' && response.headers.get('X-Capture-Fallback') === 'http_connection'
   if ((source !== 'snapshot_api' && source !== 'rtsp') ||
     (source === 'rtsp' && stream !== 'main' && stream !== 'sub') ||
-    (options.capture_source !== undefined && source !== options.capture_source) ||
+    (options.capture_source !== undefined && source !== options.capture_source &&
+      !(options.capture_source === 'snapshot_api' && httpFallback)) ||
     (options.capture_stream !== undefined && stream !== options.capture_stream)) {
     throw new ApiError('snapshotSourceMismatch', 'The backend did not confirm the requested capture source and stream.')
   }

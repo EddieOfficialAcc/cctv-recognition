@@ -4,6 +4,7 @@ from tempfile import TemporaryDirectory
 import os
 import unittest
 from unittest.mock import MagicMock, patch
+from urllib.error import HTTPError, URLError
 
 from PIL import Image
 import numpy as np
@@ -12,6 +13,7 @@ from fastapi.testclient import TestClient
 
 from app.auth import require_user
 from app.main import app
+from app.recorder import RecorderSettings
 
 
 @patch.dict(os.environ, {"SNAPSHOT_ANALYSIS_WORKER_ENABLED": "false"})
@@ -67,7 +69,10 @@ class CameraConfigurationTest(unittest.TestCase):
         image = BytesIO()
         Image.new("RGB", (4, 3)).save(image, format="PNG")
         payload = {"shop_code": "001", "region": "Hong Kong", "channel": 2, "internal_ip": "192.0.2.2"}
-        with patch.dict("os.environ", {"SCHEDULED_INSPECTION_DAHAU_PASSWORD": "dummy-only"}), patch(
+        with patch.dict("os.environ", {
+            "SCHEDULED_INSPECTION_DAHAU_PASSWORD": "dummy-only",
+            "SCHEDULED_INSPECTION_RTSP_FALLBACK_ENABLED": "true",
+        }), patch(
             "app.camera_configuration.DatabaseSettings",
         ), patch("app.camera_configuration.connect", return_value=connection), patch(
             "app.camera_configuration.Recorder",
@@ -87,7 +92,7 @@ class CameraConfigurationTest(unittest.TestCase):
         recorder.assert_called_once_with(
             "192.0.2.1:81", "admin", "dummy-only", "DAHAU", capture_source=None, capture_stream=None,
         )
-        recorder.return_value.snapshot.assert_called_once_with(2)
+        recorder.return_value.snapshot.assert_called_once_with(2, allow_rtsp_fallback=True)
         files = list(self.archive.rglob("*.jpeg"))
         self.assertEqual(len(files), 1)
         self.assertIn("manual", files[0].parts)
@@ -160,6 +165,85 @@ class CameraConfigurationTest(unittest.TestCase):
         self.assertEqual(response.status_code, 502)
         http.assert_not_called()
         capture.release.assert_called_once()
+        self.assertEqual(list(self.archive.rglob("*.jpeg")), [])
+        self.monitoring.assert_not_called()
+
+    def test_manual_http_connection_failure_falls_back_and_confirms_actual_rtsp_source(self) -> None:
+        app.dependency_overrides[require_user] = lambda: "operator"
+        self.addCleanup(app.dependency_overrides.pop, require_user, None)
+        settings = RecorderSettings(
+            _env_file=None, snapshot_dir=self.archive, rtsp_stream="sub", rtsp_fallback_enabled=True,
+        )
+        for brand, path in (
+            ("HIKVISION", "/Streaming/Channels/202"),
+            ("DAHAU", "/cam/realmonitor?channel=2&subtype=1"),
+        ):
+            for source in (None, "snapshot_api"):
+                with self.subTest(brand=brand, source=source):
+                    connection = MagicMock()
+                    connection.cursor.return_value.execute.return_value.fetchall.return_value = [
+                        (brand, "192.0.2.1:81", 2, "admin", "test-only"),
+                    ]
+                    capture = MagicMock()
+                    capture.isOpened.return_value = True
+                    capture.read.return_value = (True, np.zeros((3, 4, 3), dtype=np.uint8))
+                    with patch("app.camera_configuration.DatabaseSettings"), patch(
+                        "app.camera_configuration.connect", return_value=connection,
+                    ), patch("app.camera_configuration.RecorderSettings", return_value=settings), patch(
+                        "app.recorder.RecorderSettings", return_value=settings,
+                    ), patch("app.recorder.build_opener") as opener, patch(
+                        "app.recorder.cv2.VideoCapture", return_value=capture,
+                    ) as video:
+                        opener.return_value.open.side_effect = URLError("connection refused")
+                        response = self.client.post("/api/camera-configuration/snapshot", json={
+                            "shop_code": "001", "region": "Hong Kong", "channel": 2,
+                            **({"capture_source": source} if source else {}),
+                        })
+                    self.assertEqual(response.status_code, 200)
+                    self.assertEqual(response.headers["x-capture-source"], "rtsp")
+                    self.assertEqual(response.headers["x-capture-stream"], "sub")
+                    self.assertEqual(response.headers["x-capture-fallback"], "http_connection")
+                    with Image.open(BytesIO(response.content)) as image:
+                        self.assertEqual((image.format, image.size), ("JPEG", (4, 3)))
+                    opener.return_value.open.assert_called_once()
+                    self.assertEqual(video.call_args.args[0], f"rtsp://admin:test-only@192.0.2.1:554{path}")
+                    capture.release.assert_called_once()
+        self.assertEqual(len(list(self.archive.rglob("*.jpeg"))), 4)
+
+    def test_manual_fallback_respects_disabled_setting_and_reports_capture_failures(self) -> None:
+        app.dependency_overrides[require_user] = lambda: "operator"
+        self.addCleanup(app.dependency_overrides.pop, require_user, None)
+        connection = MagicMock()
+        connection.cursor.return_value.execute.return_value.fetchall.return_value = [
+            ("HIKVISION", "192.0.2.1:81", 2, "admin", "test-only"),
+        ]
+        for enabled, error, attempts_rtsp in (
+            (False, URLError("connection refused"), False),
+            (True, HTTPError("http://192.0.2.1:81", 401, "rejected", {}, None), False),
+            (True, HTTPError("http://192.0.2.1:81", 404, "missing", {}, None), False),
+            (True, None, False),
+            (True, URLError("connection refused"), True),
+        ):
+            settings = RecorderSettings(
+                _env_file=None, snapshot_dir=self.archive, rtsp_fallback_enabled=enabled,
+            )
+            with self.subTest(enabled=enabled, error=error), patch(
+                "app.camera_configuration.DatabaseSettings",
+            ), patch("app.camera_configuration.connect", return_value=connection), patch(
+                "app.camera_configuration.RecorderSettings", return_value=settings,
+            ), patch("app.recorder.RecorderSettings", return_value=settings), patch(
+                "app.recorder.build_opener",
+            ) as opener, patch("app.recorder.cv2.VideoCapture") as video:
+                opener.return_value.open.side_effect = error
+                opener.return_value.open.return_value.__enter__.return_value.read.return_value = b"invalid image"
+                video.return_value.isOpened.return_value = False
+                response = self.client.post("/api/camera-configuration/snapshot", json={
+                    "shop_code": "001", "region": "Hong Kong", "channel": 1, "capture_source": "snapshot_api",
+                })
+                self.assertEqual(response.status_code, 502)
+                self.assertEqual(video.call_count, int(attempts_rtsp))
+                if attempts_rtsp:
+                    video.return_value.release.assert_called_once()
         self.assertEqual(list(self.archive.rglob("*.jpeg")), [])
         self.monitoring.assert_not_called()
 

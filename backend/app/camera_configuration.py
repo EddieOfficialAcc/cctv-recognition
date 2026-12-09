@@ -167,7 +167,9 @@ def capture_snapshot(selection: SnapshotRequest) -> Response:
             address, username, password, brand,
             capture_source=selection.capture_source, capture_stream=selection.capture_stream,
         )
-        image = prepare_screenshot(recorder.snapshot(selection.channel))
+        image = prepare_screenshot(recorder.snapshot(
+            selection.channel, allow_rtsp_fallback=settings.rtsp_fallback_enabled,
+        ))
         capture_id = str(uuid4())
         day = datetime.now(timezone(timedelta(hours=8))).date()
         try:
@@ -189,4 +191,6 @@ def capture_snapshot(selection: SnapshotRequest) -> Response:
     return Response(content=image, media_type="image/jpeg",
                     headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
                              "X-Capture-Source": capture_source, "X-Capture-Stream": capture_stream,
+                             **({"X-Capture-Fallback": "http_connection"}
+                                if capture_source == "rtsp" and recorder.rtsp_fallback_reason else {}),
                              "Content-Disposition": f'inline; filename="snapshot-{capture_id}.jpeg"'})
