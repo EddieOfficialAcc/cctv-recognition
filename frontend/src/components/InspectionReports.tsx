@@ -71,8 +71,8 @@ export function InspectionProgress({ run, manual, onViewReport, onStop, stopBusy
   </div>
 }
 
-export function InspectionReports({ onSelect, onSchedules, onOpenCaptureLog, initialBatch }: {
-  onSelect: (record: RecognitionRecord) => void; onSchedules: () => void
+export function InspectionReports({ canManageSchedules, onSelect, onSchedules, onOpenCaptureLog, initialBatch }: {
+  canManageSchedules: boolean; onSelect: (record: RecognitionRecord) => void; onSchedules: () => void
   onOpenCaptureLog: (batchId: string, filters: CaptureItemFilters) => void; initialBatch?: string
 }) {
   const { t, formatDate, errorMessage } = useLocale()
@@ -172,10 +172,10 @@ export function InspectionReports({ onSelect, onSchedules, onOpenCaptureLog, ini
         <button className="button primary" disabled={starting || runs.some(run => run.status === 'running')}
           onClick={() => setConfirmBatch(true)}><Icon name="camera" size={16} />{t(starting ? 'batchStarting' : 'manualCaptureStart')}</button>
       </div>
-      <div className="inspection-action">
+      {canManageSchedules && <div className="inspection-action">
         <div><h2>{t('automaticCheckTitle')}</h2><p>{t('automaticCheckHint')}</p></div>
         <button className="button secondary" onClick={onSchedules}><Icon name="clock" size={16} />{t('monitoringManageSchedules')}</button>
-      </div>
+      </div>}
     </section>
     {starting && <p role="status">{t('batchStartingHint')}</p>}
     {startError && <div className="error-message inspection-start-error" role="alert">{errorMessage(startError)}</div>}

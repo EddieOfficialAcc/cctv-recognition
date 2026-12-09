@@ -47,6 +47,10 @@ const viewLabels = {
   compare: 'comparisonBoard', storage: 'storageManagement', channels: 'channelManagement',
 } as const
 
+const superuserViews: readonly (keyof typeof viewLabels)[] = [
+  'rules', 'configuration', 'channels', 'worker', 'storage', 'vision', 'users',
+]
+
 export function RecognitionWorkspace({ apiStatus, user, onLogout }: { apiStatus: string; user: SessionUser; onLogout: () => void }) {
   const { language, setLanguage, storageError, t, formatDate, errorMessage, checkExplanation } = useLocale()
   const [data, setData] = useState<RecognitionPage | null>(null)
@@ -67,7 +71,6 @@ export function RecognitionWorkspace({ apiStatus, user, onLogout }: { apiStatus:
   const [capacity, setCapacity] = useState<StorageCapacity | null>(null)
   const [capacityError, setCapacityError] = useState(false)
   const [view, setView] = useState<keyof typeof viewLabels>('overview')
-  const shopDetails = useReportShops(view === 'records' || selected !== null)
   const [reportBatch, setReportBatch] = useState<string | undefined>()
   const [comparisonTarget, setComparisonTarget] = useState<{ batchId: string; filters: CaptureItemFilters } | null>(null)
   const [smallScreen, setSmallScreen] = useState(() => typeof window !== 'undefined' && window.matchMedia('(max-width: 640px)').matches)
@@ -76,7 +79,17 @@ export function RecognitionWorkspace({ apiStatus, user, onLogout }: { apiStatus:
   const sidebarToggleRef = useRef<HTMLButtonElement>(null)
   const focusSidebarToggle = useRef(false)
   const hasFilters = Boolean(search || outcome || region)
-  const pageTitle = t(viewLabels[view])
+  const activeView = !user.is_superuser && superuserViews.includes(view) ? 'overview' : view
+  const shopDetails = useReportShops(activeView === 'records' || selected !== null)
+  const pageTitle = t(viewLabels[activeView])
+
+  function navigateTo(nextView: keyof typeof viewLabels) {
+    if (!user.is_superuser && superuserViews.includes(nextView)) {
+      setView('overview')
+      return
+    }
+    setView(nextView)
+  }
 
   useEffect(() => {
     document.title = `${pageTitle} | RetailVision`
@@ -104,12 +117,12 @@ export function RecognitionWorkspace({ apiStatus, user, onLogout }: { apiStatus:
 
   function openReports(batch?: string) {
     setReportBatch(batch)
-    setView('reports')
+    navigateTo('reports')
   }
 
   function openCaptureLog(batchId: string, filters: CaptureItemFilters) {
     setComparisonTarget({ batchId, filters })
-    setView('compare')
+    navigateTo('compare')
   }
 
   useEffect(() => {
@@ -128,7 +141,7 @@ export function RecognitionWorkspace({ apiStatus, user, onLogout }: { apiStatus:
   }, [])
 
   useEffect(() => {
-    if (view !== 'records') return
+    if (activeView !== 'records') return
     const controller = new AbortController()
     const timer = setTimeout(() => {
       lastRequestedSearch.current = search
@@ -151,7 +164,7 @@ export function RecognitionWorkspace({ apiStatus, user, onLogout }: { apiStatus:
       })
     }, search === lastRequestedSearch.current ? 0 : 250)
     return () => { clearTimeout(timer); controller.abort() }
-  }, [view, page, search, outcome, region, refresh])
+  }, [activeView, page, search, outcome, region, refresh])
 
   function startLoading() {
     setLoading(true)
@@ -211,15 +224,15 @@ export function RecognitionWorkspace({ apiStatus, user, onLogout }: { apiStatus:
         {([
           ['overview', 'grid'], ['compare', 'shield'], ['reports', 'file'], ['records', 'shield'],
           ['rules', 'sliders'], ['configuration', 'camera'], ['channels', 'camera'], ['worker', 'clock'], ['storage', 'image'], ['vision', 'sliders'], ['users', 'shield'],
-        ] as const).filter(([item]) => (item !== 'rules' && item !== 'users' && item !== 'vision') || user.is_superuser).map(([item, icon]) => <a key={item} className={`nav-item${view === item ? ' active' : ''}`} href="#main-content"
-          aria-current={view === item ? 'page' : undefined} title={t(viewLabels[item])}
+        ] as const).filter(([item]) => !superuserViews.includes(item) || user.is_superuser).map(([item, icon]) => <a key={item} className={`nav-item${activeView === item ? ' active' : ''}`} href="#main-content"
+          aria-current={activeView === item ? 'page' : undefined} title={t(viewLabels[item])}
           onClick={() => {
             if (item === 'reports') setReportBatch(undefined)
             if (item === 'compare') setComparisonTarget(null)
-            setView(item)
+            navigateTo(item)
             if (smallScreen) setSidebarPreference(false)
           }}>
-          <Icon name={icon} size={19} /><span>{t(viewLabels[item])}</span>{view === item && <span className="nav-dot" />}
+          <Icon name={icon} size={19} /><span>{t(viewLabels[item])}</span>{activeView === item && <span className="nav-dot" />}
         </a>)}
       </nav>
       <div className="sidebar-scope">
@@ -231,11 +244,11 @@ export function RecognitionWorkspace({ apiStatus, user, onLogout }: { apiStatus:
         {sidebarVisible && sidebarToggle}
       </div>
     </aside>
-    <div className={`workspace${view === 'records' ? ' records-workspace' : ''}`}>
+    <div className={`workspace${activeView === 'records' ? ' records-workspace' : ''}`}>
       <header className="topbar">
         <div className="topbar-leading">
           {!sidebarVisible && sidebarToggle}
-          <div className="breadcrumb"><span>{t('operations')}</span><Icon name="chevron" size={14} /><strong>{t(viewLabels[view])}</strong></div>
+          <div className="breadcrumb"><span>{t('operations')}</span><Icon name="chevron" size={14} /><strong>{t(viewLabels[activeView])}</strong></div>
         </div>
         <div className="topbar-actions">
         <span className="signed-in-user" title={t('signedInAs', { username: user.username })}>
@@ -259,37 +272,38 @@ export function RecognitionWorkspace({ apiStatus, user, onLogout }: { apiStatus:
           </select>
         </label>
         <div className="connection-status" role="status" title={t(apiStatus === 'connected' ? 'apiConnected' : apiStatus === 'unavailable' ? 'apiUnavailable' : 'apiChecking')}>
-          <span className={`status-dot ${view !== 'records' ? apiStatus === 'unavailable' ? 'offline' : apiStatus === 'checking' ? 'checking' : '' : error ? 'offline' : loading ? 'checking' : ''}`} />
-          {view !== 'records' ? t(apiStatus === 'connected' ? 'apiConnected' : apiStatus === 'unavailable' ? 'apiUnavailable' : 'apiChecking') :
+          <span className={`status-dot ${activeView !== 'records' ? apiStatus === 'unavailable' ? 'offline' : apiStatus === 'checking' ? 'checking' : '' : error ? 'offline' : loading ? 'checking' : ''}`} />
+          {activeView !== 'records' ? t(apiStatus === 'connected' ? 'apiConnected' : apiStatus === 'unavailable' ? 'apiUnavailable' : 'apiChecking') :
             t(error ? 'storageUnavailable' : loading ? 'syncing' : 'databaseConnected')}
         </div>
         </div>
       </header>
-      <main id="main-content" className={view === 'records' ? 'records-main' : undefined}>
+      <main id="main-content" className={activeView === 'records' ? 'records-main' : undefined}>
         {logoutError && <div className="error-message language-warning" role="alert">{t('loginLogoutError')}</div>}
         {storageError && <div className="error-message language-warning" role="alert">{t('languageStorageError')}</div>}
         {(capacityError || (capacity && capacity.status !== 'healthy')) && <div className="coverage-banner" role="alert">
           <Icon name="alert" size={20} /><div><strong>{t(capacityError ? 'storageStatusError' : capacity?.status === 'critical' ? 'storageCritical' : 'storageWarning')}</strong>
             <p>{t(capacityError ? 'storageMonitoringError' : capacity?.status === 'critical' ? 'storageCriticalHint' : 'storageWarningHint')}</p>
-            {view !== 'storage' && <button className="text-button" onClick={() => setView('storage')}>{t('storageManagement')}</button>}</div>
+            {user.is_superuser && activeView !== 'storage' && <button className="text-button" onClick={() => navigateTo('storage')}>{t('storageManagement')}</button>}</div>
         </div>}
-        <PageErrorBoundary key={view} message={t('pageLoadError')} reloadLabel={t('reloadApp')}>
+        <PageErrorBoundary key={activeView} message={t('pageLoadError')} reloadLabel={t('reloadApp')}>
         <Suspense fallback={<div className="empty-state" role="status"><span className="spinner large" /><p>{t('loadingTitle')}</p></div>}>
-        {view === 'overview' ? <MonitoringOverview onSchedules={() => setView('worker')} onReports={openReports}
+        {activeView === 'overview' ? <MonitoringOverview canManageSchedules={user.is_superuser} canViewCameras={user.is_superuser}
+          onSchedules={() => navigateTo('worker')} onReports={openReports}
           onManualCapture={() => openReports()}
-          onCameras={() => setView('configuration')} onRecords={() => setView('records')}
-          onOpenBoard={() => { setComparisonTarget(null); setView('compare') }} /> :
-          view === 'compare' ? <ComparisonBoard key={comparisonTarget?.batchId ?? 'latest'} initialCapture={comparisonTarget}
+          onCameras={() => navigateTo('configuration')} onRecords={() => navigateTo('records')}
+          onOpenBoard={() => { setComparisonTarget(null); navigateTo('compare') }} /> :
+          activeView === 'compare' ? <ComparisonBoard key={comparisonTarget?.batchId ?? 'latest'} initialCapture={comparisonTarget}
             onOpenReports={openReports} onOpenRecord={() => {}} /> :
-          view === 'storage' ? <StorageManagement user={user} onReports={() => openReports()} onRecords={() => setView('records')} /> :
-          view === 'rules' && user.is_superuser ? <CheckingRules /> :
-          view === 'vision' && user.is_superuser ? <VisionConfiguration /> :
-          view === 'users' && user.is_superuser ? <UserManagement currentUsername={user.username} /> :
-          view === 'configuration' ? <CameraConfiguration /> :
-          view === 'channels' ? <ChannelManagement /> :
-          view === 'reports' ? <InspectionReports onSelect={setSelected} onSchedules={() => setView('worker')}
-            onOpenCaptureLog={openCaptureLog} initialBatch={reportBatch} /> :
-          view === 'worker' ? <SnapshotWorker onOpenReports={openReports} /> : <>
+          activeView === 'rules' && user.is_superuser ? <CheckingRules /> :
+          activeView === 'vision' && user.is_superuser ? <VisionConfiguration /> :
+          activeView === 'users' && user.is_superuser ? <UserManagement currentUsername={user.username} /> :
+          activeView === 'configuration' && user.is_superuser ? <CameraConfiguration /> :
+          activeView === 'channels' && user.is_superuser ? <ChannelManagement /> :
+          activeView === 'worker' && user.is_superuser ? <SnapshotWorker onOpenReports={openReports} /> :
+          activeView === 'storage' && user.is_superuser ? <StorageManagement user={user} onReports={() => openReports()} onRecords={() => navigateTo('records')} /> :
+          activeView === 'reports' ? <InspectionReports canManageSchedules={user.is_superuser} onSelect={setSelected} onSchedules={() => navigateTo('worker')}
+            onOpenCaptureLog={openCaptureLog} initialBatch={reportBatch} /> : <>
         <div className="page-heading">
           <div><p className="eyebrow">{t('qualityAssurance')}</p><h1>{t('recognitionRecords')}</h1>
             <p className="page-description">{t('pageDescription')}</p>
@@ -373,8 +387,9 @@ export function RecognitionWorkspace({ apiStatus, user, onLogout }: { apiStatus:
                   <div className="empty-state"><span className="empty-icon"><Icon name={hasFilters ? 'search' : 'image'} size={29} /></span>
                     <h3>{t(hasFilters ? 'noMatches' : 'emptyTitle')}</h3>
                     <p>{t(hasFilters ? 'noMatchesDescription' : 'emptyDescription')}</p>
-                    <button className="button primary" onClick={hasFilters ? clearFilters : () => setView('worker')}>
+                    {(hasFilters || user.is_superuser) && <button className="button primary" onClick={hasFilters ? clearFilters : () => navigateTo('worker')}>
                       {t(hasFilters ? 'resetFilters' : 'monitoringSetUp')}</button>
+                    }
                   </div>}
           </div>
           <footer className="table-footer"><span>{loading ? t('updating') : error ? t('recordsUnavailable') :

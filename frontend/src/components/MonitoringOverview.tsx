@@ -16,7 +16,8 @@ interface MonitoringData {
   boardFailed: boolean
 }
 
-export function MonitoringOverview({ onSchedules, onReports, onManualCapture, onCameras, onRecords, onOpenBoard }: {
+export function MonitoringOverview({ canManageSchedules, canViewCameras, onSchedules, onReports, onManualCapture, onCameras, onRecords, onOpenBoard }: {
+  canManageSchedules: boolean; canViewCameras: boolean
   onSchedules: () => void
   onReports: (batchId?: string) => void
   onManualCapture: () => void
@@ -88,7 +89,7 @@ export function MonitoringOverview({ onSchedules, onReports, onManualCapture, on
         <h2 id="monitoring-title">{t('monitoringTitle')}</h2>
         <p>{t('monitoringIntro')}</p>
         <div className="configuration-actions">
-          <button className="button primary" onClick={onSchedules}><Icon name="clock" size={17} />{t('monitoringManageSchedules')}</button>
+          {canManageSchedules && <button className="button primary" onClick={onSchedules}><Icon name="clock" size={17} />{t('monitoringManageSchedules')}</button>}
           <button className="button hero-secondary" onClick={onManualCapture}><Icon name="camera" size={17} />{t('manualCaptureOpen')}</button>
           <button className="button hero-secondary" onClick={() => onReports()}>{t('monitoringViewResults')}<Icon name="chevron" size={15} /></button>
         </div>
@@ -113,7 +114,7 @@ export function MonitoringOverview({ onSchedules, onReports, onManualCapture, on
       <section className="monitoring-metrics" aria-label={t('monitoringAutomationStatus')}>
         <article className="stat-card"><div className="stat-top"><span>{t('monitoringEnabledSchedules')}</span><Icon name="clock" size={19} /></div>
           <strong className="stat-value">{enabled.length}</strong><p className="stat-detail">{t('monitoringScheduleCount', { count: data.schedules.schedules.length })}</p>
-          <button className="row-action" onClick={onSchedules}>{t('monitoringManageSchedules')}<Icon name="chevron" size={14} /></button>
+          {canManageSchedules && <button className="row-action" onClick={onSchedules}>{t('monitoringManageSchedules')}<Icon name="chevron" size={14} /></button>}
         </article>
         <article className="stat-card"><div className="stat-top"><span>{t('scheduleNext')}</span><Icon name="camera" size={19} /></div>
           <strong className="next-check">{next?.next_run ? <time dateTime={next.next_run}>{formatDate(next.next_run)}</time> : t('monitoringNotScheduled')}</strong>
@@ -127,7 +128,7 @@ export function MonitoringOverview({ onSchedules, onReports, onManualCapture, on
           <span className="metric-note">{t(data.schedules.scheduler_online ? 'monitoringSchedulerOnline' : 'monitoringSchedulerOffline')}</span>
         </article>
       </section>
-      {!enabled.length && <section className="monitoring-setup" aria-labelledby="setup-title">
+      {canManageSchedules && !enabled.length && <section className="monitoring-setup" aria-labelledby="setup-title">
         <span className="setup-icon"><Icon name="clock" size={25} /></span>
         <div><h2 id="setup-title">{t('monitoringSetupTitle')}</h2><p>{t('monitoringSetupHint')}</p></div>
         <button className="button primary" onClick={onSchedules}>{t('monitoringSetUp')}<Icon name="chevron" size={16} /></button>
@@ -148,7 +149,7 @@ export function MonitoringOverview({ onSchedules, onReports, onManualCapture, on
       </section>
     </>}
     <section className="monitoring-tools" aria-label={t('monitoringSupportingTools')}>
-      <button onClick={onCameras}><Icon name="camera" size={20} /><span><strong>{t('cameraConfiguration')}</strong><small>{t('monitoringCamerasHint')}</small></span><Icon name="chevron" size={16} /></button>
+      {canViewCameras && <button onClick={onCameras}><Icon name="camera" size={20} /><span><strong>{t('cameraConfiguration')}</strong><small>{t('monitoringCamerasHint')}</small></span><Icon name="chevron" size={16} /></button>}
       <button onClick={onRecords}><Icon name="file" size={20} /><span><strong>{t('recognitionRecords')}</strong><small>{t('monitoringRecordsHint')}</small></span><Icon name="chevron" size={16} /></button>
     </section>
     <p className="monitoring-disclaimer"><Icon name="info" size={15} />{t('coverageDescription')}</p>

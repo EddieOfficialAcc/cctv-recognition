@@ -732,8 +732,12 @@ UPDATE dbo.auth_users SET is_superuser = 1 WHERE username = 'admin' AND is_activ
 
 Superusers see **User management** directly below **LLM API settings**.
 They can grant/revoke superuser status and enable/disable other existing
-accounts. Standard users retain access to all pre-existing business workflows;
-this is account-level role management, not per-module permissions.
+accounts. Standard users can use monitoring, the inspection center,
+recognition records, and the comparison board, but **Checking rules**,
+**Camera configuration**, **Channel management**,
+**Automatic AI checks**, **Storage management**, **LLM API settings**, and
+**User management** are visible only to superusers. This is account-level
+module visibility, not individually configurable per-module permissions.
 All management APIs enforce authorization on the server. Users cannot change
 their own permissions, preventing accidental removal of the last administrator.
 Role/status changes revoke the affected account's sessions, so it must sign in
