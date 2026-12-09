@@ -1,6 +1,7 @@
 """Read-only Dahua and Hikvision snapshot adapters."""
 from functools import cached_property
 import ipaddress
+import logging
 import os
 from pathlib import Path
 import re
@@ -22,6 +23,7 @@ from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 MAX_CHANNELS = 256
+logger = logging.getLogger(__name__)
 
 
 class RecorderSettings(BaseSettings):
@@ -40,6 +42,7 @@ class RecorderSettings(BaseSettings):
     rtsp_port: int = Field(default=554, ge=1, le=65535)
     rtsp_stream: Literal["main", "sub"] = "main"
     rtsp_timeout_seconds: int = Field(default=8, ge=1, le=30)
+    rtsp_fallback_enabled: bool = True
     dahau_capture_source: Literal["snapshot_api", "rtsp"] | None = None
     hikvision_capture_source: Literal["snapshot_api", "rtsp"] | None = None
     dahau_rtsp_port: int | None = Field(default=None, ge=1, le=65535)
@@ -53,6 +56,10 @@ class RecorderError(RuntimeError):
 
 
 class RecorderAuthenticationError(RecorderError):
+    pass
+
+
+class RecorderConnectionError(RecorderError):
     pass
 
 
@@ -100,6 +107,7 @@ class Recorder:
         self.settings = RecorderSettings()
         self._capture_source = capture_source
         self._capture_stream = capture_stream
+        self.rtsp_fallback_reason = ""
         manager = HTTPPasswordMgrWithDefaultRealm()
         manager.add_password(None, self.base, self.username, password)
         self._password_manager = manager
@@ -139,26 +147,40 @@ class Recorder:
             if error.code == 404:
                 raise RecorderChannelNotFoundError("Recorder returned HTTP 404.") from None
             raise RecorderError(f"Recorder returned HTTP {error.code}.") from None
-        except (URLError, OSError, ValueError):
+        except (URLError, OSError):
+            raise RecorderConnectionError("Recorder request failed or timed out.") from None
+        except ValueError:
             raise RecorderError("Recorder request failed or timed out.") from None
 
-    def snapshot(self, channel: int, *, canonical_only: bool = False) -> bytes:
+    def snapshot(self, channel: int, *, canonical_only: bool = False,
+                 allow_rtsp_fallback: bool = False) -> bytes:
         if not 1 <= channel <= MAX_CHANNELS:
             raise RecorderError("Invalid channel number.")
         if self.capture_source == "rtsp":
             return self._rtsp_snapshot(channel)
-        if self.brand == "HIKVISION":
-            paths = (
-                f"/ISAPI/Streaming/channels/{channel * 100 + 1}/picture",
-                f"/ISAPI/Streaming/channels/{channel}/picture",
+        try:
+            if self.brand == "HIKVISION":
+                paths = (
+                    f"/ISAPI/Streaming/channels/{channel * 100 + 1}/picture",
+                    f"/ISAPI/Streaming/channels/{channel}/picture",
+                )
+                for path in paths[:1] if canonical_only else paths:
+                    try:
+                        return self._get(path, MAX_UPLOAD_BYTES)
+                    except RecorderChannelNotFoundError:
+                        continue
+                raise RecorderChannelNotFoundError("Recorder returned HTTP 404 for the configured channel.")
+            return self._get(f"/cgi-bin/snapshot.cgi?channel={channel}", MAX_UPLOAD_BYTES)
+        except RecorderConnectionError as error:
+            if not allow_rtsp_fallback or not self.settings.rtsp_fallback_enabled:
+                raise
+            self.rtsp_fallback_reason = str(error)
+            self._capture_source = "rtsp"
+            logger.warning(
+                "HTTP snapshot connection failed for %s; using RTSP for the rest of this scheduled batch.",
+                self.base,
             )
-            for path in paths[:1] if canonical_only else paths:
-                try:
-                    return self._get(path, MAX_UPLOAD_BYTES)
-                except RecorderChannelNotFoundError:
-                    continue
-            raise RecorderChannelNotFoundError("Recorder returned HTTP 404 for the configured channel.")
-        return self._get(f"/cgi-bin/snapshot.cgi?channel={channel}", MAX_UPLOAD_BYTES)
+            return self._rtsp_snapshot(channel)
 
     def _rtsp_snapshot(self, channel: int) -> bytes:
         address = urlsplit(self.base).hostname

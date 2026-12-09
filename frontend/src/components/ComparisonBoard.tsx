@@ -40,7 +40,8 @@ export function ComparisonFilterBar({ showCaptureLog, failed, filter, tags, sear
   const { t } = useLocale()
   return <div className="compare-filters">
     <button className={`button ${showCaptureLog ? 'primary' : 'secondary'} compact`}
-      aria-pressed={showCaptureLog} onClick={onCapture}>{t('comparisonCaptureFailures', { count: failed })}</button>
+      aria-pressed={showCaptureLog} title={t('comparisonCaptureFailuresHint')}
+      onClick={onCapture}>{t('comparisonCaptureFailures', { count: failed })}</button>
     {(['changed', 'flagged', 'all'] as const).map(value => <button key={value}
       className={`button ${!showCaptureLog && filter === value ? 'primary' : 'secondary'} compact`}
       aria-pressed={!showCaptureLog && filter === value} onClick={() => onView(value)}>
@@ -279,6 +280,8 @@ export function ComparisonBoard({ onOpenReports, onOpenRecord, initialCapture = 
           <ComparisonFilterBar showCaptureLog={showCaptureLog} failed={board.batch.failed}
             filter={filter} tags={tags} search={search}
             onCapture={() => {
+              setSearch('')
+              if (debouncedSearch) { reset(false); setDebouncedSearch('') }
               setCaptureFilters({ status: 'failed', brand: '' }); setCaptureVersion(value => value + 1); setShowCaptureLog(true)
             }}
             onView={value => { setShowCaptureLog(false); if (filter !== value) { reset(false); setFilter(value) } }}

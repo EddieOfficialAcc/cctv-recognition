@@ -39,9 +39,13 @@ completed analysis, including unflagged and unassessed results. Every view,
 including shop search results, is ordered by shop and region, then by numeric
 channel (1, 2, 3, ..., 10, 11) before pagination. Issue status never changes
 channel order. Category filters and search further narrow the selected view.
-The **Failed captures** button displays the same batch's capture log on the
-comparison board, initially filtered to failed attempts and their recorded reasons.
-Search applies to shop code, camera name, or channel in either view. Capture
+The **Batch capture failures** button shows the whole batch's failure count
+and opens its capture log with search, brand and issue filters cleared and the
+result filter set to failed attempts. Search applies to shop code, camera name,
+or channel in either view. The capture-log footer labels matching records when
+search or capture filters are active; a shop search can reduce this count
+without changing the button's whole-batch failure count.
+Click the batch failure button again to return to all failed channels. Capture
 progress links in the inspection center open the log for that specific batch
 and selected status and brand. Capture failures are not proof that a camera is
 physically absent; skipped and interrupted channels are separate statuses.
@@ -63,7 +67,8 @@ The item API adds derived `capture_status` and `capture_issue` fields, including
 for older reports, and accepts an `issue` filter before pagination. Existing
 `status` values, aggregate failure counts, evidence and exclusion rules are
 unchanged; failure totals still include authentication-blocked channels.
-No database migration, recapture, automatic retry or protocol fallback is added.
+No database migration or recapture is required. Historical failures are not
+retried automatically; scheduled connection fallback is described below.
 
 When `AUTO_INSPECTION_ENABLED=true`, the backend seeds exactly one managed
 weekly schedule for Monday 09:30 Hong Kong time. The compose backend sets this
@@ -192,6 +197,35 @@ channel numbers previously observed as available. Excluded channels
 are skipped; channel numbers are never renumbered to close gaps. Dahua uses its CGI snapshot endpoint; Hikvision uses ISAPI by default. Both
 use HTTP Digest authentication and the port embedded in `internal_ip`
 (default 81). The separate `port` field is not used for capture.
+Verify the recorder's actual HTTP port: working iVMS live video does not prove
+the configured HTTP port is reachable. Capture never guesses ports or modifies
+the recorder configuration.
+
+Scheduled checks, including catch-up checks, automatically fall back from
+`snapshot_api` to RTSP when the HTTP connection is refused, disconnected or
+times out. They retry the same channel using the same recorder credentials and
+configured RTSP port/stream. The rest of that recorder's channels use RTSP for
+this batch, even if its first RTSP channel fails, avoiding repeated HTTP
+timeouts. A new scheduled batch tries the configured source again. HTTP
+authentication failures, HTTP error responses (including 400/404), invalid
+images and archive failures do not trigger this fallback. RTSP failures remain
+visible capture failures; they are not saved as successful evidence.
+
+Fallback is enabled by default only for scheduled checks. Manual captures,
+manual batches and channel reachability scans keep their explicitly configured
+transport. Set `SCHEDULED_INSPECTION_RTSP_FALLBACK_ENABLED=false` to disable it.
+Deploy the updated backend image and recreate `backend` and any
+`inspection-worker` service to activate this behavior; no frontend rebuild or
+database migration is needed. Wait for active captures to finish before
+recreating these services.
+
+The existing recorder concurrency limit and sequential per-recorder channels
+are unchanged. Healthy HTTP captures do not open RTSP streams or make extra
+requests. A failing recorder adds one HTTP failure wait per batch (the existing
+10-second request timeout), followed by RTSP open/read work within the existing
+RTSP timeouts; fallback cannot guarantee zero additional latency or CPU usage.
+The capture log records the actual source and stream, including the first
+fallback attempt, and saved fallback images carry an explanatory message.
 
 To capture from the recorder's live video stream instead, install the current
 backend image and set these values in the backend environment file for both
@@ -214,8 +248,8 @@ For a staged rollout, set only
 `SCHEDULED_INSPECTION_DAHAU_CAPTURE_SOURCE=rtsp`; the other brand keeps the
 shared `snapshot_api` default. Set both only after both mappings are verified.
 
-RTSP capture is opt-in; the default `snapshot_api` mode preserves existing
-behavior until live-stream access has been tested. RTSP uses OpenCV's FFmpeg
+Explicit RTSP capture remains opt-in; scheduled HTTP connection failures use
+the fallback policy above. RTSP uses OpenCV's FFmpeg
 backend over TCP by default (`OPENCV_FFMPEG_CAPTURE_OPTIONS` can override
 OpenCV FFmpeg options), with bounded open/read timeouts, and saves a fresh
 decoded JPEG frame. Hikvision uses `/Streaming/Channels/{channel}01` for main stream
@@ -227,7 +261,7 @@ the HTTP snapshot API, because that could silently reintroduce a mismatched
 feed. The capture log records whether an image came from the snapshot API or
 RTSP and the selected stream.
 
-Before enabling RTSP on production schedules, test one known-good channel
+Before relying on RTSP for production schedules, test one known-good channel
 from each brand against the terminal's live view at the same time. Verify
 recorder RTSP access from the backend host, channel numbering, and whether the
 terminal uses main or substream. A frame that can be decoded is not proof by

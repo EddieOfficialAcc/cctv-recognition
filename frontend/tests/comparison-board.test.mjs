@@ -18,10 +18,13 @@ test('comparison capture log starts with failed results and localized guidance',
   try {
     const { CaptureLog } = await server.ssrLoadModule('/src/components/CaptureLog.tsx')
     const { LocaleContext, useLanguageState } = await server.ssrLoadModule('/src/localization.ts')
-    for (const [language, hint, health, blocked] of [
-      ['en', 'A capture failure does not prove a camera is absent.', 'Camera health', 'Not attempted after authentication failure'],
-      ['zh-Hant', '擷取失敗並不代表攝影機不存在。', '攝影機健康狀態', '因先前驗證失敗而未嘗試'],
-      ['zh-Hans', '抓取失败并不代表摄像头不存在。', '摄像机健康状态', '因先前身份验证失败而未尝试'],
+    for (const [language, hint, health, blocked, scope] of [
+      ['en', 'A capture failure does not prove a camera is absent.', 'Camera health', 'Not attempted after authentication failure',
+        'Record count reflects the current search and capture filters.'],
+      ['zh-Hant', '擷取失敗並不代表攝影機不存在。', '攝影機健康狀態', '因先前驗證失敗而未嘗試',
+        '紀錄數量按目前搜尋及擷取篩選條件計算。'],
+      ['zh-Hans', '抓取失败并不代表摄像头不存在。', '摄像机健康状态', '因先前身份验证失败而未尝试',
+        '记录数量按当前搜索及抓取筛选条件计算。'],
     ]) {
       globalThis.localStorage = { getItem: () => language }
       function Provider({ children }) {
@@ -35,7 +38,13 @@ test('comparison capture log starts with failed results and localized guidance',
       assert.ok(html.includes(hint))
       assert.ok(html.includes(health))
       assert.ok(html.includes(blocked))
+      assert.ok(html.includes(scope))
       assert.doesNotMatch(html, /AI retry uses saved images/)
+      const unfiltered = renderToStaticMarkup(React.createElement(Provider, null, React.createElement(CaptureLog, {
+        batchId: 'batch-1', status: 'completed', revision: '',
+        filters: { status: '', brand: '' }, onFiltersChange() {},
+      })))
+      assert.ok(!unfiltered.includes(scope))
     }
   } finally {
     if (oldStorage === undefined) delete globalThis.localStorage
@@ -101,10 +110,19 @@ test('cards, filters, and lightbox render localized accessible controls', async 
       assert.equal((filters.match(/aria-pressed="true"/g) ?? []).length, 1)
       assert.equal((filters.match(/aria-pressed="false"/g) ?? []).length, 2)
       const bar = render(React.createElement(ComparisonFilterBar, {
-        showCaptureLog: true, failed: 5, filter: 'changed', tags: ['scene'], search: '',
+        showCaptureLog: true, failed: 773, filter: 'changed', tags: ['scene'], search: '070',
         onCapture() {}, onView() {}, onTags() {}, onSearch() {}, onRefresh() {},
       }))
       assert.ok(bar.includes(label))
+      assert.ok(bar.includes({
+        en: 'Batch capture failures (773)', 'zh-Hant': '整批擷取失敗（773）', 'zh-Hans': '整批抓取失败（773）',
+      }[language]))
+      assert.ok(bar.includes({
+        en: 'Show all failed channels in this batch and clear search and capture filters.',
+        'zh-Hant': '清除搜尋及擷取篩選條件，顯示此批次所有失敗通道。',
+        'zh-Hans': '清除搜索及抓取筛选条件，显示此批次所有失败通道。',
+      }[language]))
+      assert.match(bar, /value="070"/)
       assert.equal((bar.match(/<button/g) ?? []).length, 8)
       assert.match(bar, /<input[^>]*placeholder=/)
       assert.equal((bar.match(/aria-pressed="true"/g) ?? []).length, 1)

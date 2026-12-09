@@ -61,6 +61,7 @@ export function CaptureLog({ batchId, status, revision, filters, onFiltersChange
     }
   }
 
+  const filtered = Boolean(search.trim() || filters.status || filters.brand || filters.issue)
   const totalPages = items ? Math.max(1, Math.ceil(items.total / items.page_size)) : 1
   return <div className="report-help-content">
     <p>{t('comparisonCaptureLogHint')}</p>
@@ -133,7 +134,10 @@ export function CaptureLog({ batchId, status, revision, filters, onFiltersChange
       {!items && !itemsError && <div className="empty-state" role="status">{t('loadingTitle')}</div>}
       {items?.total === 0 && <div className="empty-state" role="status">{t('captureNoMatches')}</div>}
     </div>
-    <footer className="table-footer"><span>{items ? t('recordCount', { count: items.total }) : ''}</span>
+    <footer className="table-footer"><div>
+      <span>{items ? t(filtered ? 'captureFilteredRecordCount' : 'recordCount', { count: items.total }) : ''}</span>
+      {filtered && <span className="cell-subtitle">{t('captureFilteredCountHint')}</span>}
+    </div>
       <div className="pagination">
         <button className="icon-button" disabled={!items || page === 1} aria-label={t('previousPage')}
           onClick={() => { setItems(null); setPage(value => value - 1) }}><Icon name="chevron" size={16} style={{ transform: 'rotate(180deg)' }} /></button>

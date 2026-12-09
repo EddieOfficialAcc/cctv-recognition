@@ -6,7 +6,8 @@ from tempfile import TemporaryDirectory
 from threading import Event, Thread
 import time
 import unittest
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
+from urllib.error import URLError
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
@@ -17,11 +18,134 @@ import pyodbc
 from app import review_schedules as schedules, snapshot_batches as batches
 from app.auth import require_user
 from app.main import app
-from app.recorder import RecorderSettings
+from app.recorder import Recorder, RecorderError, RecorderSettings
 from app.snapshot_analysis import AnalysisQueue, QueueError
 
 
 from tests.sqlserver_support import SqlServerArchiveTestCase
+
+
+class ScheduledCaptureFallbackTest(unittest.TestCase):
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.settings = RecorderSettings(
+            _env_file=None, snapshot_dir=self.root, dahau_password="test-only",
+            capture_concurrency=2, capture_source="snapshot_api", rtsp_stream="main",
+            rtsp_fallback_enabled=True,
+        )
+        for module in ("app.recorder", "app.snapshot_batches", "app.review_schedules"):
+            mocked = patch(f"{module}.RecorderSettings", return_value=self.settings)
+            mocked.start()
+            self.addCleanup(mocked.stop)
+        self.recorders = {
+            index: Recorder(f"192.0.2.{index}:81", "admin", "test-only", "HIKVISION")
+            for index in (1, 2)
+        }
+        self.report = batches.BatchReport(
+            id=uuid4(), started_at=datetime.now(timezone.utc), recorder_keys={1: "one", 2: "two"},
+            recorder_brands={1: "HIKVISION", 2: "HIKVISION"},
+            items=[
+                batches.Item(
+                    id=uuid4(), recorder_index=index, shop_code=f"{index:03d}", channel=channel,
+                    camera_name=f"Channel {channel}", region="Hong Kong", status="pending",
+                    coverage_method="configured_count", message="", captured_at=None,
+                    has_evidence=False, has_record=False,
+                )
+                for index in (1, 2) for channel in (1, 2)
+            ],
+        )
+        self.occurrence = schedules.Occurrence(
+            id=uuid4(), schedule_id=uuid4(), schedule_name="Fallback test",
+            scheduled_at=self.report.started_at, finished_at=None, batch_id=self.report.id,
+            status="running", message="",
+        )
+        for name, result in (
+            ("_acquire_lock", MagicMock()), ("_release_lock", None), ("_recover_interrupted", None),
+            ("snapshot_check_finished", None), ("ChannelExclusions", MagicMock()),
+            ("AnalysisQueue", MagicMock()), ("_plan_batch", (self.report, self.recorders)),
+        ):
+            mocked = patch(f"app.snapshot_batches.{name}", return_value=result)
+            setattr(self, name, mocked.start())
+            self.addCleanup(mocked.stop)
+        self.queue = self.AnalysisQueue.return_value
+        self.queue.capture_stops_at_boundary.return_value = set()
+        writing = patch("app.snapshot_batches._write_report", side_effect=batches._write_report_file)
+        writing.start()
+        self.addCleanup(writing.stop)
+        image = BytesIO()
+        Image.new("RGB", (32, 24), "gray").save(image, "JPEG")
+        self.image = image.getvalue()
+        opener = patch("app.recorder.build_opener")
+        self.open_http = opener.start().return_value.open
+        self.addCleanup(opener.stop)
+
+        def request(url, timeout):
+            if "192.0.2.1:" in url:
+                raise URLError("connection refused")
+            response = MagicMock()
+            response.__enter__.return_value.read.return_value = self.image
+            return response
+
+        self.open_http.side_effect = request
+
+    def test_scheduled_fallback_preserves_sources_and_lets_healthy_recorder_finish_in_parallel(self):
+        healthy_finished = Event()
+        self.queue.register_capture.side_effect = lambda identity, path, key, channel, captured: (
+            healthy_finished.set() if key == "two" and channel == 2 else None
+        )
+        calls = []
+
+        def rtsp(recorder, channel):
+            calls.append((recorder.base, channel))
+            if not healthy_finished.wait(5):
+                raise RuntimeError("RTSP fallback blocked the healthy recorder.")
+            return self.image
+
+        with patch("app.recorder.Recorder._rtsp_snapshot", new=rtsp):
+            self.assertEqual(schedules.capture_review(self.root, self.occurrence, Event()), ("completed", ""))
+        report = batches._read_report(self.root, self.report.id)
+        self.assertEqual([item.status for item in report.items], ["completed"] * 4)
+        self.assertEqual(
+            [(item.capture_source, item.capture_stream) for item in report.items],
+            [("rtsp", "main"), ("rtsp", "main"), ("snapshot_api", None), ("snapshot_api", None)],
+        )
+        self.assertIn("RTSP fallback", report.items[0].message)
+        self.assertIn("RTSP fallback", report.items[1].message)
+        self.assertEqual(report.items[2].message, "")
+        self.assertEqual(calls, [(self.recorders[1].base, 1), (self.recorders[1].base, 2)])
+        self.assertEqual(self.open_http.call_count, 3)
+        self.assertEqual(self.queue.register_capture.call_count, 4)
+        self.assertEqual(self.queue.enqueue.call_count, 4)
+        self.assertEqual(len(list(self.root.rglob("*.jpeg"))), 4)
+        self._release_lock.assert_called_once()
+
+    def test_failed_fallback_is_reported_as_rtsp_and_other_channels_continue(self):
+        with patch(
+            "app.recorder.Recorder._rtsp_snapshot",
+            side_effect=[RecorderError("RTSP stream could not be opened."), self.image],
+        ) as rtsp:
+            self.assertEqual(schedules.capture_review(self.root, self.occurrence, Event()), ("completed", ""))
+        report = batches._read_report(self.root, self.report.id)
+        self.assertEqual([item.status for item in report.items], ["failed", "completed", "completed", "completed"])
+        self.assertEqual((report.items[0].capture_source, report.items[0].capture_stream), ("rtsp", "main"))
+        self.assertEqual(report.items[0].message, "RTSP stream could not be opened.")
+        self.assertFalse(report.items[0].has_evidence)
+        self.assertIn("RTSP fallback", report.items[1].message)
+        self.assertEqual(rtsp.call_args_list, [call(1), call(2)])
+        self.assertEqual(self.open_http.call_count, 3)
+        self.assertEqual(self.queue.register_capture.call_count, 3)
+        self.assertEqual(self.queue.enqueue.call_count, 3)
+
+    def test_manual_batch_does_not_enable_scheduled_fallback(self):
+        with patch("app.recorder.Recorder._rtsp_snapshot") as rtsp:
+            batches._capture_batch(self.root, self.report, self.recorders, MagicMock())
+        report = batches._read_report(self.root, self.report.id)
+        self.assertEqual([item.status for item in report.items], ["failed", "failed", "completed", "completed"])
+        self.assertTrue(all(item.capture_source == "snapshot_api" for item in report.items))
+        self.assertEqual(self.open_http.call_count, 4)
+        rtsp.assert_not_called()
 
 
 @patch.dict(os.environ, {"SNAPSHOT_ANALYSIS_WORKER_ENABLED": "false"})
@@ -186,7 +310,9 @@ class ReviewSchedulesTest(SqlServerArchiveTestCase):
         ]
         captured = []
         image = self.snapshot.return_value
-        def capture(recorder, channel):
+        def capture(recorder, channel, *, canonical_only, allow_rtsp_fallback):
+            self.assertFalse(canonical_only)
+            self.assertTrue(allow_rtsp_fallback)
             captured.append((recorder.brand, channel))
             return image
         with patch("app.snapshot_batches.Recorder.snapshot", new=capture):

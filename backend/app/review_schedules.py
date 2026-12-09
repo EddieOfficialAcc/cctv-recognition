@@ -404,7 +404,8 @@ def capture_review(root: Path, occurrence: Occurrence, stopped: Event) -> tuple[
                 batches._write_report(root, report)
                 # The capture loop takes ownership of releasing the SQL session.
                 cleanup.pop_all()
-                batches._capture_batch(root, report, recorders, connection, stopped=stopped)
+                batches._capture_batch(root, report, recorders, connection, stopped=stopped,
+                                       allow_rtsp_fallback=settings.rtsp_fallback_enabled)
             if report.status == "completed":
                 return "completed", report.analysis_error
             if report.status == "stopped":

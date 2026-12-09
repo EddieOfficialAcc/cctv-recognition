@@ -5,6 +5,7 @@ from tempfile import TemporaryDirectory
 from types import ModuleType
 import unittest
 from unittest.mock import Mock, call, patch
+from urllib.error import HTTPError, URLError
 from uuid import uuid4
 
 from PIL import Image
@@ -80,6 +81,76 @@ class ScheduledInspectionTest(unittest.TestCase):
             "http://192.0.2.10:81/ISAPI/Streaming/channels/301/picture",
             timeout=10,
         )
+
+    def test_scheduled_connection_fallback_reuses_rtsp_only_for_this_recorder_instance(self) -> None:
+        for brand in ("HIKVISION", "DAHAU"):
+            with self.subTest(brand=brand), patch(
+                "app.recorder.RecorderSettings",
+                return_value=RecorderSettings(_env_file=None, rtsp_stream="sub"),
+            ), patch("app.recorder.build_opener") as opener, patch(
+                "app.recorder.Recorder._rtsp_snapshot", return_value=b"fresh-jpeg",
+            ) as rtsp:
+                opener.return_value.open.side_effect = URLError("connection refused")
+                recorder = Recorder("192.0.2.10:81", "admin", "test-only", brand)
+                with self.assertLogs("app.recorder", level="WARNING"):
+                    self.assertEqual(recorder.snapshot(1, allow_rtsp_fallback=True), b"fresh-jpeg")
+                self.assertEqual(recorder.snapshot(2, allow_rtsp_fallback=True), b"fresh-jpeg")
+                opener.return_value.open.assert_called_once()
+                self.assertEqual(rtsp.call_args_list, [call(1), call(2)])
+                self.assertEqual((recorder.capture_source, recorder.capture_stream), ("rtsp", "sub"))
+                fresh = Recorder("192.0.2.10:81", "admin", "test-only", brand)
+                self.assertEqual(fresh.capture_source, "snapshot_api")
+
+    def test_http_connection_fallback_requires_scheduled_opt_in_and_enabled_setting(self) -> None:
+        for allowed, enabled in ((False, True), (True, False)):
+            with self.subTest(allowed=allowed, enabled=enabled), patch(
+                "app.recorder.RecorderSettings",
+                return_value=RecorderSettings(_env_file=None, rtsp_fallback_enabled=enabled),
+            ), patch("app.recorder.build_opener") as opener, patch(
+                "app.recorder.Recorder._rtsp_snapshot",
+            ) as rtsp:
+                opener.return_value.open.side_effect = TimeoutError()
+                recorder = Recorder("192.0.2.10:81", "admin", "test-only", "HIKVISION")
+                with self.assertRaisesRegex(RecorderError, "Recorder request failed or timed out"):
+                    recorder.snapshot(1, allow_rtsp_fallback=allowed)
+                rtsp.assert_not_called()
+                self.assertEqual(recorder.capture_source, "snapshot_api")
+
+    def test_http_rejections_and_invalid_responses_do_not_trigger_rtsp_fallback(self) -> None:
+        errors = [
+            HTTPError("http://192.0.2.10:81", code, "rejected", {}, None)
+            for code in (400, 401, 403, 404, 500)
+        ] + [ValueError("invalid digest response")]
+        for error in errors:
+            with self.subTest(error=error), patch(
+                "app.recorder.RecorderSettings", return_value=RecorderSettings(_env_file=None),
+            ), patch("app.recorder.build_opener") as opener, patch(
+                "app.recorder.Recorder._rtsp_snapshot",
+            ) as rtsp:
+                opener.return_value.open.side_effect = error
+                recorder = Recorder("192.0.2.10:81", "admin", "test-only", "HIKVISION")
+                with self.assertRaises(RecorderError):
+                    recorder.snapshot(1, allow_rtsp_fallback=True)
+                rtsp.assert_not_called()
+                self.assertEqual(recorder.capture_source, "snapshot_api")
+
+    def test_failed_rtsp_fallback_does_not_retry_http_on_remaining_channels(self) -> None:
+        with patch(
+            "app.recorder.RecorderSettings", return_value=RecorderSettings(_env_file=None),
+        ), patch("app.recorder.build_opener") as opener, patch(
+            "app.recorder.Recorder._rtsp_snapshot",
+            side_effect=[RecorderError("RTSP stream could not be opened."), b"fresh-jpeg"],
+        ) as rtsp:
+            opener.return_value.open.side_effect = URLError("connection refused")
+            recorder = Recorder("192.0.2.10:81", "admin", "test-only", "HIKVISION")
+            with self.assertLogs("app.recorder", level="WARNING"), self.assertRaisesRegex(
+                RecorderError, "RTSP stream could not be opened",
+            ):
+                recorder.snapshot(1, allow_rtsp_fallback=True)
+            self.assertEqual(recorder.capture_source, "rtsp")
+            self.assertEqual(recorder.snapshot(2, allow_rtsp_fallback=True), b"fresh-jpeg")
+            opener.return_value.open.assert_called_once()
+            self.assertEqual(rtsp.call_args_list, [call(1), call(2)])
 
     def test_rtsp_capture_uses_brand_channel_stream_and_latest_decoded_frame(self) -> None:
         cases = (

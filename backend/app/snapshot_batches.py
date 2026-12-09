@@ -368,13 +368,17 @@ def _failure_reason(error: Exception) -> str:
     return f"Unexpected batch processing error ({type(error).__name__}). Check backend logs."
 
 
-def _download_snapshot(recorder: Recorder, channel: int, canonical_only: bool = False) -> tuple[bytes, datetime]:
-    image = recorder.snapshot(channel, canonical_only=True) if canonical_only else recorder.snapshot(channel)
+def _download_snapshot(recorder: Recorder, channel: int, canonical_only: bool = False,
+                       *, allow_rtsp_fallback: bool = False) -> tuple[bytes, datetime]:
+    if allow_rtsp_fallback:
+        image = recorder.snapshot(channel, canonical_only=canonical_only, allow_rtsp_fallback=True)
+    else:
+        image = recorder.snapshot(channel, canonical_only=True) if canonical_only else recorder.snapshot(channel)
     return image, _utc_now()
 
 
 def _capture_batch(root: Path, report: BatchReport, recorders: dict[int, Recorder], connection,
-                   *, stopped: Event | None = None) -> None:
+                   *, stopped: Event | None = None, allow_rtsp_fallback: bool = False) -> None:
     last_progress_write = clock.monotonic()
 
     def write_progress() -> None:
@@ -436,7 +440,8 @@ def _capture_batch(root: Path, report: BatchReport, recorders: dict[int, Recorde
                     item.capture_stream = recorders[index].capture_stream
                     write_progress()
                     active[pool.submit(_download_snapshot, recorders[index], item.channel,
-                                       report.channel_audit_max is not None)] = item
+                                       report.channel_audit_max is not None,
+                                       allow_rtsp_fallback=allow_rtsp_fallback and report.channel_audit_max is None)] = item
                     stopping = stopped is not None and stopped.is_set()
                 if not active:
                     if stopping:
@@ -456,6 +461,9 @@ def _capture_batch(root: Path, report: BatchReport, recorders: dict[int, Recorde
                                       str(index), item.channel, image)
                         item.has_evidence = True
                         item.status = "completed"
+                        if recorders[index].rtsp_fallback_reason:
+                            item.message = (f"{recorders[index].rtsp_fallback_reason} "
+                                            "Using RTSP fallback for this scheduled batch.")
                         try:
                             snapshot_thumbnail(_evidence_path(root, report, item))
                         except SnapshotStorageError as error:
@@ -470,6 +478,9 @@ def _capture_batch(root: Path, report: BatchReport, recorders: dict[int, Recorde
                         observation_status = "not_found" if isinstance(error, RecorderChannelNotFoundError) else "unverified"
                         item.status = "failed"
                         item.message = str(error)[:1000]
+                    finally:
+                        item.capture_source = recorders[index].capture_source
+                        item.capture_stream = recorders[index].capture_stream
                     exclusions.record_observations({report.recorder_keys[index]: [ChannelObservation(
                         channel=item.channel, status=observation_status, message=item.message, checked_at=_utc_now(),
                     )]})
