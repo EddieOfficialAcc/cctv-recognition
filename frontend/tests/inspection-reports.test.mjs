@@ -361,6 +361,34 @@ test('automatic schedule page locales and revision-aware API contracts', async (
   }
 })
 
+test('AI review does not display partial queue coverage', async () => {
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom' })
+  const oldStorage = globalThis.localStorage
+  try {
+    const { SnapshotAnalysis } = await server.ssrLoadModule('/src/components/SnapshotAnalysis.tsx')
+    const { LocaleContext, useLanguageState } = await server.ssrLoadModule('/src/localization.ts')
+    const summary = { total: 20, queued: 10, analyzing: 2, completed: 6, failed: 2, stopped: 0, flagged: 3,
+      worker_online: true, auto_analyze: false, stop_requested: false }
+    for (const language of ['en', 'zh-Hant', 'zh-Hans']) {
+      globalThis.localStorage = { getItem: () => language }
+      function Provider({ children }) {
+        return React.createElement(LocaleContext.Provider, { value: useLanguageState() }, children)
+      }
+      const html = renderToStaticMarkup(React.createElement(Provider, null,
+        React.createElement(SnapshotAnalysis, {
+          run: { id: 'batch', status: 'running', saved: 21 }, summary,
+          onChanged() {}, onFilter() {}, onBusyChange() {},
+        })))
+      assert.match(html, /<progress max="20" value="8"/)
+      assert.doesNotMatch(html, /This queue includes|此佇列包含|此队列包含/)
+    }
+  } finally {
+    if (oldStorage === undefined) delete globalThis.localStorage
+    else globalThis.localStorage = oldStorage
+    await server.close()
+  }
+})
+
 test('AI review progress, localization, queue API contracts and strict response validation', async () => {
   const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom' })
   const oldStorage = globalThis.localStorage

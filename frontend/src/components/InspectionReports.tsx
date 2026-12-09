@@ -111,8 +111,9 @@ export function InspectionReports({ onSelect, onSchedules, onOpenCaptureLog, ini
   }, [refresh, selected])
 
   useEffect(() => {
-    if (error || !runs.some(run => run.status === 'running')) return
-    const timer = setInterval(() => setRefresh(value => value + 1), 2000)
+    if (error) return
+    const interval = runs.some(run => run.status === 'running') ? 2000 : 10000
+    const timer = setInterval(() => setRefresh(value => value + 1), interval)
     return () => clearInterval(timer)
   }, [runs, error])
 

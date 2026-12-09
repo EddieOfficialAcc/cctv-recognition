@@ -89,12 +89,7 @@ export function SnapshotAnalysis({ run, summary, revision = 0, onChanged, onFilt
       {actionError && <p className="error-message" role="alert">{errorMessage(actionError)}</p>}
       {run?.analysis_error && <p className="error-message" role="alert">{t('aiEnqueueError', { reason: run.analysis_error })}</p>}
       {!run && <p className="empty-state">{t('aiChooseRun')}</p>}
-      {run && summary && <>
-        <AnalysisProgress summary={summary} saved={run.saved} onFilter={onFilter} />
-        {summary.total < run.saved && <p className="field-hint">{t('aiBatchCoverage', {
-          total: summary.total, saved: run.saved,
-        })}</p>}
-      </>}
+      {run && summary && <AnalysisProgress summary={summary} saved={run.saved} onFilter={onFilter} />}
       {run && <div className="analysis-actions">
         <div className="configuration-actions">
           <button className={`button ${summary?.total ? 'secondary' : 'primary'}`}
