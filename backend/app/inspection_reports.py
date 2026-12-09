@@ -20,7 +20,7 @@ CaptureStatus = Literal[
 ]
 CaptureIssue = Literal[
     "none", "network", "authentication", "authentication_blocked", "endpoint", "request",
-    "invalid_image", "storage", "configuration", "excluded", "unknown",
+    "invalid_image", "storage", "configuration", "excluded", "rtsp", "unknown",
 ]
 
 _AUTHENTICATION_BLOCKED = "Not attempted: recorder authentication failed on a previous channel."
@@ -29,6 +29,10 @@ _CAPTURE_MESSAGES: dict[str, CaptureIssue] = {
     "Recorder request timed out.": "network",
     "Recorder authentication failed or digest is unsupported.": "authentication",
     "Recorder authentication failed.": "authentication",
+    "RTSP stream could not be opened.": "rtsp",
+    "RTSP stream opened but returned no video frame.": "rtsp",
+    "RTSP video frame could not be encoded.": "rtsp",
+    "RTSP capture failed. Check stream access and backend FFmpeg support.": "rtsp",
     _AUTHENTICATION_BLOCKED: "authentication_blocked",
     "Recorder response exceeded the size limit.": "invalid_image",
     "Upload a non-empty image up to 10 MB.": "invalid_image",

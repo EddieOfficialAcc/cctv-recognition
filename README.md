@@ -51,13 +51,19 @@ and selected status and brand. Capture failures are not proof that a camera is
 physically absent; skipped and interrupted channels are separate statuses.
 
 The shared capture log separates **Capture outcome** from **Camera health**.
+Its columns follow the failed-channel workbook: shop name and number, region,
+channel, camera name, recorder index, brand, failure category, recorded reason,
+capture status, source, RTSP stream, coverage method and item ID. Camera
+health, capture time and exclusion actions remain available. Shop name and
+brand come from current configuration, may differ from the batch, and are
+shown only when unambiguous. The brand filter uses the batch-recorded brand.
 Saved evidence is labelled **Snapshot saved**, not healthy: an image can still
 show video loss. Without a saved snapshot, health is **Unknown**; use the separate
 image/AI review or verify the recorder rather than inferring offline status.
 Channels blocked by an earlier authentication rejection are **Not attempted**,
 not individual connection failures.
 
-An issue-category filter distinguishes network/timeouts, authentication,
+An issue-category filter distinguishes network/timeouts, RTSP errors, authentication,
 authentication-blocked channels, snapshot API/channel-mapping errors, other
 HTTP errors, invalid images, archive errors, configuration and exclusions.
 Categories identify the recorded failure, not a proven root cause. In particular,

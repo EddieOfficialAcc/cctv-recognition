@@ -5,18 +5,65 @@ import {
   type CaptureItemFilters, type InspectionItem, type InspectionItemPage,
 } from '../api'
 import { useLocale } from '../localization'
-import { reportCameraName } from '../reportShops'
+import { reportCameraName, shopKey, type ShopDetails } from '../reportShops'
 import { Icon } from './Icon'
 
-export function CaptureLog({ batchId, status, revision, filters, onFiltersChange, search = '' }: {
+export function CaptureLogRow({ item, shop, status, exclusionBusy, onToggle }: {
+  item: InspectionItem
+  shop?: ShopDetails
+  status: string
+  exclusionBusy: boolean
+  onToggle: (item: InspectionItem) => void
+}) {
+  const { t, formatDate } = useLocale()
+  const issue = item.capture_issue ?? 'unknown'
+  const http = issue === 'endpoint' && /^Recorder returned HTTP (400|404)(?: for the configured channel)?\.$/.exec(item.message)
+  const category = http ? http[1] === '400' ? 'captureIssueHttp400' : 'captureIssueHttp404' :
+    item.message === 'RTSP stream could not be opened.' && (issue === 'rtsp' || issue === 'unknown') ?
+      'captureIssueRtspOpen' : captureIssueKeys[issue]
+  const coverage = item.coverage_method === 'recorder_titles' ? 'coverageTitles' :
+    item.coverage_method === 'count_fallback' ? 'coverageFallback' :
+    item.coverage_method === 'configured_count' ? 'coverageConfiguredCount' :
+    item.coverage_method === 'channel_audit' ? 'coverageChannelAudit' :
+    item.coverage_method === 'discovered_channel' ? 'coverageDiscoveredChannel' :
+    item.coverage_method === 'excluded' ? 'coverageExcluded' :
+    item.coverage_method === 'none' ? 'coverageNone' : null
+  const brand = shop?.brand === 'DAHAU' ? 'Dahua' : shop?.brand === 'HIKVISION' ? 'Hikvision' : shop?.brand
+  return <tr>
+    <td>{shop?.name || '—'}</td>
+    <td>{item.shop_code}</td>
+    <td>{item.region === 'Hong Kong' || item.region === 'Macau' ? t(regionKeys[item.region]) : item.region}</td>
+    <td>{item.channel}</td>
+    <td>{reportCameraName(item.channel, item.camera_name)}</td>
+    <td>{item.recorder_index ?? '—'}</td>
+    <td>{brand || '—'}</td>
+    <td>{t(category)}</td>
+    <td className="capture-reason">{item.message || t('captureNoDetails')}</td>
+    <td>{t(item.capture_status ? captureStatusKeys[item.capture_status] : statusKeys[item.status] ?? 'runUnknown')}</td>
+    <td>{item.capture_source === 'rtsp' ? 'RTSP' : item.capture_source === 'snapshot_api' ?
+      t('captureSourceApi') : t('captureNotRecorded')}</td>
+    <td>{item.capture_stream === 'main' ? t('captureStreamMain') : item.capture_stream === 'sub' ?
+      t('captureStreamSub') : t('captureNotRecorded')}</td>
+    <td>{coverage ? t(coverage) : item.coverage_method || t('captureNotRecorded')}
+      {coverage && <span className="cell-subtitle">{item.coverage_method}</span>}</td>
+    <td className="capture-item-id">{item.id}</td>
+    <td>{t(item.has_evidence ? 'captureHealthSeparateReview' : 'captureHealthUnknown')}</td>
+    <td>{formatDate(item.captured_at, true)}</td>
+    <td>{item.can_exclude && <button className="text-button" disabled={exclusionBusy || status === 'running'}
+      onClick={() => onToggle(item)}>{t(item.excluded ? 'batchEnableChannel' : 'batchSkipChannel')}</button>}</td>
+  </tr>
+}
+
+export function CaptureLog({ batchId, status, revision, filters, onFiltersChange, search = '', shops }: {
   batchId: string
   status: string
   revision: string
   filters: CaptureItemFilters
   onFiltersChange: (filters: CaptureItemFilters) => void
   search?: string
+  shops: Map<string, ShopDetails>
 }) {
-  const { t, formatDate, errorMessage } = useLocale()
+  const { t, errorMessage } = useLocale()
   const [page, setPage] = useState(1)
   const [items, setItems] = useState<InspectionItemPage | null>(null)
   const [itemsError, setItemsError] = useState<Error | null>(null)
@@ -67,6 +114,7 @@ export function CaptureLog({ batchId, status, revision, filters, onFiltersChange
     <p>{t('comparisonCaptureLogHint')}</p>
     <p className="field-hint">{t('captureHealthSeparation')}</p>
     <p className="field-hint">{t('captureFailureInterpretation')}</p>
+    <p className="field-hint">{t('captureCurrentConfigHint')}</p>
     <div className="filter-bar capture-log-filters">
       <label>{t('result')}<select value={filters.status}
         onChange={event => onFiltersChange({ ...filters, status: event.target.value })}>
@@ -99,37 +147,17 @@ export function CaptureLog({ batchId, status, revision, filters, onFiltersChange
     {itemsError && <div className="error-message" role="alert">{errorMessage(itemsError)}
       <button className="text-button" onClick={() => { setItemsError(null); setRefresh(value => value + 1) }}>{t('refresh')}</button>
     </div>}
-    <div className="table-container">
-      <table><thead><tr><th scope="col">{t('shopCode')}</th><th scope="col">{t('cameraChannel')}</th>
-        <th scope="col">{t('captureOutcome')}</th><th scope="col">{t('captureCameraHealth')}</th>
-        <th scope="col">{t('captureTime')}</th>
-        <th scope="col">{t('captureReason')}</th><th scope="col">{t('actions')}</th></tr></thead>
-        <tbody>{items?.items.map(item => <tr key={item.id}>
-          <td>{item.shop_code}<span className="cell-subtitle">{item.region === 'Hong Kong' || item.region === 'Macau' ?
-            t(regionKeys[item.region]) : item.region}</span></td>
-          <td>{reportCameraName(item.channel, item.camera_name)}
-            {item.recorder_index !== undefined && <span className="cell-subtitle">{t('captureRecorder', { index: item.recorder_index })}</span>}</td>
-          <td>{t(item.capture_status ? captureStatusKeys[item.capture_status] : statusKeys[item.status] ?? 'runUnknown')}</td>
-          <td>{t(item.has_evidence ? 'captureHealthSeparateReview' : 'captureHealthUnknown')}</td>
-          <td>{formatDate(item.captured_at, true)}</td>
-          <td className="capture-reason">
-            <strong>{t(captureIssueKeys[item.capture_issue ?? 'unknown'])}</strong>
-            <span className="cell-subtitle">{item.message || t('captureNoDetails')}</span>
-            {item.capture_source && <span className="cell-subtitle">{t(
-              item.capture_source === 'rtsp'
-                ? item.capture_stream === 'sub' ? 'captureSourceRtspSub' : 'captureSourceRtspMain'
-                : 'captureSourceSnapshotApi',
-            )}</span>}
-            <span className="cell-subtitle">{item.coverage_method === 'recorder_titles' ? t('coverageTitles') :
-            item.coverage_method === 'count_fallback' ? t('coverageFallback') :
-            item.coverage_method === 'configured_count' ? t('coverageConfiguredCount') :
-            item.coverage_method === 'channel_audit' ? t('coverageChannelAudit') :
-            item.coverage_method === 'discovered_channel' ? t('coverageDiscoveredChannel') :
-            item.coverage_method === 'excluded' ? t('coverageExcluded') : t('coverageNone')}</span></td><td>
-            {item.can_exclude && <button className="text-button" disabled={exclusionBusy !== null || status === 'running'}
-              onClick={() => { void toggleExclusion(item) }}>{t(item.excluded ? 'batchEnableChannel' : 'batchSkipChannel')}</button>}
-          </td>
-        </tr>)}</tbody>
+    <p className="field-hint">{t('captureTableScrollHint')}</p>
+    <div className="table-container" role="region" aria-label={t('batchCaptureLog')} tabIndex={0}>
+      <table className="capture-log-table"><thead><tr>
+        {(['captureShopNameCurrent', 'captureShopNumber', 'region', 'captureChannel', 'captureCameraName',
+          'captureRecorderIndex', 'captureBrandCurrent', 'captureFailureCategory', 'captureRecordedReason',
+          'captureLogStatus', 'captureSource', 'captureStream', 'captureCoverageMethod', 'captureItemId',
+          'captureCameraHealth', 'captureTime', 'actions'] as const).map(key => <th key={key} scope="col">{t(key)}</th>)}
+      </tr></thead>
+        <tbody>{items?.items.map(item => <CaptureLogRow key={item.id} item={item}
+          shop={shops.get(shopKey(item.shop_code, item.region))} status={status}
+          exclusionBusy={exclusionBusy !== null} onToggle={entry => { void toggleExclusion(entry) }} />)}</tbody>
       </table>
       {!items && !itemsError && <div className="empty-state" role="status">{t('loadingTitle')}</div>}
       {items?.total === 0 && <div className="empty-state" role="status">{t('captureNoMatches')}</div>}

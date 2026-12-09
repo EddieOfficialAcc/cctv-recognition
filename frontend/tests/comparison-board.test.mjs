@@ -32,7 +32,7 @@ test('comparison capture log starts with failed results and localized guidance',
       }
       const html = renderToStaticMarkup(React.createElement(Provider, null, React.createElement(CaptureLog, {
         batchId: 'batch-1', status: 'completed', revision: '',
-        filters: { status: 'failed', brand: '' }, onFiltersChange() {},
+        filters: { status: 'failed', brand: '' }, onFiltersChange() {}, shops: new Map(),
       })))
       assert.match(html, /<option value="failed" selected="">/)
       assert.ok(html.includes(hint))
@@ -42,10 +42,64 @@ test('comparison capture log starts with failed results and localized guidance',
       assert.doesNotMatch(html, /AI retry uses saved images/)
       const unfiltered = renderToStaticMarkup(React.createElement(Provider, null, React.createElement(CaptureLog, {
         batchId: 'batch-1', status: 'completed', revision: '',
-        filters: { status: '', brand: '' }, onFiltersChange() {},
+        filters: { status: '', brand: '' }, onFiltersChange() {}, shops: new Map(),
       })))
       assert.ok(!unfiltered.includes(scope))
     }
+  } finally {
+    if (oldStorage === undefined) delete globalThis.localStorage
+    else globalThis.localStorage = oldStorage
+    await server.close()
+  }
+})
+
+test('capture log uses workbook columns and preserves recorded channel details', async () => {
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom' })
+  const oldStorage = globalThis.localStorage
+  try {
+    const { CaptureLog, CaptureLogRow } = await server.ssrLoadModule('/src/components/CaptureLog.tsx')
+    const { LocaleContext, useLanguageState } = await server.ssrLoadModule('/src/localization.ts')
+    globalThis.localStorage = { getItem: () => 'en' }
+    function Provider({ children }) {
+      return React.createElement(LocaleContext.Provider, { value: useLanguageState() }, children)
+    }
+    const render = element => renderToStaticMarkup(React.createElement(Provider, null, element))
+    const html = render(React.createElement(CaptureLog, {
+      batchId: 'batch-1', status: 'completed', revision: '', shops: new Map(),
+      filters: { status: 'failed', brand: '' }, onFiltersChange() {},
+    }))
+    const headers = [...html.matchAll(/<th scope="col">([^<]+)<\/th>/g)].map(match => match[1])
+    assert.deepEqual(headers, [
+      'Shop name (current)', 'Shop number', 'Region', 'Channel', 'Camera name', 'Recorder index',
+      'Brand (current)', 'Failure category', 'Recorded failure reason', 'Capture status', 'Capture source',
+      'RTSP stream', 'Coverage method', 'Item ID', 'Camera health', 'Capture time', 'Actions',
+    ])
+    const item = {
+      id: 'item-1', shop_code: '030', region: 'Hong Kong', channel: 1, camera_name: 'Channel 1',
+      recorder_index: 9, status: 'failed', capture_status: 'unavailable', capture_issue: 'rtsp',
+      message: 'RTSP stream could not be opened.', capture_source: 'rtsp', capture_stream: 'main',
+      coverage_method: 'configured_count', has_evidence: false, captured_at: null, can_exclude: true,
+    }
+    const row = value => render(React.createElement('table', null, React.createElement('tbody', null,
+      React.createElement(CaptureLogRow, { item: value, shop: { name: 'Central', brand: 'HIKVISION' },
+        status: 'completed', exclusionBusy: false, onToggle() {} }))))
+    const rtsp = row(item)
+    for (const text of ['Central', '030', 'Channel 1', 'Hikvision', 'RTSP stream could not be opened.',
+      'RTSP stream could not be opened', 'RTSP', 'Main', 'configured_count', 'item-1', 'Unknown — no saved snapshot']) {
+      assert.ok(rtsp.includes(text), text)
+    }
+    const http = row({ ...item, capture_issue: 'endpoint', capture_source: 'snapshot_api', capture_stream: null,
+      message: 'Recorder returned HTTP 404 for the configured channel.' })
+    assert.ok(http.includes('Snapshot API / channel: HTTP 404'))
+    assert.ok(http.includes('Recorder returned HTTP 404 for the configured channel.'))
+    assert.ok(row({ ...item, capture_issue: 'endpoint', message: 'Recorder returned HTTP 400.' })
+      .includes('Snapshot API / channel: HTTP 400'))
+    const blocked = row({ ...item, capture_issue: 'authentication_blocked', capture_status: 'not_attempted',
+      capture_source: null, capture_stream: null,
+      message: 'Not attempted: recorder authentication failed on a previous channel.' })
+    assert.ok(blocked.includes('Not attempted after authentication failure'))
+    assert.ok(blocked.includes('Not recorded'))
+    assert.ok(blocked.includes('Not attempted'))
   } finally {
     if (oldStorage === undefined) delete globalThis.localStorage
     else globalThis.localStorage = oldStorage

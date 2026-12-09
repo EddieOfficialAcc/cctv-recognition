@@ -153,6 +153,8 @@ class CaptureReviewApiTest(unittest.TestCase):
         template = self.report.items[0]
         cases = [
             ("failed", "Recorder request failed or timed out.", False, "unavailable", "network"),
+            ("failed", "RTSP stream could not be opened.", False, "unavailable", "rtsp"),
+            ("failed", "RTSP stream opened but returned no video frame.", False, "unavailable", "rtsp"),
             ("failed", "Recorder authentication failed or digest is unsupported.", False, "unavailable", "authentication"),
             ("failed", "Not attempted: recorder authentication failed on a previous channel.",
              False, "not_attempted", "authentication_blocked"),
@@ -209,6 +211,19 @@ class CaptureReviewApiTest(unittest.TestCase):
         self.assertEqual((result["total"], len(result["items"])), (2, 1))
         self.assertEqual(result["items"][0]["message"], "Recorder returned HTTP 400.")
         self.assertEqual(self.client.get(url, params={"issue": "offline"}).status_code, 422)
+
+    def test_rtsp_issue_filter_includes_historical_messages(self) -> None:
+        template = self.report.items[-1]
+        self.report.items = [
+            template.model_copy(update={"id": uuid4(), "message": message})
+            for message in ("RTSP stream could not be opened.", "Recorder request failed or timed out.",
+                            "RTSP stream opened but returned no video frame.")
+        ]
+        url = f"/api/snapshot-batches/{self.report.id}/items"
+        result = self.client.get(url, params={"status": "failed", "issue": "rtsp", "page_size": 1, "page": 2})
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(result.json()["total"], 2)
+        self.assertEqual(result.json()["items"][0]["message"], "RTSP stream opened but returned no video frame.")
 
     def test_capture_search_combines_filters_before_pagination(self) -> None:
         url = f"/api/snapshot-batches/{self.report.id}/items"

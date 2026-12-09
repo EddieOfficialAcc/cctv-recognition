@@ -229,12 +229,13 @@ test('report shop details use all configuration pages without guessing and link 
       brand: 'DAHAU', internal_ip: null, port: null, cam_qty: 1, credentials_complete: false }
     const rows = [row, { ...row }, { ...row, region: 'Macau', shop_name: 'Macau shop' },
       { ...row, shop_code: '003', shop_name: 'One' }, { ...row, shop_code: '003', shop_name: 'Other' },
-      { ...row, shop_code: '004', company: null }, { ...row, shop_code: '004' }]
+      { ...row, shop_code: '004', company: null, brand: 'HIKVISION' }, { ...row, shop_code: '004' }]
     const shops = resolveReportShops(rows)
-    assert.deepEqual(shops.get(shopKey('002', 'Hong Kong')), { name: 'Central', company: 'BestMart360' })
+    assert.deepEqual(shops.get(shopKey('002', 'Hong Kong')), { name: 'Central', company: 'BestMart360', brand: 'DAHAU' })
     assert.equal(shops.get(shopKey('002', 'Macau')).name, 'Macau shop')
-    assert.deepEqual(shops.get(shopKey('003', 'Hong Kong')), { name: null, company: 'BestMart360' })
+    assert.deepEqual(shops.get(shopKey('003', 'Hong Kong')), { name: null, company: 'BestMart360', brand: 'DAHAU' })
     assert.equal(shops.get(shopKey('004', 'Hong Kong')).company, null)
+    assert.equal(shops.get(shopKey('004', 'Hong Kong')).brand, null)
     assert.equal(shops.get(shopKey('missing', 'Hong Kong')), undefined)
     const item = { shop_code: '002', region: 'Hong Kong', channel: 1 }
     assert.equal(matchesReportSearch(item, shops, ' entR '), true)

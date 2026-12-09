@@ -309,7 +309,8 @@ export const captureIssueKeys = {
   none: 'captureIssueNone', network: 'captureIssueNetwork', authentication: 'captureIssueAuthentication',
   authentication_blocked: 'captureIssueAuthenticationBlocked', endpoint: 'captureIssueEndpoint',
   request: 'captureIssueRequest', invalid_image: 'captureIssueInvalidImage', storage: 'captureIssueStorage',
-  configuration: 'captureIssueConfiguration', excluded: 'captureIssueExcluded', unknown: 'captureIssueUnknown',
+  configuration: 'captureIssueConfiguration', excluded: 'captureIssueExcluded',
+  rtsp: 'captureIssueRtsp', unknown: 'captureIssueUnknown',
 } as const satisfies Record<string, MessageKey>
 
 export type CaptureIssue = keyof typeof captureIssueKeys

@@ -289,6 +289,8 @@ h1 { font-size: 29px; font-weight: 650; color: #172b43; letter-spacing: -.8px; l
 .capture-log-filters label { flex: 1 1 180px; min-width: 0; font-size: 13px; font-weight: 600; color: #40536a; }
 .capture-log-filters select { margin-top: 6px; }
 .capture-log .capture-reason { min-width: 240px; max-width: 440px; white-space: normal; overflow-wrap: anywhere; }
+.capture-log .capture-log-table td { vertical-align: top; }
+.capture-log .capture-item-id { font-variant-numeric: tabular-nums; }
 .batch-gallery-filters label { font-size: 13px; font-weight: 600; color: #40536a; }
 .batch-gallery-filters label:first-child { flex: 2 1 260px; }
 .batch-gallery-filters label:nth-child(2) { flex: 1 1 150px; }

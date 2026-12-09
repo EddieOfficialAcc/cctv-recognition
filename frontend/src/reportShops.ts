@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { fetchCameraConfiguration, type CameraConfiguration } from './api'
 
-export type ShopDetails = { name: string | null; company: string | null }
+export type ShopDetails = { name: string | null; company: string | null; brand?: string | null }
 export const shopKey = (code: string, region: string) => JSON.stringify([code.trim(), region.trim()])
 
 export function groupByShop<T extends { shop_code: string; region: string }>(items: T[]) {
@@ -53,11 +53,11 @@ export function resolveReportShops(rows: CameraConfiguration[]): Map<string, Sho
   }
   const result = new Map<string, ShopDetails>()
   for (const [key, group] of groups) {
-    const unique = (field: 'shop_name' | 'company') => {
+    const unique = (field: 'shop_name' | 'company' | 'brand') => {
       const values = new Set(group.map(row => row[field]?.trim() || null))
       return values.size === 1 ? [...values][0] : null
     }
-    result.set(key, { name: unique('shop_name'), company: unique('company') })
+    result.set(key, { name: unique('shop_name'), company: unique('company'), brand: unique('brand') })
   }
   return result
 }

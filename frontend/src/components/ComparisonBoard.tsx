@@ -10,6 +10,7 @@ import { EvidenceImage } from './EvidenceImage'
 import { Icon } from './Icon'
 import { RecordDrawer } from './RecordDrawer'
 import { CaptureLog } from './CaptureLog'
+import { ReportShopNotice } from './ReportShopDetails'
 
 type Category = RecognitionCheck['category']
 const categories = ['signal', 'scene', 'timestamp'] as const
@@ -291,10 +292,11 @@ export function ComparisonBoard({ onOpenReports, onOpenRecord, initialCapture = 
             <button className="button secondary compact" onClick={() => reload(true)}>{t('comparisonReload')}</button></div>}
           {showCaptureLog ? <section className="capture-log comparison-capture-log" aria-label={t('batchCaptureLog')}>
             <h2>{t('batchCaptureLog')}</h2>
+            <ReportShopNotice error={shopDetails.error} retry={shopDetails.retry} />
             <CaptureLog key={`${board.batch.id}:${captureFilters.status}:${captureFilters.brand}:${captureFilters.issue ?? ''}:${debouncedSearch}:${captureVersion}`}
               batchId={board.batch.id} status={board.batch.status}
               revision={`${board.batch.status}:${board.batch.failed}:${board.batch.saved}:${board.batch.total}:${refresh}`}
-              filters={captureFilters} onFiltersChange={setCaptureFilters} search={debouncedSearch} />
+              filters={captureFilters} onFiltersChange={setCaptureFilters} search={debouncedSearch} shops={shopDetails.shops} />
           </section> : <>
           <div ref={gridRef} className="compare-grid-anchor" aria-busy={loadingInitial}
             style={gridMinHeight ? { minHeight: gridMinHeight } : undefined}>
