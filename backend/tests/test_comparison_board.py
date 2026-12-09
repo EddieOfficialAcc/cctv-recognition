@@ -54,7 +54,8 @@ class ComparisonFilterTest(unittest.TestCase):
                          "previous_captured_at": now.isoformat() if baseline else None,
                          "has_previous": int(baseline)})
         queue = MagicMock()
-        queue.connection.return_value.__enter__.return_value.execute.return_value.fetchall.return_value = rows[::-1]
+        self.rows = rows[::-1]
+        queue.connection.return_value.__enter__.return_value.execute.return_value.fetchall.return_value = self.rows
         for target, value in (
             ("app.comparison_board.RecorderSettings", SimpleNamespace(snapshot_dir=Path("."))),
             ("app.comparison_board._reports", [batch]),
@@ -94,6 +95,38 @@ class ComparisonFilterTest(unittest.TestCase):
         self.assertEqual(flagged["counts"]["flagged"], 4)
         self.assertEqual(flagged["counts"], self.get("all")["counts"])
         self.assertEqual(flagged["counts"], self.get("changed")["counts"])
+
+    def test_numeric_channel_order_in_all_views_and_shop_search_across_pages(self):
+        rows = []
+        for row in self.rows:
+            for channel in (10, 2, 1, 11, 3):
+                record = RecognitionRecord.model_validate_json(row["result"])
+                analysis = AnalysisInput.model_validate_json(row["input"])
+                record.id = analysis.id = uuid4()
+                analysis.channel = channel
+                record.camera_name = f"Channel {channel}"
+                rows.append({**row, "input": analysis.model_dump_json(), "result": record.model_dump_json()})
+        self.rows[:] = rows
+        expected_shops = {
+            "all": ["001", "002", "003", "004", "005", "006", "007"],
+            "flagged": ["002", "003", "004", "007"],
+            "changed": ["004"],
+        }
+        with patch("app.comparison_board._matching_snapshot_shops",
+                   return_value=[("004", "Hong Kong")]) as lookup:
+            for view, shops in expected_shops.items():
+                for search in ("", "Central"):
+                    with self.subTest(view=view, search=search):
+                        expected = [(shop, channel) for shop in (["004"] if search else shops)
+                                    for channel in (1, 2, 3, 10, 11)]
+                        items = []
+                        for page in range(1, (len(expected) + 2) // 3 + 1):
+                            result = self.get(view, search=search, page=page, page_size=3)
+                            self.assertEqual(result["total"], len(expected))
+                            items.extend(result["items"])
+                        self.assertEqual([(item["shop_code"], item["channel"]) for item in items], expected)
+                        self.assertEqual(len({item["id"] for item in items}), len(expected))
+            lookup.assert_called_with("Central", include_numeric=True)
 
 
 class ComparisonShopSearchTest(unittest.TestCase):

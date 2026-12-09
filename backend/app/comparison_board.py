@@ -205,16 +205,7 @@ def get_comparison_board(
             or (item.shop_code.strip(), item.region.strip()) in shops
         ]
 
-    def sort_key(item: BoardItem) -> tuple:
-        if item.outcome == "flagged":
-            rank = 0
-        elif item.scene == "not_assessed" or not item.has_previous:
-            rank = 1
-        else:
-            rank = 2
-        return (0 if view == "all" else rank, item.shop_code, item.region, item.channel, str(item.id))
-
-    filtered.sort(key=sort_key)
+    filtered.sort(key=lambda item: (item.shop_code, item.region, item.channel, str(item.id)))
     total = len(filtered)
     start = (page - 1) * page_size
     return ComparisonBoard(

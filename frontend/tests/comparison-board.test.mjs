@@ -119,7 +119,9 @@ test('cards, filters, and lightbox render localized accessible controls', async 
     }
     const loaded = mergeComparisonItems(
       [item, { ...item, id: 'other', shop_code: 'T' }],
-      [{ ...item, id: 'later', channel: 2 }, { ...item, id: 'macau', region: 'Macau' }],
+      [{ ...item, id: 'later', channel: 2 }, { ...item, id: 'channel3', channel: 3 },
+        { ...item, id: 'channel10', channel: 10 }, { ...item, id: 'channel11', channel: 11 },
+        { ...item, id: 'macau', region: 'Macau' }],
     )
     const groups = renderToStaticMarkup(React.createElement(Provider, null, React.createElement(ComparisonShopGroups, {
       items: loaded, shops: new Map([[shopKey('S', 'Hong Kong'), { name: 'Shop S', company: 'Company' }]]), onOpen() {},
@@ -128,11 +130,12 @@ test('cards, filters, and lightbox render localized accessible controls', async 
     assert.equal(sections.length, 3)
     assert.match(sections[0], /S · Shop S/)
     assert.match(sections[0], /Hong Kong · Company/)
-    assert.equal((sections[0].match(/class="compare-card"/g) ?? []).length, 2)
-    assert.match(sections[0], /S \/ 2/)
+    assert.equal((sections[0].match(/class="compare-card"/g) ?? []).length, 5)
+    assert.deepEqual([...sections[0].matchAll(/<span>S \/ (\d+)<\/span>/g)].map(match => Number(match[1])),
+      [1, 2, 3, 10, 11])
     assert.match(sections[1], /T · —/)
     assert.match(sections[2], /Macau/)
-    assert.equal((groups.match(/class="compare-card"/g) ?? []).length, 4)
+    assert.equal((groups.match(/class="compare-card"/g) ?? []).length, 7)
     const board = {
       batch: null, counts: Object.fromEntries(['total', 'analyzed', 'flagged', 'changed', 'not_assessed', 'no_baseline', 'analyzing', 'queued', 'analysis_failed', 'stopped'].map(key => [key, 0])),
       items: [item], total: 1, page: 1, page_size: 30, generated_at: '2026-12-01T00:00:00Z',

@@ -35,9 +35,10 @@ camera can also be missing a baseline or need scene assessment.
 signal-only or timestamp-only issues, unassessed scenes, and missing baselines
 are not confirmed scene changes. Its summary count uses the same definition.
 **Flagged** includes issues in any check category. **All** includes every
-completed analysis, including unflagged and unassessed results, ordered by shop,
-region, and channel before pagination rather than placing all flagged cameras
-first. Category filters and search further narrow the selected view.
+completed analysis, including unflagged and unassessed results. Every view,
+including shop search results, is ordered by shop and region, then by numeric
+channel (1, 2, 3, ..., 10, 11) before pagination. Issue status never changes
+channel order. Category filters and search further narrow the selected view.
 The **Failed captures** button displays the same batch's capture log on the
 comparison board, initially filtered to failed attempts and their recorded reasons.
 Search applies to shop code, camera name, or channel in either view. Capture
