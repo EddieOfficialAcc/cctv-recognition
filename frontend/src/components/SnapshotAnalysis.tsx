@@ -132,9 +132,6 @@ export function SnapshotAnalysis({ run, summary, revision = 0, onChanged, onFilt
           {autoSaved && <p role="status">{t('aiSettingsSaved')}</p>}
         </div>
       </details>
-      <details className="report-help"><summary>{t('aiHowItWorks')}</summary>
-        <div className="report-help-content"><p>{t('aiHint')}</p><p>{t('aiWorkerHint')}</p></div>
-      </details>
     </div>
     {confirm && <Dialog title={t('aiAnalyzeBatch')} subtitle={t('aiConsent')} onClose={() => setConfirm(false)}>
       <div className="dialog-body" id="dialog-description">

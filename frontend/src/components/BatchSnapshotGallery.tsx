@@ -143,7 +143,6 @@ export function BatchSnapshotGallery({ run, onSelect, revision = 0 }: {
       })}</p></div>
     </div>
     <div className="batch-gallery-body">
-      <p className="field-hint">{t('batchGalleryHint')}</p>
       <ReportShopNotice error={shopDetails.error} retry={shopDetails.retry} />
       {reportError && !loading && <p className="error-message" role="alert">{errorMessage(reportError)}</p>}
       {recordError && <p className="error-message" role="alert">{errorMessage(recordError)}</p>}

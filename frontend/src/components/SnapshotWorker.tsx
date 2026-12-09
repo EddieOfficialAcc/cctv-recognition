@@ -146,12 +146,10 @@ export function SnapshotWorker({ onOpenReports }: { onOpenReports: (batchId?: st
           <button className="button primary" disabled={busy || draft !== null} onClick={() => edit()}>{t('scheduleAdd')}</button>
         </div></div>
       <div className="worker-panel-body">
-        <p className="field-hint">{t('scheduleTimezone')}</p>
         {error && <p className="error-message" role="alert">{errorMessage(error)}</p>}
         {!data && !error && <p role="status">{t('loadingTitle')}</p>}
         {data && <>
-          <p role="status" className={data.scheduler_online ? 'muted' : 'error-message'}>
-            {t(data.scheduler_online ? 'scheduleOnline' : 'scheduleOffline')}</p>
+          {!data.scheduler_online && <p role="status" className="error-message">{t('scheduleOffline')}</p>}
           {!data.schedules.length && <p>{t('scheduleEmpty')}</p>}
           <div className="schedule-list">{data.schedules.map(schedule => <article className="schedule-card" key={schedule.id}>
             <div><h3>{schedule.name}</h3>{schedule.managed && <span className="count-badge">{t('scheduleManaged')}</span>}<span className="count-badge">{t(schedule.enabled ? 'aiAutoOn' : 'aiAutoOff')}</span></div>
@@ -222,14 +220,10 @@ export function SnapshotWorker({ onOpenReports }: { onOpenReports: (batchId?: st
               <ol>{preview.map(date => <li key={date}><time dateTime={date}>{formatDate(date)}</time></li>)}</ol></div>}
           </fieldset>
         </form>}
-        <details className="report-help"><summary>{t('schedulePolicyTitle')}</summary>
-          <div className="report-help-content"><p>{t('schedulePolicy')}</p><p>{t('scheduleBackendHint')}</p></div>
-        </details>
       </div>
     </section>
     <section className="records-panel" aria-labelledby="schedule-history">
       <div className="panel-heading"><h2 id="schedule-history">{t('scheduleHistory')}</h2></div>
-      <div className="worker-panel-body"><p className="field-hint">{t('scheduleHistoryHint')}</p></div>
       <div className="table-scroll"><table className="schedule-history-table"><thead><tr>
         <th>{t('scheduleName')}</th><th>{t('schedulePlanned')}</th><th>{t('scheduleStatus')}</th><th>{t('actions')}</th>
       </tr></thead><tbody>
