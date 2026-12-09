@@ -499,8 +499,18 @@ function isStorageStatus(value: unknown): value is StorageStatus {
       typeof value[key] === 'number' && Number.isSafeInteger(value[key]) && value[key] >= 0)
 }
 
-export function fetchStorageStatus(signal: AbortSignal, refresh = false) {
-  return request(refresh ? '/api/storage?refresh=true' : '/api/storage', isStorageStatus, { signal, cache: 'no-store' })
+export async function fetchStorageStatus(signal: AbortSignal, refresh = false) {
+  const timeout = AbortSignal.timeout(60_000)
+  try {
+    return await request(refresh ? '/api/storage?refresh=true' : '/api/storage', isStorageStatus, {
+      signal: AbortSignal.any([signal, timeout]), cache: 'no-store',
+    })
+  } catch (cause) {
+    if (timeout.aborted && !signal.aborted) {
+      throw new ApiError('storageStatusError', 'Storage status timed out. Check backend logs and archive access.')
+    }
+    throw cause
+  }
 }
 
 export function fetchStorageHistory(signal: AbortSignal, hours = 24) {

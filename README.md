@@ -424,6 +424,10 @@ scan. Available space and reserve checks are always current. While users are sig
 also runs once per minute and displays warnings throughout the application.
 The storage page updates when a snapshot capture or AI check finishes and shows its last successful update;
 failed refreshes explicitly mark retained readings as stale.
+Completion updates received during an archive request are coalesced into one
+follow-up refresh instead of cancelling the active request. Archive requests time
+out after 60 seconds with an explicit error and retry control rather than leaving
+the archive card loading indefinitely.
 **Storage & snapshot trends** plots available space, archive size and retained
 original camera snapshots (not thumbnails or other archive files). Snapshot counts
 are inventory, not cumulative captures: deleting images decreases the count.

@@ -115,6 +115,32 @@ test('storage history validates ordered timestamped inventory samples and range 
   } finally { globalThis.fetch = oldFetch }
 })
 
+test('archive requests time out explicitly and preserve caller cancellation', async () => {
+  const oldFetch = globalThis.fetch
+  const oldTimeout = AbortSignal.timeout
+  let timeout
+  try {
+    AbortSignal.timeout = milliseconds => {
+      assert.equal(milliseconds, 60_000)
+      timeout = new AbortController()
+      return timeout.signal
+    }
+    globalThis.fetch = async (_url, { signal }) => new Promise((_resolve, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+    })
+    const caller = new AbortController()
+    const expired = fetchStorageStatus(caller.signal)
+    timeout.abort(new DOMException('Timed out', 'TimeoutError'))
+    await assert.rejects(expired, { code: 'storageStatusError' })
+    const cancelled = fetchStorageStatus(caller.signal)
+    caller.abort()
+    await assert.rejects(cancelled, { name: 'AbortError' })
+  } finally {
+    globalThis.fetch = oldFetch
+    AbortSignal.timeout = oldTimeout
+  }
+})
+
 test('chart connects sparse observations at their actual times', () => {
   const samples = [
     { sampled_at: '2026-12-07T04:00:00Z', snapshot_count: 0 },

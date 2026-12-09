@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   deleteCleanupBatch, deleteRecords, fetchCleanupBatches, fetchStorageCapacity, fetchStorageHistory, fetchStorageStatus,
   inspectionStatusKeys, type CleanupBatch, type CleanupBatchPage, type SessionUser, type StorageCapacity, type StorageHistory, type StorageStatus,
@@ -53,6 +53,8 @@ export function StorageManagement({ user, onReports, onRecords }: {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<Error | null>(null)
   const [refresh, setRefresh] = useState(0)
+  const statusPending = useRef(true)
+  const refreshQueued = useRef(false)
   const [updatedAt, setUpdatedAt] = useState<string | null>(null)
   const [history, setHistory] = useState<StorageHistory | null>(null)
   const [historyError, setHistoryError] = useState<Error | null>(null)
@@ -70,7 +72,15 @@ export function StorageManagement({ user, onReports, onRecords }: {
 
   useEffect(() => {
     const events = new EventSource('/api/storage/events')
-    const completed = () => { setRefresh(value => value + 1); setEventError(false) }
+    const completed = () => {
+      // Let an active archive scan finish before processing newer observations.
+      if (statusPending.current) refreshQueued.current = true
+      else {
+        statusPending.current = true
+        setRefresh(value => value + 1)
+      }
+      setEventError(false)
+    }
     const failed = () => {
       console.error('Storage completion event stream unavailable.')
       setEventError(true)
@@ -84,6 +94,7 @@ export function StorageManagement({ user, onReports, onRecords }: {
 
   useEffect(() => {
     const controller = new AbortController()
+    statusPending.current = true
     void fetchStorageCapacity(controller.signal).then(result => {
       if (!controller.signal.aborted) { setCapacity(result); setCapacityError(null) }
     }).catch(cause => {
@@ -108,7 +119,15 @@ export function StorageManagement({ user, onReports, onRecords }: {
         }
       } finally {
         pending = false
-        if (!controller.signal.aborted) setLoading(false)
+        if (!controller.signal.aborted) {
+          setLoading(false)
+          statusPending.current = false
+          if (refreshQueued.current) {
+            refreshQueued.current = false
+            statusPending.current = true
+            setRefresh(value => value + 1)
+          }
+        }
       }
     }
     void load(refresh > 0)
@@ -192,7 +211,7 @@ export function StorageManagement({ user, onReports, onRecords }: {
           {([
             ['storageFree', bytes(currentCapacity.free_bytes), 'storageFreeHint'],
             ['storageTotal', bytes(currentCapacity.total_bytes), 'storageTotalHint'],
-            ['storageArchive', data ? bytes(data.archive_bytes) : t('storageLoading'), 'storageArchiveHint'],
+            ['storageArchive', data ? bytes(data.archive_bytes) : t(error ? 'storageUnavailable' : 'storageLoading'), 'storageArchiveHint'],
             ['storageReserve', bytes(currentCapacity.reserve_bytes), 'storageReserveHint'],
           ] as const).map(([label, value, hint]) => <div className="stat-card" key={label}>
             <span className="stat-top">{t(label)}</span><strong className="stat-value">{value}</strong><span className="stat-detail">{t(hint)}</span>
