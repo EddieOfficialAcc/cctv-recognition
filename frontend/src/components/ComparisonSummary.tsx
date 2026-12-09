@@ -39,6 +39,7 @@ export function ComparisonSummary({ board, failed, onOpenBoard, onOpenBatch, onO
         <div className="compare-empty"><div><strong>{t('comparisonNoBaseline')}</strong><p>{t('comparisonNoBaselineHint')}</p></div></div> :
         board.counts.flagged === 0 && board.counts.not_assessed === 0 && board.counts.no_baseline === 0 ?
           <div className="empty-state"><strong>{t('comparisonAllNormal')}</strong></div> :
+          changed.length === 0 ? <div className="empty-state"><strong>{t('comparisonNoSceneChanges')}</strong></div> :
           <div className="compare-grid">{changed.map(item => <article className="compare-card summary-card" key={item.id} onClick={onOpenBoard}>
             <div className="compare-pair">
               {item.has_previous ? <EvidenceImage src={comparisonEvidenceUrl(item.id)} alt={t('comparisonPreviousCapture')} thumbnail /> :

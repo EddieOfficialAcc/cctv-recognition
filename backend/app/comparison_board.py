@@ -21,6 +21,7 @@ class BoardCounts(BaseModel):
     total: int = 0
     analyzed: int = 0
     flagged: int = 0
+    changed: int = 0
     not_assessed: int = 0
     no_baseline: int = 0
     analyzing: int = 0
@@ -165,6 +166,8 @@ def get_comparison_board(
                 has_previous = False
         if flagged:
             counts.flagged += 1
+        if scene == "flagged" and has_previous:
+            counts.changed += 1
         if scene == "not_assessed":
             counts.not_assessed += 1
         if not has_previous:
@@ -180,8 +183,7 @@ def get_comparison_board(
         ))
 
     if view == "changed":
-        filtered = [item for item in items if item.outcome == "flagged"
-                    or item.scene == "not_assessed" or not item.has_previous]
+        filtered = [item for item in items if item.scene == "flagged" and item.has_previous]
     elif view == "flagged":
         filtered = [item for item in items if item.outcome == "flagged"]
     else:
@@ -210,7 +212,7 @@ def get_comparison_board(
             rank = 1
         else:
             rank = 2
-        return (rank, item.shop_code, item.channel, str(item.id))
+        return (0 if view == "all" else rank, item.shop_code, item.region, item.channel, str(item.id))
 
     filtered.sort(key=sort_key)
     total = len(filtered)

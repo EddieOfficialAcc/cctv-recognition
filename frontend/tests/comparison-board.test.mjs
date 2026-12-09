@@ -49,6 +49,7 @@ test('cards, filters, and lightbox render localized accessible controls', async 
   const oldStorage = globalThis.localStorage
   try {
     const { ComparisonCard, ComparisonFilterBar, ComparisonShopGroups, ComparisonTagFilters } = await server.ssrLoadModule('/src/components/ComparisonBoard.tsx')
+    const { ComparisonSummary } = await server.ssrLoadModule('/src/components/ComparisonSummary.tsx')
     const { ImageLightbox } = await server.ssrLoadModule('/src/components/ImageLightbox.tsx')
     const { LocaleContext, useLanguageState } = await server.ssrLoadModule('/src/localization.ts')
     const { isComparisonBoard } = await server.ssrLoadModule('/src/api.ts')
@@ -73,6 +74,22 @@ test('cards, filters, and lightbox render localized accessible controls', async 
       assert.ok(card.includes(reason))
       assert.ok(card.includes(label))
       assert.doesNotMatch(card, /mini-check/)
+      const noIssues = { en: 'No issues flagged', 'zh-Hant': '未發現異常', 'zh-Hans': '未发现异常' }[language]
+      const unassessed = { en: 'Not assessed', 'zh-Hant': '尚未評估', 'zh-Hans': '尚未评估' }[language]
+      const noBaseline = { en: 'No previous capture', 'zh-Hant': '無上次快照', 'zh-Hans': '无上次快照' }[language]
+      const normal = { ...item, has_previous: true, outcome: 'needs_review',
+        signal: 'pass', scene: 'pass', timestamp: 'pass',
+        checks: item.checks.map(check => ({ ...check, status: 'pass', explanation: '' })) }
+      for (const [result, badge] of [
+        [normal, noIssues],
+        [{ ...normal, has_previous: false }, noBaseline],
+        [{ ...normal, signal: 'not_assessed', checks: normal.checks.map(check =>
+          check.category === 'signal' ? { ...check, status: 'not_assessed' } : check) }, unassessed],
+      ]) {
+        const html = render(React.createElement(ComparisonCard, { item: result, onOpen() {} }))
+        assert.ok(html.includes(`>${badge}</span>`))
+        assert.doesNotMatch(html, />Changed<|>有變化<|>有变化</)
+      }
       const old = { ...item, analyzer_version: 'vision-llm-v1', checks: [
         { category: 'timestamp', status: 'flagged', explanation: 'Camera timestamp differs from the supplied capture time by approximately 300 seconds.' },
         { category: 'signal', status: 'pass', explanation: '' },
@@ -117,13 +134,20 @@ test('cards, filters, and lightbox render localized accessible controls', async 
     assert.match(sections[2], /Macau/)
     assert.equal((groups.match(/class="compare-card"/g) ?? []).length, 4)
     const board = {
-      batch: null, counts: Object.fromEntries(['total', 'analyzed', 'flagged', 'not_assessed', 'no_baseline', 'analyzing', 'queued', 'analysis_failed', 'stopped'].map(key => [key, 0])),
+      batch: null, counts: Object.fromEntries(['total', 'analyzed', 'flagged', 'changed', 'not_assessed', 'no_baseline', 'analyzing', 'queued', 'analysis_failed', 'stopped'].map(key => [key, 0])),
       items: [item], total: 1, page: 1, page_size: 30, generated_at: '2026-12-01T00:00:00Z',
     }
     assert.equal(isComparisonBoard(board), true)
     assert.equal(isComparisonBoard({ ...board, items: [{ ...item, checks: [item.checks[0], item.checks[0], item.checks[2]] }] }), false)
     assert.equal(isComparisonBoard({ ...board, items: [{ ...item, checks: [{ ...item.checks[0], status: ['flagged'] }, ...item.checks.slice(1)] }] }), false)
     assert.equal(isComparisonBoard({ ...board, items: [{ ...item, analyzer_version: null }] }), false)
+    const summary = renderToStaticMarkup(React.createElement(Provider, null, React.createElement(ComparisonSummary, {
+      board: { ...board, batch: { status: 'completed', started_at: board.generated_at },
+        counts: { ...board.counts, analyzed: 1, flagged: 1 }, items: [], total: 0 },
+      failed: false, onOpenBoard() {}, onOpenBatch() {}, onOpenCapture() {},
+    })))
+    assert.match(summary, /No assessed scene changes\./)
+    assert.doesNotMatch(summary, /All compared cameras look unchanged/)
   } finally {
     if (oldStorage === undefined) delete globalThis.localStorage
     else globalThis.localStorage = oldStorage

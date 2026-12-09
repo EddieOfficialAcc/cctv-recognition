@@ -31,6 +31,13 @@ detail views can be enlarged, zoomed, rotated, and downloaded. The board does no
 start capture or analysis, but its capture log can change channel exclusions.
 The `counts` counters are independent: a flagged
 camera can also be missing a baseline or need scene assessment.
+**Changed** shows scene checks flagged against an available previous snapshot;
+signal-only or timestamp-only issues, unassessed scenes, and missing baselines
+are not confirmed scene changes. Its summary count uses the same definition.
+**Flagged** includes issues in any check category. **All** includes every
+completed analysis, including unflagged and unassessed results, ordered by shop,
+region, and channel before pagination rather than placing all flagged cameras
+first. Category filters and search further narrow the selected view.
 The **Failed captures** button displays the same batch's capture log on the
 comparison board, initially filtered to failed attempts and their recorded reasons.
 Search applies to shop code, camera name, or channel in either view. Capture

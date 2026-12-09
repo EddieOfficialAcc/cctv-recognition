@@ -22,6 +22,80 @@ from app.snapshot_batches import BatchReport
 from tests.sqlserver_support import SqlServerArchiveTestCase
 
 
+class ComparisonFilterTest(unittest.TestCase):
+    def setUp(self):
+        now = datetime.now(timezone.utc)
+        batch = BatchReport(id=uuid4(), started_at=now, status="completed", items=[])
+        rows = []
+        for shop, flagged, unassessed, baseline in (
+            ("001", None, None, True),
+            ("002", "signal", None, True),
+            ("003", "timestamp", None, True),
+            ("004", "scene", None, True),
+            ("005", None, "scene", True),
+            ("006", None, None, False),
+            ("007", "scene", None, False),
+        ):
+            item_id = uuid4()
+            record = RecognitionRecord(
+                id=item_id, shop_code=shop, camera_name="Entrance", region="Hong Kong",
+                filename="image.jpeg", uploaded_at=now, captured_at=now, width=100, height=100,
+                outcome="flagged" if flagged else "needs_review", analyzer_version="vision-llm-v2",
+                checks=[RecognitionCheck(
+                    category=category,
+                    status="flagged" if category == flagged else "not_assessed" if category == unassessed else "pass",
+                    explanation="",
+                ) for category in ("signal", "scene", "timestamp")],
+            )
+            analysis = AnalysisInput(id=item_id, shop_code=shop, region="Hong Kong", channel=1,
+                                     captured_at=now, path="image.jpeg", digest="digest")
+            rows.append({"status": "completed", "input": analysis.model_dump_json(),
+                         "result": record.model_dump_json(),
+                         "previous_captured_at": now.isoformat() if baseline else None,
+                         "has_previous": int(baseline)})
+        queue = MagicMock()
+        queue.connection.return_value.__enter__.return_value.execute.return_value.fetchall.return_value = rows[::-1]
+        for target, value in (
+            ("app.comparison_board.RecorderSettings", SimpleNamespace(snapshot_dir=Path("."))),
+            ("app.comparison_board._reports", [batch]),
+            ("app.comparison_board.AnalysisQueue", queue),
+        ):
+            mock = patch(target, return_value=value)
+            mock.start()
+            self.addCleanup(mock.stop)
+        api = FastAPI()
+        api.include_router(comparison_router)
+        api.dependency_overrides[require_user] = lambda: "operator"
+        self.client = TestClient(api)
+        self.addCleanup(self.client.close)
+
+    def get(self, view, **params):
+        response = self.client.get("/api/comparison-board", params={"filter": view, **params})
+        self.assertEqual(response.status_code, 200, response.text)
+        return response.json()
+
+    def test_changed_only_contains_assessed_scene_changes_with_a_baseline(self):
+        changed = self.get("changed")
+        self.assertEqual([item["shop_code"] for item in changed["items"]], ["004"])
+        self.assertEqual(changed["total"], 1)
+        self.assertEqual(changed["counts"]["changed"], changed["total"])
+        self.assertEqual(self.get("changed", checks="signal:flagged")["total"], 0)
+
+    def test_all_is_shop_ordered_before_pagination_and_includes_unflagged_results(self):
+        pages = [self.get("all", page=page, page_size=2) for page in range(1, 5)]
+        items = [item for page in pages for item in page["items"]]
+        self.assertEqual([item["shop_code"] for item in items], [f"{i:03}" for i in range(1, 8)])
+        self.assertEqual(items[0]["outcome"], "needs_review")
+        self.assertTrue(all(page["total"] == 7 for page in pages))
+
+    def test_flagged_remains_all_issue_categories_and_counts_are_batch_wide(self):
+        flagged = self.get("flagged")
+        self.assertEqual([item["shop_code"] for item in flagged["items"]], ["002", "003", "004", "007"])
+        self.assertEqual(flagged["counts"]["flagged"], 4)
+        self.assertEqual(flagged["counts"], self.get("all")["counts"])
+        self.assertEqual(flagged["counts"], self.get("changed")["counts"])
+
+
 class ComparisonShopSearchTest(unittest.TestCase):
     def test_shop_name_search_applies_before_pagination_and_keeps_regions_separate(self):
         now = datetime.now(timezone.utc)

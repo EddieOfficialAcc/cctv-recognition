@@ -212,6 +212,7 @@ export interface ComparisonBoardCounts {
   total: number
   analyzed: number
   flagged: number
+  changed: number
   not_assessed: number
   no_baseline: number
   analyzing: number
@@ -261,7 +262,7 @@ export interface ComparisonBoard {
 export function isComparisonBoard(value: unknown): value is ComparisonBoard {
   if (!isObject(value) || !isObject(value.counts) || !Array.isArray(value.items)) return false
   const counts = value.counts
-  const countKeys = ['total', 'analyzed', 'flagged', 'not_assessed', 'no_baseline', 'analyzing', 'queued', 'analysis_failed', 'stopped']
+  const countKeys = ['total', 'analyzed', 'flagged', 'changed', 'not_assessed', 'no_baseline', 'analyzing', 'queued', 'analysis_failed', 'stopped']
   if (!countKeys.every(key => typeof counts[key] === 'number')) return false
   if (!['total', 'page', 'page_size'].every(key => typeof value[key] === 'number') || !isDate(value.generated_at)) return false
   if (value.batch !== null) {

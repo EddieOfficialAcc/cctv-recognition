@@ -61,17 +61,20 @@ export function ComparisonCard({ item, shop, onOpen }: {
   const days = item.has_previous && item.previous_captured_at && item.captured_at
     ? Math.max(0, Math.round((Date.parse(item.captured_at) - Date.parse(item.previous_captured_at)) / 86400000)) : null
   const flagged = item.checks.filter(check => check.status === 'flagged')
+  const notAssessed = item.checks.some(check => check.status === 'not_assessed')
+  const statusKey = flagged.length ? 'issuesFlagged' : !item.has_previous ? 'comparisonNoBaseline' :
+    notAssessed ? 'notAssessed' : 'comparisonNoIssues'
   const reasons = flagged.length ? flagged.map(check => {
     const translated = checkExplanation({ analyzer_version: item.analyzer_version, captured_at: item.captured_at },
       check, 'comparisonReasonUnavailable')
     return `${t(categoryKeys[check.category])} · ${translated}`
   }) : [t(!item.has_previous ? 'comparisonReasonNoBaseline' :
-    item.scene === 'not_assessed' ? 'comparisonReasonNotAssessed' : 'comparisonFilterChanged')]
+    notAssessed ? 'comparisonReasonNotAssessed' : 'comparisonReasonNoIssues')]
   return <article className="compare-card">
     <header className="compare-meta">
       <div><strong>{shop || item.shop_code}</strong><span>{item.shop_code} / {item.channel}</span></div>
       <span className={`badge ${item.outcome === 'flagged' ? 'flagged' : 'needs_review'}`}>
-        {t(item.outcome === 'flagged' ? 'issuesFlagged' : 'comparisonFilterChanged')}
+        {t(statusKey)}
       </span>
     </header>
     <p className="compare-camera-name" title={item.camera_name}>{item.camera_name.replace(/\s*\[[^\]]+\]\s*$/, '')}</p>
@@ -271,7 +274,7 @@ export function ComparisonBoard({ onOpenReports, onOpenRecord, initialCapture = 
             <div><span>{t(initialCapture ? 'comparisonSelected' : 'comparisonLatest')}</span><strong>{formatDate(board.batch.started_at, true)}</strong></div>
             <div><span>{t('comparisonFilterAll')}</span><strong>{board.counts.total}</strong></div>
             <div><span>{t('issuesFlagged')}</span><strong>{board.counts.flagged}</strong></div>
-            <div><span>{t('comparisonFilterChanged')}</span><strong>{board.counts.not_assessed + board.counts.no_baseline}</strong></div>
+            <div><span>{t('comparisonFilterChanged')}</span><strong>{board.counts.changed}</strong></div>
           </div>
           <ComparisonFilterBar showCaptureLog={showCaptureLog} failed={board.batch.failed}
             filter={filter} tags={tags} search={search}
