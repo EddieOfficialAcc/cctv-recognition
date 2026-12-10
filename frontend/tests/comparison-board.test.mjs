@@ -12,6 +12,27 @@ test('pagination merges without mutating or duplicating items', () => {
   assert.equal(first.length, 2)
 })
 
+test('support ticket submission includes the CSRF request header', async () => {
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom' })
+  const originalFetch = globalThis.fetch
+  try {
+    const { createSupportTicket } = await server.ssrLoadModule('/src/api.ts')
+    let request
+    globalThis.fetch = async (url, options) => {
+      request = { url, options }
+      return new Response(JSON.stringify({ created: true }), { headers: { 'Content-Type': 'application/json' } })
+    }
+    await createSupportTicket('record-id', {
+      name: 'CCTV無訊號', description: 'No signal', department: 'PRJ', related_departments: [],
+    })
+    assert.equal(request.url, '/api/support-tickets/record-id')
+    assert.equal(request.options.headers['X-Requested-With'], 'XMLHttpRequest')
+  } finally {
+    globalThis.fetch = originalFetch
+    await server.close()
+  }
+})
+
 test('ticket suggestions require an identifiable problem and dialog exposes editable fields', async () => {
   const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom' })
   const oldStorage = globalThis.localStorage

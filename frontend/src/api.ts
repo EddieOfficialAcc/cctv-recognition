@@ -257,7 +257,7 @@ export function createSupportTicket(id: string, ticket: {
 }) {
   return request(`/api/support-tickets/${encodeURIComponent(id)}`,
     (value): value is { created: true } => isObject(value) && value.created === true,
-    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(ticket) })
+    { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' }, body: JSON.stringify(ticket) })
 }
 
 export interface ComparisonBoard {
