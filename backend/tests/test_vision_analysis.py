@@ -13,6 +13,7 @@ from PIL import Image, ImageDraw
 
 from app.checking_rules import RuleValues, RulesStorageError
 from app.inspection import analyze_screenshot
+from app.timestamp_ocr import TimestampOCRReading
 from app.vision_analysis import AnalysisError, RetryableAnalysisError, TimestampEvidence, VisionResponse, VisionSettings, _request, _retry_after, _timestamp_check, analyze
 from app.vision_config import VisionConnection
 
@@ -143,6 +144,74 @@ class VisionAnalysisTest(unittest.TestCase):
             messages.append(payload["messages"])
         self.assertEqual(messages[0], messages[1])
         self.assertEqual(len([part for part in messages[0][1]["content"] if part["type"] == "image_url"]), 4)
+
+    def test_ocr_pilot_uses_local_reading_and_retains_independent_dual_results(self):
+        reading = TimestampOCRReading("2026-12-10 14:35:01", 0.97, (10, 12, 300, 35))
+        captured = datetime.fromisoformat("2026-12-10T14:35:00+08:00")
+        payload = VisionResponse.model_validate(model_result())
+        with patch("app.vision_analysis.load_vision_settings", return_value=self.dual_settings()), patch(
+            "app.vision_analysis._request", return_value=payload,
+        ):
+            result = analyze(b"current", [], captured, None, previous_capture=b"previous",
+                             timestamp_ocr_enabled=True, timestamp_ocr_reading=reading)
+        self.assertEqual(result.checks[1].status, "pass")
+        details = json.loads(result.checks[1].explanation)
+        self.assertEqual((details["source"], details["reading"], details["difference_seconds"]),
+                         ("ocr", reading.reading, 1))
+        self.assertEqual(details["ocr_bbox"], [10, 12, 300, 35])
+        self.assertEqual(details["ocr_confidence"], 0.97)
+        self.assertNotIn("model_comparison", details)
+        self.assertEqual(json.loads(result.verification.reviews[0].checks[1].explanation)["reading"],
+                         payload.timestamp.reading)
+
+    def test_ocr_pilot_uses_vision_fallback_and_flags_unreadable_timestamps(self):
+        for state, expected_status in (("readable", "pass"), ("unreadable", "flagged")):
+            response = model_result()
+            if state == "unreadable":
+                response["timestamp"] = {"state": state, "reading": None, "comparison": "not_assessed"}
+            with self.subTest(state=state), patch(
+                "app.vision_analysis._request", return_value=VisionResponse.model_validate(response),
+            ):
+                result = analyze(b"current", [], None, None, timestamp_ocr_enabled=True)
+            self.assertEqual(result.checks[1].status, expected_status)
+            self.assertEqual(json.loads(result.checks[1].explanation)["source"], "vision")
+
+    def test_ocr_pilot_flags_dual_fallback_disagreement(self):
+        primary = model_result()
+        secondary = deepcopy(primary)
+        secondary["timestamp"]["reading"] = "2026-11-24 10:30:01"
+
+        def request(settings, content, rules):
+            return VisionResponse.model_validate(primary if settings.deployment == "primary-model" else secondary)
+
+        with patch("app.vision_analysis.load_vision_settings", return_value=self.dual_settings()), patch(
+            "app.vision_analysis._request", side_effect=request,
+        ):
+            result = analyze(b"current", [], None, None, timestamp_ocr_enabled=True)
+        self.assertEqual(result.checks[1].status, "flagged")
+        self.assertEqual(json.loads(result.checks[1].explanation)["source"], "vision")
+        self.assertEqual(len(result.verification.reviews), 2)
+
+    def test_ocr_pilot_is_opt_in_and_runs_on_original_decoded_image(self):
+        buffer = BytesIO()
+        Image.new("RGB", (640, 360), "black").save(buffer, "PNG")
+        reading = TimestampOCRReading("2026-12-10 14:35:01", 0.95, (10, 10, 100, 25))
+        with patch.dict(os.environ, {"TIMESTAMP_OCR_ENABLED": "true"}), patch(
+            "app.inspection.recognize_timestamp", return_value=reading,
+        ) as ocr, patch("app.vision_analysis._request", return_value=VisionResponse.model_validate(model_result())):
+            result = analyze_screenshot(buffer.getvalue())
+        self.assertEqual(ocr.call_args.args[0].size, (640, 360))
+        self.assertEqual(json.loads(result.checks[1].explanation)["source"], "ocr")
+
+    def test_ocr_execution_error_fails_explicitly_without_using_the_model(self):
+        buffer = BytesIO()
+        Image.new("RGB", (640, 360), "black").save(buffer, "PNG")
+        with patch.dict(os.environ, {"TIMESTAMP_OCR_ENABLED": "true"}), patch(
+            "app.inspection.recognize_timestamp", side_effect=RuntimeError("broken model"),
+        ), patch("app.vision_analysis._request") as model:
+            with self.assertRaisesRegex(AnalysisError, "Timestamp OCR is unavailable"):
+                analyze_screenshot(buffer.getvalue())
+        model.assert_not_called()
 
     def test_configured_rules_change_the_real_prompt_and_timestamp_decision(self):
         values = {**RuleValues().model_dump(), "timestamp_drift_seconds": 600,

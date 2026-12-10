@@ -68,6 +68,10 @@ export function useLanguageState() {
   function checkExplanation(record: Pick<RecognitionRecord, 'analyzer_version' | 'captured_at'>, check: RecognitionCheck,
     fallback?: MessageKey) {
     const untranslated = () => fallback ? t(fallback) : check.explanation
+    if (check.category === 'timestamp') {
+      const details = parseTimestampDetails(check.explanation)
+      if (details?.source) return t(details.reason === 'readable' ? 'timestampReasonReadable' : 'timestampOcrFailed')
+    }
     if (['vision-llm-dual-v1', 'vision-llm-daily-dual-v1'].includes(record.analyzer_version)) {
       try {
         const value: unknown = JSON.parse(check.explanation)

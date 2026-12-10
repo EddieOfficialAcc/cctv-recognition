@@ -374,8 +374,8 @@ manual correction. Rate limits pause the queue. Use **Stop** to pause a report;
 in-flight requests finish. Retrying may incur charges, and persistent rejections
 may never succeed.
 Repeated clicks cannot reset a queued or in-progress job or create duplicate
-work. Signal, timestamp and camera movement checks are
-AI-only; there is no local OCR or pixel-analysis fallback.
+work. Signal and camera movement checks are AI-only. Timestamp checks also
+support the optional local OCR pilot described below.
 
 For a running batch, **Inspection center** can stop capture separately for each
 brand. All captures and downloads already in flight finish; unstarted channels for that
@@ -624,10 +624,11 @@ Unchecking dual-model verification immediately hides the second connection.
 Save to apply single-model mode. The previously saved second connection and key
 are retained for reuse; hidden, unsaved edits are not applied when dual mode is off.
 
-Each of the three checks passes or is confirmed flagged only when both
-server-validated statuses agree. Timestamp verification additionally requires
-exactly matching normalized date/time readings, not merely two times within the
-drift allowance. Any disagreement or insufficient evidence is **Not assessed**
+With the timestamp OCR pilot disabled, each of the three checks passes or is
+confirmed flagged only when both server-validated statuses agree. Timestamp
+verification additionally requires exactly matching normalized date/time
+readings, not merely two times within the drift allowance. Any disagreement or
+insufficient evidence is **Not assessed**
 and requires manual review; an individual model's warning is preserved in the
 record's **Independent model findings** even if it is not confirmed by the other
 model. Agreement is per check category, not proof that both identified the same
@@ -636,6 +637,10 @@ API failures, rejections and invalid responses use the queue's five-retry,
 backoff policy; neither model alone can supply a dual-verified result.
 Other permanent review failures are explicitly shown with all aggregate checks
 **Not assessed** and any successful model findings retained for manual review.
+With the OCR pilot enabled, signal and scene still use intersection verification;
+the aggregate timestamp instead uses the local OCR result when available, or
+the two-model intersection as its fallback. Independent model findings remain
+available and are not represented as OCR readings.
 
 The settings and both keys entered in the UI are stored without application-level
 encryption in SQL Server's `dbo.vision_config`. Restrict access to that table,
@@ -890,8 +895,9 @@ threshold. The preferred timestamp corner only sets the search order; a clear
 timestamp in another corner is equally acceptable. A valid readable timestamp
 passes regardless of its difference from the actual capture time. The signed
 difference and reference threshold remain visible for context but do not affect
-the result. Missing, unreadable or uncertain timestamps still require review,
-and viewpoint comparison cannot pass without the appropriate reference.
+the result. Missing, unreadable or uncertain timestamps still require review
+when the OCR pilot is disabled. Viewpoint comparison cannot pass without the
+appropriate reference.
 Automated checks use a previous snapshot; without it, the scene check is
 not assessed. Previously saved burst frames remain reviewable in the record drawer.
 
@@ -910,7 +916,7 @@ The comparison image is selected once and retained across retries.
 
 ### Timestamp verification
 
-The vision model checks the preferred corner selected in **Checking rules**
+By default, the vision model checks the preferred corner selected in **Checking rules**
 (upper-right by default) in the current screenshot first. If no camera timestamp
 overlay is found there, it also checks the other corners, including the upper-left
 used by some Hikvision cameras. The preferred corner changes search order only:
@@ -919,15 +925,40 @@ top and bottom quarter-image crops from the current screenshot to help read smal
 overlays without cutting off dates or times at a corner boundary. Detail images
 are resized up to three times their original width, capped at 2048 pixels wide;
 they are labeled for timestamp reading only, not as additional captures or scene
-comparison evidence. The original evidence is retained. Conflicting or uncertain
-overlays are not assessed; enlargement cannot recover missing digits or guarantee
-a readable result. No separate OCR library is used. In the same call, the LLM receives
+comparison evidence. The original evidence is retained. The model does not assess
+conflicting or uncertain overlays; enlargement cannot recover missing digits or
+guarantee a readable result. In the same call, the LLM receives
 the actual snapshot capture time normalized to Hong Kong time (UTC+8) and the
 reference drift threshold. It compares the full visible date and time against
 this reference for informational context. Timestamp assessment is based on
 whether a valid overlay is clearly readable, not on the clock difference.
 Capture metadata must never be
 used to guess unreadable digits. Upload time is never substituted.
+
+To try local timestamp OCR, install the backend requirements, set
+`TIMESTAMP_OCR_ENABLED=true` in the backend process environment (or the Docker
+backend environment file), and restart the backend. The default is `false`.
+This opt-in applies to new analyses only; existing records are unchanged.
+RapidOCR uses its packaged PP-OCRv6 Chinese/English models locally without
+runtime model downloads. It searches both full-width edge regions and detects
+text boxes, including adjacent date and time boxes. Supported readings include
+year-first numeric dates, Chinese dates such as `2026年12月10日 14時35分01秒`,
+and English month names such as `Dec 10, 2026 02:35:01 PM`. Numeric day-first
+and month-first dates are accepted only when their order is unambiguous.
+
+The pilot accepts a complete, valid reading only when the OCR line confidence
+is at least 0.8 and accepted readings do not conflict. The threshold is
+provisional, not a calibrated probability. Its aggregate timestamp check
+records the normalized reading, engine, line confidence and image-coordinate
+bounding box. The record drawer shows the source and confidence. If OCR cannot
+produce a reading, the existing vision result is the fallback; if that also
+cannot produce a valid reading, the timestamp check is **Flagged**, not a
+fabricated success. OCR initialization or execution errors fail the analysis
+explicitly. The vision request still runs for the other checks and preserves
+independent model findings. The OCR engine is serialized per backend process
+and limited to two inference threads; enabling it increases CPU use and latency.
+This is a single-image pilot, not multi-frame voting, and its accuracy has not
+been established on representative cameras.
 
 The backend independently validates the normalized `YYYY-MM-DD HH:MM:SS`
 reading and calculates its difference from the actual capture time when available.
@@ -938,8 +969,8 @@ without an LLM comparison remain readable and are not reanalyzed.
 The default reference drift threshold is
 180 seconds, initially configurable with `VISION_DRIFT_SECONDS` and editable in
 **Checking rules**. It is shown for context only. Missing, unsupported or
-unreadable timestamps are **Not assessed**. The
-model's reading can be wrong and requires manual verification. A still image
+unreadable timestamps are **Not assessed** when the pilot is disabled. Either
+method can misread digits; OCR confidence does not guarantee accuracy. A still image
 cannot establish that the camera clock is advancing. Existing records retain
 their original results and do not have the new evidence details.
 

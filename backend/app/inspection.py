@@ -1,13 +1,16 @@
 from dataclasses import dataclass
 from datetime import datetime
 from io import BytesIO
+import logging
 import warnings
 
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 from app.recognition_models import RecognitionCheck, VerificationEvidence
-from app.vision_analysis import analyze
+from app.timestamp_ocr import TimestampOCRSettings, recognize_timestamp
+from app.vision_analysis import AnalysisError, analyze
 
+logger = logging.getLogger(__name__)
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 MAX_IMAGE_PIXELS = 20_000_000
 ANALYZER_VERSION = "vision-llm-v2"
@@ -76,9 +79,24 @@ def analyze_screenshot(
 ) -> ScreenshotAnalysis:
     image = _decode_screenshot(content)
     evidence = content if daily else _jpeg(image)
+    ocr_enabled = TimestampOCRSettings().enabled
+    ocr_reading = None
+    if ocr_enabled:
+        try:
+            from rapidocr.inference_engine.onnxruntime.main import ONNXRuntimeError
+        except ImportError as error:
+            logger.error("Timestamp OCR dependencies are unavailable (%s).", type(error).__name__)
+            raise AnalysisError("Timestamp OCR is unavailable; check the backend logs.") from error
+
+        try:
+            ocr_reading = recognize_timestamp(image)
+        except (OSError, RuntimeError, ValueError, ONNXRuntimeError) as error:
+            logger.error("Timestamp OCR failed (%s).", type(error).__name__)
+            raise AnalysisError("Timestamp OCR is unavailable; check the backend logs.") from error
     result = analyze(
         evidence, [], captured_at, None, previous_capture=previous_capture, daily=daily,
         timestamp_details=_timestamp_details(image),
+        timestamp_ocr_enabled=ocr_enabled, timestamp_ocr_reading=ocr_reading,
     )
     version = "vision-llm-daily-v1" if daily else ANALYZER_VERSION
     if result.verification is not None:

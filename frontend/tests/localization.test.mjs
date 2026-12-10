@@ -39,6 +39,11 @@ test('timestamp details preserve signed differences and reject invalid stored da
   assert.deepEqual(parseTimestampDetails(JSON.stringify(compared)), compared)
   const readable = { ...details, reason: 'readable' }
   assert.deepEqual(parseTimestampDetails(JSON.stringify(readable)), readable)
+  const ocr = { ...readable, source: 'ocr', ocr_engine: 'rapidocr-3.10.1-ppocrv6', ocr_confidence: 0.97,
+    ocr_bbox: [10, 20, 200, 40] }
+  assert.deepEqual(parseTimestampDetails(JSON.stringify(ocr)), ocr)
+  assert.equal(parseTimestampDetails(JSON.stringify({ ...ocr, ocr_confidence: 1.1 })), null)
+  assert.equal(parseTimestampDetails(JSON.stringify({ ...ocr, ocr_bbox: [1, 2] })), null)
   assert.equal(parseTimestampDetails(JSON.stringify({ ...details, model_comparison: 'unknown' })), null)
   assert.equal(parseTimestampDetails(JSON.stringify({ ...details, model_comparison: null })), null)
   assert.equal(parseTimestampDetails('Camera timestamp differs from the supplied capture time by approximately 300 seconds.'), null)

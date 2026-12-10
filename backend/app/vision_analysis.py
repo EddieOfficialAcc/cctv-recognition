@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError, m
 
 from app.checking_rules import CheckingRuleDefaults, RuleValues, RulesStorageError, load_checking_rules
 from app.recognition_models import ModelReview, RecognitionCheck, VerificationEvidence
+from app.timestamp_ocr import TimestampOCRReading
 from app.vision_config import VisionConfigError, VisionConnection, vision_store
 
 logger = logging.getLogger(__name__)
@@ -306,10 +307,44 @@ def _intersection(reviews: list[ModelReview]) -> list[RecognitionCheck]:
     return checks
 
 
+def _apply_timestamp_ocr(
+    result: VisionAnalysisResult, reading: TimestampOCRReading | None,
+    captured_at: datetime | None, drift_seconds: int,
+) -> None:
+    if reading is not None:
+        check = _timestamp_check(
+            TimestampEvidence(state="readable", reading=reading.reading, comparison="not_assessed"),
+            captured_at, drift_seconds,
+        )
+        if check.status != "pass":
+            raise AnalysisError("Timestamp OCR returned an invalid reading.")
+        details = json.loads(check.explanation)
+        details.pop("model_comparison")
+        details.update(source="ocr", ocr_engine="rapidocr-3.10.1-ppocrv6", ocr_confidence=reading.confidence,
+                       ocr_bbox=list(reading.bbox))
+    else:
+        check = next(check for check in result.checks if check.category == "timestamp")
+        if result.verification is not None:
+            if check.status == "pass":
+                check = next(check for check in result.verification.reviews[0].checks if check.category == "timestamp")
+            else:
+                check = _timestamp_check(
+                    TimestampEvidence(state="unreadable", reading=None, comparison="not_assessed"),
+                    captured_at, drift_seconds,
+                )
+        details = json.loads(check.explanation)
+        details["source"] = "vision"
+        if check.status != "pass":
+            check = check.model_copy(update={"status": "flagged"})
+    check = check.model_copy(update={"explanation": json.dumps(details, ensure_ascii=False, separators=(",", ":"))})
+    result.checks = [check if item.category == "timestamp" else item for item in result.checks]
+
+
 def analyze(
     image: bytes, frames: list[bytes], captured_at: datetime | None,
     burst_duration_seconds: float | None, *, previous_capture: bytes | None = None, daily: bool = False,
     timestamp_details: tuple[bytes, bytes] | None = None,
+    timestamp_ocr_enabled: bool = False, timestamp_ocr_reading: TimestampOCRReading | None = None,
 ) -> VisionAnalysisResult:
     try:
         settings = load_vision_settings()
@@ -377,6 +412,10 @@ def analyze(
                     max(error.retry_after or 0 for error in retry_errors),
                     any(error.rate_limited for error in retry_errors),
                 )
-        return VisionAnalysisResult(_intersection(reviews), VerificationEvidence(reviews=reviews))
-    review = _review("primary", settings, content, rules, captured_at, previous_capture is not None, daily)
-    return VisionAnalysisResult(review.checks)
+        result = VisionAnalysisResult(_intersection(reviews), VerificationEvidence(reviews=reviews))
+    else:
+        review = _review("primary", settings, content, rules, captured_at, previous_capture is not None, daily)
+        result = VisionAnalysisResult(review.checks)
+    if timestamp_ocr_enabled:
+        _apply_timestamp_ocr(result, timestamp_ocr_reading, captured_at, rules.timestamp_drift_seconds)
+    return result

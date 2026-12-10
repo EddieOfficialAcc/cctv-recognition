@@ -34,16 +34,21 @@ function TimestampResult({ explanation, capturedAt }: { explanation: string; cap
   const { t, formatDate } = useLocale()
   const details = parseTimestampDetails(explanation)
   return details ? <>
-    <p>{t(timestampReasons[details.reason])}</p>
+    <p>{t(details.source && details.reason !== 'readable' ? 'timestampOcrFailed' : timestampReasons[details.reason])}</p>
     <dl className="timestamp-details">
-      <div><dt>{t('timestampOverlay')}</dt><dd>{t(timestampStates[details.state])}</dd></div>
+      <div><dt>{t('timestampOverlay')}</dt><dd>{t(details.source && details.reason !== 'readable'
+        ? 'timestampOcrFailed' : timestampStates[details.state])}</dd></div>
       <div><dt>{t('timestampReading')}</dt><dd>{details.reading ?? t('notProvided')}</dd></div>
+      {details.source && <div><dt>{t('timestampSource')}</dt>
+        <dd>{t(details.source === 'ocr' ? 'timestampSourceOcr' : 'timestampSourceVision')}</dd></div>}
+      {details.ocr_confidence !== undefined && <div><dt>{t('timestampOcrConfidence')}</dt>
+        <dd>{(details.ocr_confidence * 100).toFixed(1)}%</dd></div>}
       <div><dt>{t('timestampReference')}</dt><dd>{formatDate(capturedAt, true)}</dd></div>
       <div><dt>{t('timestampDifference')}</dt><dd>{details.difference_seconds === null
         ? t('notProvided')
         : t('timestampDifferenceValue', { seconds: `${details.difference_seconds >= 0 ? '+' : ''}${details.difference_seconds}` })}</dd></div>
       <div><dt>{t('timestampThreshold')}</dt><dd>{t('timestampSeconds', { seconds: details.threshold_seconds })}</dd></div>
-      {details.model_comparison && <div><dt>{t('timestampModelComparison')}</dt>
+      {details.model_comparison && !(details.source && details.model_comparison === 'not_assessed') && <div><dt>{t('timestampModelComparison')}</dt>
         <dd>{t(timestampComparisons[details.model_comparison])}</dd></div>}
     </dl>
   </> : <p>{t('timestampDetailsUnavailable')}</p>
@@ -142,7 +147,8 @@ export function RecordDrawer({ record, shopDetails, onClose }: {
       <div className="section-heading"><h3>{t('recognitionResults')}</h3><span className="muted small">{t('coreChecks')}</span></div>
       <div className="check-list">{record.checks.map(check => {
         const isTimestampV2 = check.category === 'timestamp' &&
-          ['vision-llm-v2', 'vision-llm-burst-v2', 'vision-llm-daily-v1'].includes(record.analyzer_version)
+          (['vision-llm-v2', 'vision-llm-burst-v2', 'vision-llm-daily-v1'].includes(record.analyzer_version) ||
+            !!parseTimestampDetails(check.explanation)?.source)
         return <section className="check-card" key={check.category}>
           <div className="check-card-heading"><Icon name={checkIcons[check.category]} size={18} />
             <h4>{t(categoryTitleKeys[check.category])}</h4>
