@@ -196,7 +196,11 @@ changing configuration. The token must not be committed.
 
 On the comparison board, choose **Create support ticket** on a flagged result. Review
 the suggested issue and editable description, choose a responsible department and any
-related departments, then submit. The current inspection snapshot is attached. Only
+related departments, then submit. The previous and latest inspection snapshots are
+attached as separate files labeled `previous` and `latest`, using the same previous
+snapshot shown on the comparison board. If no previous snapshot exists, only the
+latest snapshot is attached. Successful HTTP responses are accepted without
+requiring a specific JSON object; explicit API failures still surface as errors. Only
 an explicit submission creates a ticket; results are not sent automatically. If a
 submission cannot be confirmed, check the support platform before retrying, since the
 remote system may already have created it.

@@ -65,7 +65,7 @@ export function SupportTicketDialog({ item, onClose }: { item: ComparisonBoardIt
   return <Dialog title={t('ticketTitle')} subtitle={`${item.shop_code} / CH${item.channel}`}
     onClose={onClose} busy={busy}>
     <form className="dialog-body ticket-form" id="dialog-description" onSubmit={event => void submit(event)}>
-      <p className="field-hint">{t('ticketHint')}</p>
+      <p className="field-hint">{t(item.has_previous ? 'ticketPairHint' : 'ticketHint')}</p>
       <label>{t('ticketProblem')}<select required value={name} disabled={busy || created}
         onChange={event => setName(event.target.value as SupportTicketName | '')}>
         <option value="">{t('ticketSelect')}</option>

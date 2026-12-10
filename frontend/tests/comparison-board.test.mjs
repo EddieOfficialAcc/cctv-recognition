@@ -53,6 +53,9 @@ test('ticket suggestions require an identifiable problem and dialog exposes edit
     assert.match(html, /value="CCTV畫面黑屏" selected=""/)
     assert.match(html, /value="PRJ" selected=""/)
     assert.match(html, /Related departments \(optional\)/)
+    assert.ok(html.includes('The current snapshot will be attached.'))
+    const pair = render({ ...item, has_previous: true })
+    assert.ok(pair.includes('Both the previous and latest snapshots will be attached.'))
     for (const [reason, expected] of [
       ['畫面閃爍', 'CCTV畫面閃爍'], ['no signal', 'CCTV無訊號'], ['scene changed', ''],
       ['no signal and black screen', ''], ['No evidence of flickering', ''],

@@ -13,6 +13,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from app import recognition_repository
 from app.auth import require_user
 from app.recognition import database_errors
+from app.recorder import RecorderSettings
+from app.snapshot_analysis import AnalysisQueue
 
 logger = logging.getLogger(__name__)
 
@@ -75,6 +77,11 @@ def create_support_ticket(record_id: UUID, ticket: SupportTicketRequest) -> dict
     evidence = recognition_repository.get_evidence(record_id)
     if not evidence:
         raise HTTPException(404, "Recognition evidence not found.")
+    previous = AnalysisQueue(RecorderSettings().snapshot_dir).comparison(record_id)
+    attachments = []
+    if previous is not None:
+        attachments.append(("previous", previous[1]))
+    attachments.append(("latest", evidence))
 
     data = {
         "type": "apply", "name": ticket.name, "qty": 1, "shopCode": record.shop_code,
@@ -82,13 +89,17 @@ def create_support_ticket(record_id: UUID, ticket: SupportTicketRequest) -> dict
         "related_departments": ticket.related_departments,
     }
     boundary = uuid4().hex
-    body = (
+    parts = [(
         f'--{boundary}\r\nContent-Disposition: form-data; name="data"\r\n'
         'Content-Type: application/json; charset=utf-8\r\n\r\n'
-    ).encode() + json.dumps(data, ensure_ascii=False).encode("utf-8") + (
-        f'\r\n--{boundary}\r\nContent-Disposition: form-data; name="files.attachments"; '
-        f'filename="inspection-{record_id}.jpg"\r\nContent-Type: image/jpeg\r\n\r\n'
-    ).encode() + evidence + f"\r\n--{boundary}--\r\n".encode()
+    ).encode() + json.dumps(data, ensure_ascii=False).encode("utf-8") + b"\r\n"]
+    for role, image in attachments:
+        parts.append((
+            f'--{boundary}\r\nContent-Disposition: form-data; name="files.attachments"; '
+            f'filename="inspection-{record_id}-{role}.jpg"\r\nContent-Type: image/jpeg\r\n\r\n'
+        ).encode() + image + b"\r\n")
+    parts.append(f"--{boundary}--\r\n".encode())
+    body = b"".join(parts)
     request = Request(settings.url, data=body, method="POST", headers={
         "Authorization": f"Bearer {token}", "Content-Type": f"multipart/form-data; boundary={boundary}",
     })
@@ -97,9 +108,20 @@ def create_support_ticket(record_id: UUID, ticket: SupportTicketRequest) -> dict
             response_body = response.read(1024 * 1024 + 1)
             if len(response_body) > 1024 * 1024:
                 raise ValueError("Response too large")
-            result = json.loads(response_body)
-            if not isinstance(result, dict) or result.get("error") or result.get("success") is False:
-                raise ValueError("Unexpected response")
+            # The platform confirms creation via HTTP success, not a fixed JSON response shape.
+            if response_body.strip():
+                if response.headers.get_content_type() == "text/html":
+                    raise ValueError("Unexpected HTML response")
+                try:
+                    result = json.loads(response_body)
+                except json.JSONDecodeError:
+                    if response.headers.get_content_type() == "application/json":
+                        raise
+                else:
+                    if result is False or (isinstance(result, dict) and (
+                        result.get("error") or result.get("success") is False
+                    )):
+                        raise ValueError("Ticket platform reported failure")
     except (HTTPError, URLError, TimeoutError, OSError, ValueError) as error:
         logger.warning("Support ticket request failed or was unconfirmed (%s).", type(error).__name__)
         raise HTTPException(502, "Support ticket submission could not be confirmed.") from None
