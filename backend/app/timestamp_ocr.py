@@ -14,7 +14,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class TimestampOCRSettings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="TIMESTAMP_OCR_", extra="ignore")
 
-    enabled: bool = False
+    enabled: bool = True
 
 
 @dataclass(frozen=True)

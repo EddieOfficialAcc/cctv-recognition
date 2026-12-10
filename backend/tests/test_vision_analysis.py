@@ -32,6 +32,7 @@ def model_result(comparison="within"):
     "VISION_ENDPOINT": "https://example.test/openai/v1",
     "VISION_DEPLOYMENT": "test-deployment",
     "VISION_DRIFT_SECONDS": "180",
+    "TIMESTAMP_OCR_ENABLED": "false",
     "SNAPSHOT_ANALYSIS_WORKER_ENABLED": "false",
 })
 class VisionAnalysisTest(unittest.TestCase):

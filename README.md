@@ -935,10 +935,10 @@ whether a valid overlay is clearly readable, not on the clock difference.
 Capture metadata must never be
 used to guess unreadable digits. Upload time is never substituted.
 
-To try local timestamp OCR, install the backend requirements, set
-`TIMESTAMP_OCR_ENABLED=true` in the backend process environment (or the Docker
-backend environment file), and restart the backend. The default is `false`.
-This opt-in applies to new analyses only; existing records are unchanged.
+Local timestamp OCR is enabled by default. Set `TIMESTAMP_OCR_ENABLED=false`
+in the backend process environment (or Docker backend environment file) to
+disable it, then restart the backend. This setting applies to new analyses only;
+existing records are unchanged.
 RapidOCR uses its packaged PP-OCRv6 Chinese/English models locally without
 runtime model downloads. It searches both full-width edge regions and detects
 text boxes, including adjacent date and time boxes. Supported readings include
@@ -956,7 +956,7 @@ cannot produce a valid reading, the timestamp check is **Flagged**, not a
 fabricated success. OCR initialization or execution errors fail the analysis
 explicitly. The vision request still runs for the other checks and preserves
 independent model findings. The OCR engine is serialized per backend process
-and limited to two inference threads; enabling it increases CPU use and latency.
+and limited to two inference threads; it increases CPU use and latency.
 This is a single-image pilot, not multi-frame voting, and its accuracy has not
 been established on representative cameras.
 

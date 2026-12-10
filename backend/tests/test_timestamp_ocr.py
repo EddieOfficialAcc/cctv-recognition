@@ -1,14 +1,21 @@
 import unittest
+import os
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import numpy as np
 from PIL import Image
 
-from app.timestamp_ocr import parse_timestamp, recognize_timestamp
+from app.timestamp_ocr import TimestampOCRSettings, parse_timestamp, recognize_timestamp
 
 
 class TimestampOCRTest(unittest.TestCase):
+    def test_ocr_is_enabled_by_default_and_can_be_explicitly_disabled(self):
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertTrue(TimestampOCRSettings().enabled)
+        with patch.dict(os.environ, {"TIMESTAMP_OCR_ENABLED": "false"}, clear=True):
+            self.assertFalse(TimestampOCRSettings().enabled)
+
     def test_parses_chinese_and_english_dates_without_using_capture_time(self):
         examples = {
             "2026-12-10 14:35:01": "2026-12-10 14:35:01",

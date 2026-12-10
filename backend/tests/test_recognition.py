@@ -44,6 +44,7 @@ def checks(signal="flagged"):
     ]
 
 
+@patch.dict(os.environ, {"TIMESTAMP_OCR_ENABLED": "false"})
 class ScreenshotTest(unittest.TestCase):
     def test_screenshot_is_converted_and_sent_once(self) -> None:
         with patch("app.inspection.analyze", return_value=VisionAnalysisResult(checks())) as analyze:
