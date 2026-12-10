@@ -53,7 +53,7 @@ stop, recreate, prune or `down -v` it, and never touch its volumes.
 - **Delivery** — Docker Compose; CI (`.github/workflows/ci.yml`) only tests and
   builds images, it never deploys. Deployment is manual over SSH.
 
-Deployment to PRD
+## Deployment to PRD
 ssh adminctd@192.168.101.250
 cd ~/cctv-recognition
 git pull
@@ -62,3 +62,8 @@ docker compose -p cctv-recognition -f compose.yaml -f compose.server.yaml \
   up -d --build --wait
 docker compose -p cctv-recognition -f compose.yaml -f compose.server.yaml ps
 curl -fsSk https://192.168.101.250/api/health/database
+
+## Performance
+You should pay attention to the performance issue. Especially, when it comes to
+database queries and image processing, as these are the most resource-intensive
+operations in the system.
