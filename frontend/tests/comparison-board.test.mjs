@@ -12,6 +12,40 @@ test('pagination merges without mutating or duplicating items', () => {
   assert.equal(first.length, 2)
 })
 
+test('ticket suggestions require an identifiable problem and dialog exposes editable fields', async () => {
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom' })
+  const oldStorage = globalThis.localStorage
+  try {
+    const { SupportTicketDialog } = await server.ssrLoadModule('/src/components/SupportTicketDialog.tsx')
+    const { LocaleContext, useLanguageState } = await server.ssrLoadModule('/src/localization.ts')
+    globalThis.localStorage = { getItem: () => 'en' }
+    function Provider({ children }) {
+      return React.createElement(LocaleContext.Provider, { value: useLanguageState() }, children)
+    }
+    const item = { id: 'id', shop_code: '002', channel: 4, camera_name: 'Entrance', captured_at: null,
+      analyzer_version: 'other', checks: [{ category: 'signal', status: 'flagged', explanation: 'black screen' }] }
+    const render = value => renderToStaticMarkup(React.createElement(Provider, null,
+      React.createElement(SupportTicketDialog, { item: value, onClose() {} })))
+    const html = render(item)
+    assert.match(html, /002 \/ CH04/)
+    assert.match(html, /black screen/)
+    assert.match(html, /value="CCTV畫面黑屏" selected=""/)
+    assert.match(html, /value="PRJ" selected=""/)
+    assert.match(html, /Related departments \(optional\)/)
+    for (const [reason, expected] of [
+      ['畫面閃爍', 'CCTV畫面閃爍'], ['no signal', 'CCTV無訊號'], ['scene changed', ''],
+      ['no signal and black screen', ''], ['No evidence of flickering', ''],
+    ]) {
+      const result = render({ ...item, checks: [{ ...item.checks[0], explanation: reason }] })
+      assert.ok(result.includes(`value="${expected}" selected=""`), reason)
+    }
+  } finally {
+    if (oldStorage === undefined) delete globalThis.localStorage
+    else globalThis.localStorage = oldStorage
+    await server.close()
+  }
+})
+
 test('comparison capture log starts with failed results and localized guidance', async () => {
   const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom' })
   const oldStorage = globalThis.localStorage
@@ -137,12 +171,16 @@ test('cards, filters, and lightbox render localized accessible controls', async 
       assert.ok(card.includes(reason))
       assert.ok(card.includes(label))
       assert.doesNotMatch(card, /mini-check/)
+      const actionable = render(React.createElement(ComparisonCard, { item, onOpen() {}, onTicket() {} }))
+      assert.ok(actionable.includes({ en: 'Create support ticket', 'zh-Hant': '建立營運熱線', 'zh-Hans': '创建营运热线' }[language]))
       const noIssues = { en: 'No issues flagged', 'zh-Hant': '未發現異常', 'zh-Hans': '未发现异常' }[language]
       const unassessed = { en: 'Not assessed', 'zh-Hant': '尚未評估', 'zh-Hans': '尚未评估' }[language]
       const noBaseline = { en: 'No previous capture', 'zh-Hant': '無上次快照', 'zh-Hans': '无上次快照' }[language]
       const normal = { ...item, has_previous: true, outcome: 'needs_review',
         signal: 'pass', scene: 'pass', timestamp: 'pass',
         checks: item.checks.map(check => ({ ...check, status: 'pass', explanation: '' })) }
+      assert.ok(!render(React.createElement(ComparisonCard, { item: normal, onOpen() {}, onTicket() {} }))
+        .includes({ en: 'Create support ticket', 'zh-Hant': '建立營運熱線', 'zh-Hans': '创建营运热线' }[language]))
       for (const [result, badge] of [
         [normal, noIssues],
         [{ ...normal, has_previous: false }, noBaseline],

@@ -494,6 +494,12 @@ html:has(dialog:modal) { overflow: hidden; }
 .dialog-header h2 { font-size: 21px; letter-spacing: -.4px; overflow-wrap: anywhere; }
 .dialog-header .eyebrow { font-size: 9px; margin-bottom: 7px; }
 .dialog-body { padding: 24px 26px; }
+.ticket-form { display: grid; gap: 16px; }
+.ticket-form label:not(.ticket-option) { display: grid; gap: 6px; }
+.ticket-form textarea { min-height: 120px; resize: vertical; }
+.ticket-form fieldset { display: grid; gap: 8px; }
+.ticket-form .ticket-option { display: flex; align-items: center; gap: 8px; }
+.ticket-form .button { justify-self: start; }
 .capture-confirmation .dialog-header .eyebrow { font-size: 14px; font-weight: 400; letter-spacing: normal; line-height: 1.6; margin-bottom: 10px; }
 .capture-confirmation .dialog-body { display: grid; gap: 16px; font-size: 14px; line-height: 1.65; }
 .capture-confirmation .dialog-body > label:not(.report-option),

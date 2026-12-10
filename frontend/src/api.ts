@@ -249,6 +249,17 @@ export interface ComparisonBoardItem {
   checks: RecognitionCheck[]
 }
 
+export type SupportTicketName = 'CCTV無訊號' | 'CCTV畫面閃爍' | 'CCTV畫面黑屏'
+export type SupportDepartment = 'PRJ' | 'ITD' | 'LPD'
+
+export function createSupportTicket(id: string, ticket: {
+  name: SupportTicketName; description: string; department: SupportDepartment; related_departments: SupportDepartment[]
+}) {
+  return request(`/api/support-tickets/${encodeURIComponent(id)}`,
+    (value): value is { created: true } => isObject(value) && value.created === true,
+    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(ticket) })
+}
+
 export interface ComparisonBoard {
   batch: ComparisonBoardBatch | null
   counts: ComparisonBoardCounts

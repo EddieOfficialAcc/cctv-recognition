@@ -187,6 +187,20 @@ Use **Refresh** to reload it; the tab does not poll automatically. It shows
 only whether both credentials are present, never the username or password.
 The application database login requires SELECT permission on `dbo.cctv_config`.
 
+### Support tickets
+
+Set `SUPPORT_TICKET_TOKEN` in the backend environment to the support platform bearer token.
+`SUPPORT_TICKET_URL` optionally overrides the test endpoint
+`http://192.168.1.198:8082/api/support-ticket/upsert-ticket`. Restart the backend after
+changing configuration. The token must not be committed.
+
+On the comparison board, choose **Create support ticket** on a flagged result. Review
+the suggested issue and editable description, choose a responsible department and any
+related departments, then submit. The current inspection snapshot is attached. Only
+an explicit submission creates a ticket; results are not sent automatically. If a
+submission cannot be confirmed, check the support platform before retrying, since the
+remote system may already have created it.
+
 ### Recorder snapshots
 
 For a single-channel pilot, open **Camera configuration → Capture snapshot**,

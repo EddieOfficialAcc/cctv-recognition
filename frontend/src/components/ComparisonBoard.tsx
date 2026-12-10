@@ -11,6 +11,7 @@ import { Icon } from './Icon'
 import { RecordDrawer } from './RecordDrawer'
 import { CaptureLog } from './CaptureLog'
 import { ReportShopNotice } from './ReportShopDetails'
+import { SupportTicketDialog } from './SupportTicketDialog'
 
 type Category = RecognitionCheck['category']
 const categories = ['signal', 'scene', 'timestamp'] as const
@@ -56,8 +57,8 @@ export function ComparisonFilterBar({ showCaptureLog, failed, filter, tags, sear
   </div>
 }
 
-export function ComparisonCard({ item, shop, onOpen }: {
-  item: ComparisonBoardItem; shop?: string | null; onOpen: (id: string) => void
+export function ComparisonCard({ item, shop, onOpen, onTicket }: {
+  item: ComparisonBoardItem; shop?: string | null; onOpen: (id: string) => void; onTicket?: (item: ComparisonBoardItem) => void
 }) {
   const { t, checkExplanation } = useLocale()
   const days = item.has_previous && item.previous_captured_at && item.captured_at
@@ -92,11 +93,12 @@ export function ComparisonCard({ item, shop, onOpen }: {
     <p className="compare-reasons" title={reasons.join('\n')}>{reasons.map((reason, index) =>
       <span key={index}>{reason}</span>)}</p>
     <button className="row-action" onClick={() => onOpen(item.id)}>{t('comparisonOpenRecord')}<Icon name="chevron" size={14} /></button>
+    {flagged.length > 0 && onTicket && <button className="row-action" onClick={() => onTicket(item)}>{t('ticketCreate')}</button>}
   </article>
 }
 
-export function ComparisonShopGroups({ items, shops, onOpen }: {
-  items: ComparisonBoardItem[]; shops: Map<string, ShopDetails>; onOpen: (id: string) => void
+export function ComparisonShopGroups({ items, shops, onOpen, onTicket }: {
+  items: ComparisonBoardItem[]; shops: Map<string, ShopDetails>; onOpen: (id: string) => void; onTicket?: (item: ComparisonBoardItem) => void
 }) {
   const { t } = useLocale()
   return <div className="compare-shops">{groupByShop(items).map(([key, group]) => {
@@ -106,7 +108,7 @@ export function ComparisonShopGroups({ items, shops, onOpen }: {
       <h3>{first.shop_code} · {details?.name || '—'} <span className="field-hint">
         {t(regionKeys[first.region])}{details?.company && ` · ${details.company}`}</span></h3>
       <div className="compare-grid">{group.map(item => <ComparisonCard key={item.id} item={item}
-        shop={details?.name} onOpen={onOpen} />)}</div>
+        shop={details?.name} onOpen={onOpen} onTicket={onTicket} />)}</div>
     </section>
   })}</div>
 }
@@ -135,6 +137,7 @@ export function ComparisonBoard({ onOpenReports, onOpenRecord, initialCapture = 
   const [debouncedSearch, setDebouncedSearch] = useState('')
   const [refresh, setRefresh] = useState(0)
   const [drawerId, setDrawerId] = useState<string | null>(null)
+  const [ticketItem, setTicketItem] = useState<ComparisonBoardItem | null>(null)
   const [drawerRecord, setDrawerRecord] = useState<Awaited<ReturnType<typeof fetchRecord>> | null>(null)
   const [gridMinHeight, setGridMinHeight] = useState(0)
   const gridRef = useRef<HTMLDivElement>(null)
@@ -302,7 +305,7 @@ export function ComparisonBoard({ onOpenReports, onOpenRecord, initialCapture = 
             style={gridMinHeight ? { minHeight: gridMinHeight } : undefined}>
             {loadingInitial ? null : board.items.length === 0 ? <div className="empty-state"><h2>{t('comparisonEmptyFiltered')}</h2>
               {tags.length > 0 && <button className="button secondary" onClick={() => { reset(false); setTags([]) }}>{t('reset')}</button>}</div> :
-              <ComparisonShopGroups items={board.items} shops={shopDetails.shops} onOpen={id => void openRecord(id)} />}
+              <ComparisonShopGroups items={board.items} shops={shopDetails.shops} onOpen={id => void openRecord(id)} onTicket={setTicketItem} />}
             <div ref={sentinelRef} className="compare-sentinel">
               {moreError && <div className="error-message" role="alert">{t('comparisonLoadMoreError')}{' '}
                 <button className="text-button" onClick={loadMore}>{t('tryAgain')}</button></div>}
@@ -317,5 +320,6 @@ export function ComparisonBoard({ onOpenReports, onOpenRecord, initialCapture = 
         </>}
     {drawerRecord && drawerId && <RecordDrawer record={drawerRecord} shopDetails={shopDetails}
       onClose={() => { setDrawerId(null); setDrawerRecord(null) }} />}
+    {ticketItem && <SupportTicketDialog item={ticketItem} onClose={() => setTicketItem(null)} />}
   </div>
 }
