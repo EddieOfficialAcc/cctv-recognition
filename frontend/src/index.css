@@ -496,9 +496,14 @@ html:has(dialog:modal) { overflow: hidden; }
 .dialog-body { padding: 24px 26px; }
 .ticket-form { display: grid; gap: 16px; }
 .ticket-form label:not(.ticket-option) { display: grid; gap: 6px; }
+.ticket-form label:not(.ticket-option) > select, .ticket-form label:not(.ticket-option) > textarea { margin-top: 0; }
+.ticket-form .field-hint { margin: 0; color: #64758a; font-size: 12px; }
 .ticket-form textarea { min-height: 120px; resize: vertical; }
-.ticket-form fieldset { display: grid; gap: 8px; }
-.ticket-form .ticket-option { display: flex; align-items: center; gap: 8px; }
+.ticket-form fieldset { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); gap: 8px; }
+.ticket-form legend { margin-bottom: 8px; color: #4d6177; font-size: 12px; font-weight: 600; }
+.ticket-form .ticket-option { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 10px 12px; border: 1px solid #dae2eb; border-radius: 6px; font-size: 12px; font-weight: 500; line-height: 1.4; cursor: pointer; }
+.ticket-form .ticket-option input[type="checkbox"] { flex: 0 0 16px; width: 16px; height: 16px; margin: 0; padding: 0; accent-color: #a71f36; }
+.ticket-form .error-message { margin: 0; }
 .ticket-form .button { justify-self: start; }
 .capture-confirmation .dialog-header .eyebrow { font-size: 14px; font-weight: 400; letter-spacing: normal; line-height: 1.6; margin-bottom: 10px; }
 .capture-confirmation .dialog-body { display: grid; gap: 16px; font-size: 14px; line-height: 1.65; }
