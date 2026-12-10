@@ -6,7 +6,7 @@ export type Region = 'Hong Kong' | 'Macau'
 
 export type ErrorCode = 'storageCapacityError' | 'storageStatusError' | 'usersForbidden' | 'usersSelfChange' | 'visionConflict' | 'rulesConflictError' | 'rulesValidationError' | 'rulesStorageError' | 'scheduleConflictError' | 'scheduleValidationError' | 'aiConfigurationError' | 'aiStorageError' | 'batchStorageError' | 'batchExclusionAmbiguous' | 'batchAlreadyRunning' | 'batchNoRecorders' | 'batchNoCaptureChannels' | 'batchStopConflict' | 'snapshotConfigurationError' | 'requestError' | 'storageError' | 'analysisError' | 'validationError' | 'notFoundError' |
   'responseError' | 'fileTypeError' | 'fileSizeError' | 'imageCorruptError' | 'resolutionError' | 'animatedError' | 'deleteCaptureActive' | 'snapshotSourceMismatch' |
-  'channelStorageError' | 'channelScanConflictError' | 'channelScanNoChannelsError'
+  'channelStorageError' | 'channelScanConflictError' | 'channelScanNoChannelsError' | 'ticketStatusSaveError'
 
 export class ApiError extends Error {
   readonly code: ErrorCode
@@ -245,6 +245,7 @@ export interface ComparisonBoardItem {
   scene: CheckStatus
   timestamp: CheckStatus
   outcome: Outcome
+  ticket_created: boolean
   analyzer_version: string
   checks: RecognitionCheck[]
 }
@@ -288,7 +289,7 @@ export function isComparisonBoard(value: unknown): value is ComparisonBoard {
     ['id', 'shop_code', 'camera_name', 'analyzer_version'].every(key => typeof item[key] === 'string') &&
     isChecks(item.checks) &&
     (item.region === 'Hong Kong' || item.region === 'Macau') &&
-    typeof item.channel === 'number' && typeof item.has_previous === 'boolean' &&
+    typeof item.channel === 'number' && typeof item.has_previous === 'boolean' && typeof item.ticket_created === 'boolean' &&
     (item.captured_at === null || isDate(item.captured_at)) &&
     (item.previous_captured_at === null || isDate(item.previous_captured_at)) &&
     ['pass', 'flagged', 'not_assessed'].includes(String(item.signal)) &&
@@ -452,6 +453,7 @@ async function request<T>(
       if (response.status === 409) code = 'usersSelfChange'
     }
     if (message === 'Vision analysis is not configured.') code = 'aiConfigurationError'
+    if (message === 'Support ticket was created, but its status could not be saved. Do not retry submission.') code = 'ticketStatusSaveError'
     if (message === 'AI review storage or configuration unavailable.') code = 'aiStorageError'
     if (message === 'Snapshot batch storage unavailable.') code = 'batchStorageError'
     if (message === 'A manual snapshot batch is already running.') code = 'batchAlreadyRunning'

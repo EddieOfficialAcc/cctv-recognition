@@ -54,6 +54,10 @@ BEGIN
     CREATE INDEX IX_recognition_uploaded
         ON dbo.recognition_records (uploaded_at DESC, id);
 END;
+IF COL_LENGTH(N'dbo.recognition_records', N'support_ticket_created_at') IS NULL
+BEGIN
+    ALTER TABLE dbo.recognition_records ADD support_ticket_created_at DATETIME2 NULL;
+END;
 IF OBJECT_ID(N'dbo.recognition_burst_frames', N'U') IS NULL
 BEGIN
     CREATE TABLE dbo.recognition_burst_frames (

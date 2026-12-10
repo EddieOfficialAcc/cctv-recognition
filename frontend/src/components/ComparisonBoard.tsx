@@ -65,7 +65,7 @@ export function ComparisonCard({ item, shop, onOpen, onTicket }: {
     ? Math.max(0, Math.round((Date.parse(item.captured_at) - Date.parse(item.previous_captured_at)) / 86400000)) : null
   const flagged = item.checks.filter(check => check.status === 'flagged')
   const notAssessed = item.checks.some(check => check.status === 'not_assessed')
-  const statusKey = flagged.length ? 'issuesFlagged' : !item.has_previous ? 'comparisonNoBaseline' :
+  const statusKey = item.ticket_created ? 'ticketHandled' : flagged.length ? 'issuesFlagged' : !item.has_previous ? 'comparisonNoBaseline' :
     notAssessed ? 'notAssessed' : 'comparisonNoIssues'
   const reasons = flagged.length ? flagged.map(check => {
     const translated = checkExplanation({ analyzer_version: item.analyzer_version, captured_at: item.captured_at },
@@ -76,7 +76,8 @@ export function ComparisonCard({ item, shop, onOpen, onTicket }: {
   return <article className="compare-card">
     <header className="compare-meta">
       <div><strong>{shop || item.shop_code}</strong><span>{item.shop_code} / {item.channel}</span></div>
-      <span className={`badge ${item.outcome === 'flagged' ? 'flagged' : 'needs_review'}`}>
+      <span className={`badge ${item.ticket_created ? 'ticket-handled' : item.outcome === 'flagged' ? 'flagged' : 'needs_review'}`}
+        title={item.ticket_created ? t('ticketHandledHint') : undefined}>
         {t(statusKey)}
       </span>
     </header>
@@ -255,6 +256,16 @@ export function ComparisonBoard({ onOpenReports, onOpenRecord, initialCapture = 
   }, [board, loadingInitial, loadingMore, polling, moreError, error, loadMore, showCaptureLog])
 
   function reload(scroll: boolean) { reset(scroll); setRefresh(value => value + 1) }
+  function ticketCreated(id: string) {
+    const current = boardRef.current
+    if (!current) return
+    invalidate()
+    setLoadingMore(false)
+    setPolling(false)
+    const next = { ...current, items: current.items.map(item => item.id === id ? { ...item, ticket_created: true } : item) }
+    boardRef.current = next
+    setBoard(next)
+  }
   async function openRecord(id: string) {
     onOpenRecord(id)
     setDrawerId(id)
@@ -320,6 +331,6 @@ export function ComparisonBoard({ onOpenReports, onOpenRecord, initialCapture = 
         </>}
     {drawerRecord && drawerId && <RecordDrawer record={drawerRecord} shopDetails={shopDetails}
       onClose={() => { setDrawerId(null); setDrawerRecord(null) }} />}
-    {ticketItem && <SupportTicketDialog item={ticketItem} onClose={() => setTicketItem(null)} />}
+    {ticketItem && <SupportTicketDialog item={ticketItem} onClose={() => setTicketItem(null)} onCreated={ticketCreated} />}
   </div>
 }

@@ -12,6 +12,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.auth import require_user
+from app import recognition_repository
 from app.comparison_board import router as comparison_router
 from app.main import app
 from app.recognition_models import RecognitionCheck, RecognitionRecord
@@ -52,7 +53,7 @@ class ComparisonFilterTest(unittest.TestCase):
             rows.append({"status": "completed", "input": analysis.model_dump_json(),
                          "result": record.model_dump_json(),
                          "previous_captured_at": now.isoformat() if baseline else None,
-                         "has_previous": int(baseline)})
+                         "has_previous": int(baseline), "ticket_created": int(shop == "004")})
         queue = MagicMock()
         self.rows = rows[::-1]
         queue.connection.return_value.__enter__.return_value.execute.return_value.fetchall.return_value = self.rows
@@ -95,6 +96,13 @@ class ComparisonFilterTest(unittest.TestCase):
         self.assertEqual(flagged["counts"]["flagged"], 4)
         self.assertEqual(flagged["counts"], self.get("all")["counts"])
         self.assertEqual(flagged["counts"], self.get("changed")["counts"])
+
+    def test_ticket_status_is_returned_without_changing_flagged_results(self):
+        flagged = self.get("flagged")
+        self.assertEqual({item["shop_code"]: item["ticket_created"] for item in flagged["items"]},
+                         {"002": False, "003": False, "004": True, "007": False})
+        self.assertEqual(flagged["counts"]["flagged"], 4)
+        self.assertEqual(self.get("changed")["items"][0]["ticket_created"], True)
 
     def test_numeric_channel_order_in_all_views_and_shop_search_across_pages(self):
         rows = []
@@ -144,7 +152,8 @@ class ComparisonShopSearchTest(unittest.TestCase):
             analysis = AnalysisInput(id=item_id, shop_code="001", region=region, channel=1,
                                      captured_at=now, path="image.jpeg", digest="digest")
             rows.append({"status": "completed", "input": analysis.model_dump_json(),
-                         "result": record.model_dump_json(), "previous_captured_at": None, "has_previous": 0})
+                         "result": record.model_dump_json(), "previous_captured_at": None, "has_previous": 0,
+                         "ticket_created": 0})
         queue = MagicMock()
         queue.connection.return_value.__enter__.return_value.execute.return_value.fetchall.return_value = rows
         api = FastAPI()
@@ -221,6 +230,19 @@ class ComparisonBoardTest(SqlServerArchiveTestCase):
         self.assertEqual({check["category"] for check in item["checks"]}, {"signal", "scene", "timestamp"})
         self.assertEqual({check["explanation"] for check in item["checks"]},
                          {"signal explanation", "scene explanation", "timestamp explanation"})
+
+    def test_ticket_status_persists_without_changing_findings(self):
+        first = self.get({"filter": "all"})["items"][0]
+        with AnalysisQueue(Path(".")).connection() as db:
+            row = db.execute("SELECT result FROM dbo.snapshot_jobs WHERE id=?", (first["id"],)).fetchone()
+        record = RecognitionRecord.model_validate_json(row["result"])
+        recognition_repository.save_record(record, b"jpeg")
+        self.assertFalse(first["ticket_created"])
+        self.assertTrue(recognition_repository.mark_support_ticket_created(record.id))
+        after = self.get({"filter": "all"})["items"][0]
+        self.assertTrue(after["ticket_created"])
+        self.assertEqual(after["checks"], first["checks"])
+        self.assertEqual(after["outcome"], first["outcome"])
 
     def test_filters_are_or_and_counts_remain_batch_wide(self):
         scene = self.get([("filter", "flagged"), ("checks", "scene:flagged")])

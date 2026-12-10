@@ -27,6 +27,12 @@ test('support ticket submission includes the CSRF request header', async () => {
     })
     assert.equal(request.url, '/api/support-tickets/record-id')
     assert.equal(request.options.headers['X-Requested-With'], 'XMLHttpRequest')
+    globalThis.fetch = async () => new Response(JSON.stringify({
+      detail: 'Support ticket was created, but its status could not be saved. Do not retry submission.',
+    }), { status: 503, headers: { 'Content-Type': 'application/json' } })
+    await assert.rejects(createSupportTicket('record-id', {
+      name: 'CCTV無訊號', description: 'No signal', department: 'PRJ', related_departments: [],
+    }), error => error.code === 'ticketStatusSaveError')
   } finally {
     globalThis.fetch = originalFetch
     await server.close()
@@ -178,6 +184,7 @@ test('cards, filters, and lightbox render localized accessible controls', async 
     const item = {
       id: 'id', shop_code: 'S', region: 'Hong Kong', channel: 1, camera_name: 'Camera',
       captured_at: null, previous_captured_at: null, has_previous: false, outcome: 'flagged',
+      ticket_created: false,
       analyzer_version: 'vision-llm-v2', signal: 'flagged', scene: 'pass', timestamp: 'pass',
       checks: [
         { category: 'signal', status: 'flagged', explanation: JSON.stringify({ en: 'Black feed', zh_hant: '黑畫面', zh_hans: '黑画面' }) },
@@ -197,6 +204,12 @@ test('cards, filters, and lightbox render localized accessible controls', async 
       assert.doesNotMatch(card, /mini-check/)
       const actionable = render(React.createElement(ComparisonCard, { item, onOpen() {}, onTicket() {} }))
       assert.ok(actionable.includes({ en: 'Create support ticket', 'zh-Hant': '建立營運熱線', 'zh-Hans': '创建营运热线' }[language]))
+      const handled = render(React.createElement(ComparisonCard, {
+        item: { ...item, ticket_created: true }, onOpen() {}, onTicket() {},
+      }))
+      assert.ok(handled.includes(`>${{ en: 'Handled', 'zh-Hant': '已處理', 'zh-Hans': '已处理' }[language]}</span>`))
+      assert.match(handled, /badge ticket-handled/)
+      assert.ok(handled.includes(reason))
       const noIssues = { en: 'No issues flagged', 'zh-Hant': '未發現異常', 'zh-Hans': '未发现异常' }[language]
       const unassessed = { en: 'Not assessed', 'zh-Hant': '尚未評估', 'zh-Hans': '尚未评估' }[language]
       const noBaseline = { en: 'No previous capture', 'zh-Hant': '無上次快照', 'zh-Hans': '无上次快照' }[language]
@@ -275,6 +288,7 @@ test('cards, filters, and lightbox render localized accessible controls', async 
       items: [item], total: 1, page: 1, page_size: 30, generated_at: '2026-12-01T00:00:00Z',
     }
     assert.equal(isComparisonBoard(board), true)
+    assert.equal(isComparisonBoard({ ...board, items: [{ ...item, ticket_created: 'true' }] }), false)
     assert.equal(isComparisonBoard({ ...board, items: [{ ...item, checks: [item.checks[0], item.checks[0], item.checks[2]] }] }), false)
     assert.equal(isComparisonBoard({ ...board, items: [{ ...item, checks: [{ ...item.checks[0], status: ['flagged'] }, ...item.checks.slice(1)] }] }), false)
     assert.equal(isComparisonBoard({ ...board, items: [{ ...item, analyzer_version: null }] }), false)

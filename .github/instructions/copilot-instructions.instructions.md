@@ -66,4 +66,4 @@ curl -fsSk https://192.168.101.250/api/health/database
 ## Performance
 You should pay attention to the performance issue. Especially, when it comes to
 database queries and image processing, as these are the most resource-intensive
-operations in the system.
+operations in the system. Pay attention the conconurrency issue as well.

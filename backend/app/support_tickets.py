@@ -6,8 +6,9 @@ from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from uuid import UUID, uuid4
 
+import pyodbc
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field, SecretStr, field_validator, model_validator
+from pydantic import BaseModel, Field, SecretStr, ValidationError, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app import recognition_repository
@@ -74,6 +75,8 @@ def create_support_ticket(record_id: UUID, ticket: SupportTicketRequest) -> dict
         raise HTTPException(404, "Recognition record not found.")
     if not any(check.status == "flagged" for check in record.checks):
         raise HTTPException(422, "Only flagged inspection results can be submitted.")
+    if not recognition_repository.check_support_ticket_storage(record_id):
+        raise HTTPException(404, "Recognition record not found.")
     evidence = recognition_repository.get_evidence(record_id)
     if not evidence:
         raise HTTPException(404, "Recognition evidence not found.")
@@ -125,4 +128,12 @@ def create_support_ticket(record_id: UUID, ticket: SupportTicketRequest) -> dict
     except (HTTPError, URLError, TimeoutError, OSError, ValueError) as error:
         logger.warning("Support ticket request failed or was unconfirmed (%s).", type(error).__name__)
         raise HTTPException(502, "Support ticket submission could not be confirmed.") from None
+    try:
+        updated = recognition_repository.mark_support_ticket_created(record_id)
+    except (pyodbc.Error, ValidationError, OSError) as error:
+        logger.error("Support ticket was created but its status could not be saved (%s).", type(error).__name__)
+        raise HTTPException(503, "Support ticket was created, but its status could not be saved. Do not retry submission.") from None
+    if not updated:
+        logger.error("Support ticket was created but recognition record %s no longer exists.", record_id)
+        raise HTTPException(503, "Support ticket was created, but its status could not be saved. Do not retry submission.")
     return {"created": True}

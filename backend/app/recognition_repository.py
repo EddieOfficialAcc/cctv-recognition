@@ -177,6 +177,25 @@ def get_record(record_id: UUID) -> RecognitionRecord | None:
             return records[0] if records else None
 
 
+def check_support_ticket_storage(record_id: UUID) -> bool:
+    with closing(connect(DatabaseSettings())) as connection:
+        with closing(connection.cursor()) as cursor:
+            return cursor.execute(
+                "SELECT support_ticket_created_at FROM dbo.recognition_records WHERE id = ?", str(record_id),
+            ).fetchone() is not None
+
+
+def mark_support_ticket_created(record_id: UUID) -> bool:
+    with closing(connect(DatabaseSettings())) as connection:
+        with closing(connection.cursor()) as cursor:
+            cursor.execute(
+                "UPDATE dbo.recognition_records SET support_ticket_created_at = "
+                "COALESCE(support_ticket_created_at, SYSUTCDATETIME()) WHERE id = ?",
+                str(record_id),
+            )
+            return cursor.rowcount == 1
+
+
 def delete_records(record_id: UUID | None = None) -> int:
     where = " WHERE id = ?" if record_id is not None else ""
     legacy_baseline_where = " WHERE record_id = ?" if record_id is not None else ""

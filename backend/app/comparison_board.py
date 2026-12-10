@@ -60,6 +60,7 @@ class BoardItem(BaseModel):
     scene: Literal["pass", "flagged", "not_assessed"]
     timestamp: Literal["pass", "flagged", "not_assessed"]
     outcome: Literal["flagged", "needs_review"]
+    ticket_created: bool
     analyzer_version: str
     checks: list[BoardCheck]
 
@@ -127,8 +128,10 @@ def get_comparison_board(
         rows = db.execute(
             "SELECT j.[status] AS status, j.[input] AS input, j.[result] AS result,"
             " c.captured_at AS previous_captured_at,"
-            " CASE WHEN c.evidence IS NOT NULL THEN 1 ELSE 0 END AS has_previous"
+            " CASE WHEN c.evidence IS NOT NULL THEN 1 ELSE 0 END AS has_previous,"
+            " CASE WHEN r.support_ticket_created_at IS NOT NULL THEN 1 ELSE 0 END AS ticket_created"
             " FROM dbo.snapshot_jobs AS j LEFT JOIN dbo.snapshot_comparisons AS c ON c.job_id=j.id"
+            " LEFT JOIN dbo.recognition_records AS r ON r.id=TRY_CONVERT(UNIQUEIDENTIFIER, j.id)"
             " WHERE j.[source]=?",
             (f"batch:{report.id}",),
         ).fetchall()
@@ -178,6 +181,7 @@ def get_comparison_board(
             captured_at=record.captured_at, previous_captured_at=previous_at,
             has_previous=has_previous, signal=signal, scene=scene, timestamp=timestamp,
             outcome="flagged" if flagged else "needs_review",
+            ticket_created=bool(row["ticket_created"]),
             analyzer_version=record.analyzer_version,
             checks=[BoardCheck(**check.model_dump()) for check in record.checks],
         ))

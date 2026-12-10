@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { createSupportTicket, type ComparisonBoardItem, type SupportDepartment, type SupportTicketName } from '../api'
+import { ApiError, createSupportTicket, type ComparisonBoardItem, type SupportDepartment, type SupportTicketName } from '../api'
 import { useLocale } from '../localization'
 import { Dialog } from './Dialog'
 
@@ -22,7 +22,9 @@ function suggestedTicketName(reasons: string[]): SupportTicketName | '' {
   return found.length === 1 ? found[0][1] : ''
 }
 
-export function SupportTicketDialog({ item, onClose }: { item: ComparisonBoardItem; onClose: () => void }) {
+export function SupportTicketDialog({ item, onClose, onCreated }: {
+  item: ComparisonBoardItem; onClose: () => void; onCreated: (id: string) => void
+}) {
   const { t, checkExplanation } = useLocale()
   const flagged = item.checks.filter(check => check.status === 'flagged')
   const reasons = flagged.map(check =>
@@ -44,19 +46,20 @@ export function SupportTicketDialog({ item, onClose }: { item: ComparisonBoardIt
   const [department, setDepartment] = useState<SupportDepartment>('PRJ')
   const [related, setRelated] = useState<SupportDepartment[]>([])
   const [busy, setBusy] = useState(false)
-  const [failed, setFailed] = useState(false)
+  const [failure, setFailure] = useState<'unconfirmed' | 'status' | null>(null)
   const [created, setCreated] = useState(false)
 
   async function submit(event: React.FormEvent) {
     event.preventDefault()
-    if (!name || busy || created) return
-    setBusy(true); setFailed(false)
+    if (!name || busy || created || failure === 'status') return
+    setBusy(true); setFailure(null)
     try {
       await createSupportTicket(item.id, { name, description, department, related_departments: related })
       setCreated(true)
+      onCreated(item.id)
     } catch (error) {
       console.error('Support ticket submission was not confirmed:', error)
-      setFailed(true)
+      setFailure(error instanceof ApiError && error.code === 'ticketStatusSaveError' ? 'status' : 'unconfirmed')
     } finally {
       setBusy(false)
     }
@@ -87,9 +90,9 @@ export function SupportTicketDialog({ item, onClose }: { item: ComparisonBoardIt
           {t(departmentKeys[value])}
         </label>)}
       </fieldset>
-      {failed && <p className="error-message" role="alert">{t('ticketUnconfirmed')}</p>}
+      {failure && <p className="error-message" role="alert">{t(failure === 'status' ? 'ticketStatusSaveError' : 'ticketUnconfirmed')}</p>}
       {created && <p role="status">{t('ticketCreated')}</p>}
-      <button className="button primary" type="submit" disabled={!name || !description.trim() || busy || created}>
+      <button className="button primary" type="submit" disabled={!name || !description.trim() || busy || created || failure === 'status'}>
         {busy ? t('ticketSubmitting') : t('ticketCreate')}
       </button>
     </form>

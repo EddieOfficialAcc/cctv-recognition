@@ -8,6 +8,7 @@ from unittest.mock import MagicMock, patch
 from urllib.error import HTTPError, URLError
 from uuid import uuid4
 
+import pyodbc
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
@@ -39,12 +40,16 @@ class SupportTicketTest(unittest.TestCase):
             url="http://support.test/api", token=SecretStr("example-token")))
         self.records = patch("app.support_tickets.recognition_repository.get_record", return_value=self.record)
         self.evidence = patch("app.support_tickets.recognition_repository.get_evidence", return_value=b"jpeg bytes")
+        self.storage = patch("app.support_tickets.recognition_repository.check_support_ticket_storage", return_value=True)
+        self.mark = patch("app.support_tickets.recognition_repository.mark_support_ticket_created", return_value=True)
         self.queue = MagicMock()
         self.queue.comparison.return_value = (now, b"previous jpeg bytes")
         self.comparison = patch("app.support_tickets.AnalysisQueue", return_value=self.queue)
-        for item in (self.settings, self.records, self.evidence, self.comparison):
+        for item in (self.settings, self.records, self.evidence, self.comparison, self.storage):
             item.start()
             self.addCleanup(item.stop)
+        self.mark_started = self.mark.start()
+        self.addCleanup(self.mark.stop)
 
     def post(self, ticket=None):
         return self.client.post(f"/api/support-tickets/{self.id}", json=ticket or self.ticket)
@@ -56,6 +61,7 @@ class SupportTicketTest(unittest.TestCase):
             response = self.post()
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json(), {"created": True})
+        self.mark_started.assert_called_once_with(self.id)
         request = opener.open.call_args.args[0]
         self.assertEqual(request.get_header("Authorization"), "Bearer example-token")
         message = BytesParser(policy=policy.default).parsebytes(
@@ -118,6 +124,16 @@ class SupportTicketTest(unittest.TestCase):
             self.assertEqual(self.post().status_code, 503)
             opener.assert_not_called()
 
+    def test_status_storage_failure_prevents_ticket_submission(self):
+        with patch("app.support_tickets.recognition_repository.check_support_ticket_storage",
+                   side_effect=pyodbc.Error("private database error")), \
+             patch("app.support_tickets.build_opener") as opener:
+            response = self.post()
+            self.assertEqual(response.status_code, 503)
+            self.assertNotIn("private database", response.text)
+            opener.assert_not_called()
+            self.mark_started.assert_not_called()
+
     def test_explicit_and_invalid_responses_remain_unconfirmed(self):
         for body, content_type in (
             (b'{"success":false}', "application/json"),
@@ -138,6 +154,20 @@ class SupportTicketTest(unittest.TestCase):
             opener.return_value.open.side_effect = HTTPError(
                 "http://support.test/api", 500, "Internal Server Error", None, None)
             self.assertEqual(self.post().status_code, 502)
+        self.mark_started.assert_not_called()
+
+    def test_created_ticket_with_unsaved_status_warns_not_to_retry(self):
+        opener = MagicMock()
+        opener.open.return_value.__enter__.return_value.read.return_value = b'{"success":true}'
+        with patch("app.support_tickets.build_opener", return_value=opener):
+            for failure in (False, pyodbc.Error("private database error")):
+                with self.subTest(failure=failure):
+                    self.mark_started.side_effect = failure if isinstance(failure, Exception) else None
+                    self.mark_started.return_value = failure
+                    response = self.post()
+                    self.assertEqual(response.status_code, 503)
+                    self.assertIn("Do not retry", response.json()["detail"])
+                    self.assertNotIn("private database", response.text)
 
     def test_invalid_or_unflagged_results_do_not_send(self):
         with patch("app.support_tickets.build_opener") as opener:

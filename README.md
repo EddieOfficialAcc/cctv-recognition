@@ -204,6 +204,13 @@ requiring a specific JSON object; explicit API failures still surface as errors.
 an explicit submission creates a ticket; results are not sent automatically. If a
 submission cannot be confirmed, check the support platform before retrying, since the
 remote system may already have created it.
+After a confirmed submission, that inspection record's comparison card shows
+**Handled**. This means a ticket was submitted, not that the camera was repaired;
+AI findings, filters and flagged counts remain unchanged. The status persists across
+refreshes and applies only to that inspection record. Earlier tickets are not
+backfilled. If the ticket is created but its status cannot be saved, check the
+support platform rather than resubmitting. Apply the updated
+`backend/app/schema.sql` before deploying this change.
 
 ### Recorder snapshots
 
