@@ -16,6 +16,9 @@ const paths = {
   image: 'M3 3h18v18H3z M3 16l5-5 4 4 4-6 5 7 M8 7h.01',
   shield: 'M12 2l9 4v6c0 5-9 10-9 10S3 17 3 12V6z M8 12l3 3 5-6',
   file: 'M14 2H4v20h16V8z M14 2v6h6 M8 13h8 M8 17h5',
+  mail: 'M3 5h18v14H3z M3 6l9 7 9-7',
+  plus: 'M12 5v14 M5 12h14',
+  trash: 'M4 7h16 M10 3h4 M6 7l1 13h10l1-13 M10 11v5 M14 11v5',
 } satisfies Record<string, string>
 
 export function Icon({ name, size = 20, style }: {
