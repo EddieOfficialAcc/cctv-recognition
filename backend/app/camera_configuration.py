@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field, ValidationError, model_validator
 from app.auth import require_user
 from app.database import DatabaseSettings, connect
 from app.inspection import InvalidScreenshot, prepare_screenshot
+from app.operational_branches import BranchUnavailable, available_shops
 from app.recorder import MAX_CHANNELS, Recorder, RecorderError, RecorderSettings
 from app.snapshot_storage import SnapshotCapacityError, SnapshotStorageError, save_snapshot
 from app.storage_history import snapshot_check_finished
@@ -134,6 +135,12 @@ def list_snapshot_recorders(response: Response) -> list[SnapshotRecorder]:
 
 @router.post("/snapshot", response_class=Response)
 def capture_snapshot(selection: SnapshotRequest) -> Response:
+    try:
+        operational_shops = available_shops()
+    except BranchUnavailable as error:
+        raise HTTPException(503, str(error)) from None
+    if selection.shop_code.strip() not in operational_shops:
+        raise HTTPException(409, "Shop is not in the operational branch list.")
     settings = RecorderSettings()
     with closing(connect(DatabaseSettings())) as connection, closing(connection.cursor()) as cursor:
         rows = cursor.execute(

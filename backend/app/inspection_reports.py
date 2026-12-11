@@ -12,6 +12,7 @@ from pydantic import BaseModel, ValidationError, computed_field
 
 from app.auth import require_user
 from app.database import DatabaseSettings, connect
+from app.operational_branches import BRANCH_SKIPPED
 
 logger = logging.getLogger(__name__)
 
@@ -20,7 +21,7 @@ CaptureStatus = Literal[
 ]
 CaptureIssue = Literal[
     "none", "network", "authentication", "authentication_blocked", "endpoint", "request",
-    "invalid_image", "storage", "configuration", "excluded", "rtsp", "unknown",
+    "invalid_image", "storage", "configuration", "excluded", "branch_ineligible", "rtsp", "unknown",
 ]
 
 _AUTHENTICATION_BLOCKED = "Not attempted: recorder authentication failed on a previous channel."
@@ -104,6 +105,8 @@ class Item(BaseModel):
         if self.has_evidence or self.status in ("pending", "capturing", "stopped", "interrupted"):
             return "none"
         if self.status == "skipped":
+            if self.message == BRANCH_SKIPPED:
+                return "branch_ineligible"
             if self.coverage_method == "none":
                 return "configuration"
             if self.coverage_method == "excluded":

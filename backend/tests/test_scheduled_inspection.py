@@ -258,7 +258,9 @@ class ScheduledInspectionTest(unittest.TestCase):
         day = date(2026, 11, 26)
         with TemporaryDirectory() as folder, patch("app.scheduled_inspection._execute"), patch(
             "app.scheduled_inspection._eligible_recorders", return_value=rows,
-        ), patch("app.scheduled_inspection._recorder_identifier", side_effect=[str(uuid4()), str(uuid4())]), patch(
+        ), patch("app.scheduled_inspection.available_shops", return_value=frozenset({"001", "002"})), patch(
+            "app.scheduled_inspection._recorder_identifier", side_effect=[str(uuid4()), str(uuid4())],
+        ), patch(
             "app.scheduled_inspection._add_item", side_effect=lambda *args: uuid4(),
         ) as add_item, patch("app.scheduled_inspection._capture_channels") as capture:
             def verify_queue(*args):

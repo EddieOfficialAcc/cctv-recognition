@@ -67,7 +67,7 @@ class ScheduledCaptureFallbackTest(unittest.TestCase):
             ("_acquire_lock", MagicMock()), ("_release_lock", None), ("_recover_interrupted", None),
             ("snapshot_check_finished", None), ("ChannelExclusions", MagicMock()),
             ("AnalysisQueue", MagicMock()), ("_plan_batch", (self.report, self.recorders)),
-            ("ensure_snapshot_capacity", None),
+            ("ensure_snapshot_capacity", None), ("available_shops", frozenset({"001", "002"})),
         ):
             mocked = patch(f"app.snapshot_batches.{name}", return_value=result)
             setattr(self, name, mocked.start())

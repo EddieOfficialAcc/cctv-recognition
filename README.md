@@ -187,6 +187,40 @@ Use **Refresh** to reload it; the tab does not poll automatically. It shows
 only whether both credentials are present, never the username or password.
 The application database login requires SELECT permission on `dbo.cctv_config`.
 
+### Operational branches
+
+The backend refreshes the operational branch list at 08:00 Hong Kong time every
+Monday to Friday, excluding Hong Kong public holidays. It catches up after a
+restart on the same business day and makes at most one automatic attempt per
+day; a superuser can refresh it at any time using **Operational branch sync**
+in Camera configuration. The page shows the last successful refresh, shop count
+and any refresh error.
+
+The branch API is paginated and returns both active and inactive branches.
+Only entries with `active=true` are stored, keyed by their exact shop code
+(including leading zeroes). Manual batches, scheduled captures and individual
+snapshots skip shops not in this list. The batch capture log records skipped
+shops separately from channel exclusions. Long-running batches re-read the
+stored list at most once per minute; captures already in progress can finish.
+This does not cancel AI reviews already queued for earlier snapshots or prevent
+manual review of historical evidence.
+
+Apply the updated `backend/app/archive_schema.sql` before deploying. Set
+`BRANCH_API_TOKEN` in the backend environment; if omitted, the existing
+`SUPPORT_TICKET_TOKEN` is used. `BRANCH_API_URL` optionally overrides
+`http://192.168.1.198:8082/api/branches`. Do not commit tokens. The default
+URL uses unencrypted HTTP, so use HTTPS or a trusted encrypted network path.
+Restart the backend after changing the environment.
+
+Capture is blocked until the first successful refresh, if the latest refresh
+fails, or if the last success predates the most recent required 08:00 business
+day refresh. Weekends and holidays do not make a valid list overdue. A failed
+or incomplete API response never replaces the stored list; correct the issue
+and use the manual refresh button to resume capture. If the backend was offline
+for an entire business day, use manual refresh or wait until the next scheduled
+business day. The scheduler checks for the scheduled time approximately once
+per minute; it does not refresh the remote API periodically during the day.
+
 ### Support tickets
 
 Set `SUPPORT_TICKET_TOKEN` in the backend environment to the support platform bearer token.

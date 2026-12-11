@@ -230,4 +230,19 @@ IF OBJECT_ID(N'dbo.archive_migrations', N'U') IS NULL
         completed_at DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME()
     );
 
+IF OBJECT_ID(N'dbo.operational_branch_state', N'U') IS NULL
+    CREATE TABLE dbo.operational_branch_state (
+        id INT NOT NULL PRIMARY KEY CHECK(id=1),
+        last_attempt_at DATETIME2 NULL,
+        last_success_at DATETIME2 NULL,
+        last_error NVARCHAR(200) NULL,
+        last_scheduled_day DATE NULL
+    );
+IF NOT EXISTS (SELECT 1 FROM dbo.operational_branch_state WHERE id=1)
+    INSERT INTO dbo.operational_branch_state(id) VALUES(1);
+IF OBJECT_ID(N'dbo.operational_branches', N'U') IS NULL
+    CREATE TABLE dbo.operational_branches (
+        code NVARCHAR(50) COLLATE Latin1_General_100_BIN2 NOT NULL PRIMARY KEY
+    );
+
 COMMIT TRANSACTION;

@@ -27,6 +27,7 @@ from app.recorder import (
 )
 from app.snapshot_storage import DEFAULT_SNAPSHOT_DIR, SnapshotStorageError, save_snapshot
 from app.snapshot_analysis import AnalysisQueue, QueueError
+from app.operational_branches import BRANCH_SKIPPED, available_shops
 
 logger = logging.getLogger(__name__)
 HONG_KONG = timezone(timedelta(hours=8))
@@ -231,13 +232,21 @@ def _mark_missed_and_interrupted(now: datetime, public_holidays: Container[date]
 
 def _run(today: date, snapshot_dir: Path, shared_password: str, analyze: bool,
          hikvision_password: str = "") -> None:
+    operational_shops = available_shops()
     _execute("INSERT INTO dbo.inspection_runs (run_date, status, started_at) VALUES (?, 'running', ?)",
              today, _db_time(_utc_now()))
     rows = _eligible_recorders()
     seen_recorders: set[tuple[str, str, str]] = set()
     exclusions = ChannelExclusions(snapshot_dir)
-    plans = [(index, row, _prepare_recorder(today, index, row, seen_recorders, shared_password, exclusions, hikvision_password))
-             for index, row in enumerate(rows, 1)]
+    plans = []
+    for index, row in enumerate(rows, 1):
+        shop, region = (row[0] or "").strip(), (row[1] or "").strip()
+        if shop and shop not in operational_shops:
+            _add_item(today, index, shop[:50], region[:20], 0, "", "skipped", "none",
+                      BRANCH_SKIPPED)
+            continue
+        plans.append((index, row, _prepare_recorder(today, index, row, seen_recorders, shared_password,
+                                                    exclusions, hikvision_password)))
     for index, row, plan in plans:
         if plan is None:
             continue

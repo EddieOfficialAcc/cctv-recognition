@@ -795,6 +795,7 @@ class SnapshotAnalysisTest(SqlServerArchiveTestCase):
             ("app.snapshot_batches.RecorderSettings", settings),
             ("app.snapshot_analysis_api.RecorderSettings", settings),
             ("app.snapshot_batches._eligible_recorders", [("001", "Hong Kong", "192.0.2.1:81", quantity)]),
+            ("app.snapshot_batches.available_shops", frozenset({"001"})),
             ("app.snapshot_analysis_api.vision_configured", True),
         ):
             mock = patch(target, return_value=result)

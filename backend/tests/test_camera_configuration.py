@@ -19,6 +19,9 @@ from app.recorder import RecorderSettings
 @patch.dict(os.environ, {"SNAPSHOT_ANALYSIS_WORKER_ENABLED": "false"})
 class CameraConfigurationTest(unittest.TestCase):
     def setUp(self) -> None:
+        branches = patch("app.camera_configuration.available_shops", return_value=frozenset({"001"}))
+        branches.start()
+        self.addCleanup(branches.stop)
         monitoring = patch("app.camera_configuration.snapshot_check_finished")
         self.monitoring = monitoring.start()
         self.addCleanup(monitoring.stop)

@@ -121,6 +121,13 @@ export interface CameraConfigurationPage {
   page_size: number
 }
 
+export interface OperationalBranchesStatus {
+  configured: boolean
+  last_success_at: string | null
+  shop_count: number
+  last_error: string | null
+}
+
 export interface BrandProgress {
   brand: Exclude<CameraBrandFilter, ''> | 'UNKNOWN'
   total: number
@@ -322,6 +329,7 @@ export const captureIssueKeys = {
   authentication_blocked: 'captureIssueAuthenticationBlocked', endpoint: 'captureIssueEndpoint',
   request: 'captureIssueRequest', invalid_image: 'captureIssueInvalidImage', storage: 'captureIssueStorage',
   configuration: 'captureIssueConfiguration', excluded: 'captureIssueExcluded',
+  branch_ineligible: 'captureIssueBranchIneligible',
   rtsp: 'captureIssueRtsp', unknown: 'captureIssueUnknown',
 } as const satisfies Record<string, MessageKey>
 
@@ -373,6 +381,13 @@ function isCameraConfigurationPage(value: unknown): value is CameraConfiguration
       ['port', 'cam_qty'].every(key => row[key] === null || typeof row[key] === 'number') &&
       typeof row.credentials_complete === 'boolean',
     )
+}
+
+function isOperationalBranchesStatus(value: unknown): value is OperationalBranchesStatus {
+  return isObject(value) && typeof value.configured === 'boolean' &&
+    (value.last_success_at === null || isDate(value.last_success_at)) &&
+    typeof value.shop_count === 'number' && Number.isSafeInteger(value.shop_count) && value.shop_count >= 0 &&
+    (value.last_error === null || typeof value.last_error === 'string')
 }
 
 function isInspectionRun(value: unknown): value is InspectionRun {
@@ -689,6 +704,15 @@ export function fetchVerification(recordId: string, signal: AbortSignal) {
 
 export type CameraBrandFilter = '' | 'DAHAU' | 'HIKVISION'
 export type CameraCompanyFilter = '' | 'BestMart360' | 'FoodVilla'
+
+export function fetchOperationalBranches(signal?: AbortSignal) {
+  return request('/api/operational-branches', isOperationalBranchesStatus, { signal, cache: 'no-store' })
+}
+
+export function refreshOperationalBranches() {
+  return request('/api/operational-branches/refresh', isOperationalBranchesStatus,
+    { method: 'POST', headers: { 'X-Requested-With': 'XMLHttpRequest' } })
+}
 
 export function fetchCameraConfiguration(
   page: number, signal: AbortSignal, brand: CameraBrandFilter, region: '' | Region, company: CameraCompanyFilter,

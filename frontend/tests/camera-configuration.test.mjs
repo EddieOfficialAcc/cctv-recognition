@@ -4,6 +4,68 @@ import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { createServer } from 'vite'
 
+test('operational branch API validates status and sends refresh with CSRF header', async () => {
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom' })
+  const oldFetch = globalThis.fetch
+  try {
+    const api = await server.ssrLoadModule('/src/api.ts')
+    const calls = []
+    let response = { configured: true, last_success_at: null, shop_count: 0, last_error: null }
+    globalThis.fetch = async (url, options) => {
+      calls.push({ url, options })
+      return Response.json(response)
+    }
+    const signal = new AbortController().signal
+    assert.deepEqual(await api.fetchOperationalBranches(signal), response)
+    response = { configured: true, last_success_at: '2026-12-11T00:00:00Z', shop_count: 42, last_error: 'Failed' }
+    assert.deepEqual(await api.refreshOperationalBranches(), response)
+    assert.equal(calls[0].url, '/api/operational-branches')
+    assert.equal(calls[0].options.signal, signal)
+    assert.equal(calls[0].options.cache, 'no-store')
+    assert.equal(calls[1].url, '/api/operational-branches/refresh')
+    assert.equal(calls[1].options.method, 'POST')
+    assert.equal(calls[1].options.headers['X-Requested-With'], 'XMLHttpRequest')
+    for (const invalid of [
+      { ...response, last_success_at: 'invalid' },
+      { ...response, shop_count: -1 },
+      { ...response, last_error: undefined },
+    ]) {
+      response = invalid
+      await assert.rejects(api.fetchOperationalBranches(signal), error => error.code === 'responseError')
+    }
+    globalThis.fetch = async () => Response.json({ detail: 'Unavailable' }, { status: 503 })
+    await assert.rejects(api.refreshOperationalBranches(), error => error.code === 'storageError')
+  } finally {
+    globalThis.fetch = oldFetch
+    await server.close()
+  }
+})
+
+test('camera configuration shows localized branch sync controls and schedule', async () => {
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom' })
+  const oldStorage = globalThis.localStorage
+  try {
+    const { CameraConfiguration } = await server.ssrLoadModule('/src/components/CameraConfiguration.tsx')
+    const { LocaleContext, useLanguageState } = await server.ssrLoadModule('/src/localization.ts')
+    for (const [language, title, button, schedule] of [
+      ['en', 'Operational branch sync', 'Refresh branches', 'excluding Hong Kong public holidays'],
+      ['zh-Hant', '營運分店同步', '更新分店', '香港公眾假期除外'],
+      ['zh-Hans', '运营分店同步', '更新分店', '香港公众假期除外'],
+    ]) {
+      globalThis.localStorage = { getItem: () => language }
+      function Provider({ children }) {
+        return React.createElement(LocaleContext.Provider, { value: useLanguageState() }, children)
+      }
+      const html = renderToStaticMarkup(React.createElement(Provider, null, React.createElement(CameraConfiguration)))
+      for (const text of [title, button, schedule, '08:00']) assert.ok(html.includes(text))
+    }
+  } finally {
+    if (oldStorage === undefined) delete globalThis.localStorage
+    else globalThis.localStorage = oldStorage
+    await server.close()
+  }
+})
+
 test('camera configuration sends combined filters and omits empty filters', async () => {
   const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom' })
   const oldFetch = globalThis.fetch

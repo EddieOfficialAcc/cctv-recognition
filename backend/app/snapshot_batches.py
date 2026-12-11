@@ -27,6 +27,7 @@ from app.database import DatabaseSettings, connect
 from app.inspection import InvalidScreenshot, prepare_screenshot
 from app.storage_history import snapshot_check_finished
 from app.inspection_reports import CaptureIssue, Item, ItemPage, Run
+from app.operational_branches import BRANCH_SKIPPED, BranchUnavailable, available_shops
 from app.recorder import (
     MAX_CHANNELS, Recorder, RecorderAuthenticationError, RecorderChannelNotFoundError,
     RecorderError, RecorderSettings, _address,
@@ -245,6 +246,8 @@ def _refresh_reports(root: Path) -> None:
 def _storage_errors():
     try:
         yield
+    except BranchUnavailable as error:
+        raise HTTPException(503, str(error)) from None
     except QueueError as error:
         logger.error("Snapshot AI queue operation failed: %s", error)
         raise HTTPException(503, "AI review storage or configuration unavailable.") from None
@@ -269,6 +272,7 @@ def _plan_batch(password: str, root: Path | None = None,
                          channel_audit_max=channel_audit_max)
     recorders: dict[int, Recorder] = {}
     seen: set[tuple[str, str, str]] = set()
+    operational_shops = available_shops()
     rows = (_eligible_recorders(include_missing_addresses=True, brand=brand_filter)
             if brand_filter else _eligible_recorders(include_missing_addresses=True))
     for index, row in enumerate(rows, 1):
@@ -284,6 +288,14 @@ def _plan_batch(password: str, root: Path | None = None,
             elif normalized_brand == "HIKVISION":
                 report.recorder_brands[index] = "HIKVISION"
         shop, region = (shop or "").strip(), (region or "").strip()
+        if shop and shop not in operational_shops:
+            report.items.append(Item(
+                id=uuid4(), recorder_index=index, shop_code=shop[:50], region=region[:20],
+                channel=0, camera_name="", status="skipped", coverage_method="none",
+                message=BRANCH_SKIPPED,
+                captured_at=None, has_evidence=False, has_record=False, can_exclude=False,
+            ))
+            continue
         message = ""
         excluded: dict[int, str] = {}
         try:
@@ -357,6 +369,8 @@ class CaptureStoppedError(RuntimeError):
 def _failure_reason(error: Exception) -> str:
     if isinstance(error, CaptureStoppedError):
         return "Backend stopped before scheduled capture completed. Saved snapshots and AI jobs are retained."
+    if isinstance(error, BranchUnavailable):
+        return str(error)
     if isinstance(error, SnapshotStorageError):
         return str(error)
     if isinstance(error, OSError):
@@ -392,6 +406,8 @@ def _capture_batch(root: Path, report: BatchReport, recorders: dict[int, Recorde
     try:
         exclusions = ChannelExclusions(root)
         queue = AnalysisQueue(root)
+        operational_shops = available_shops()
+        next_branch_check = clock.monotonic() + 60
         present: dict[int, set[int]] = {}
         not_found: dict[int, set[int]] = {}
         rejected: set[int] = set()
@@ -407,6 +423,9 @@ def _capture_batch(root: Path, report: BatchReport, recorders: dict[int, Recorde
             while ready or active:
                 stopping = stopped is not None and stopped.is_set()
                 while ready and len(active) < concurrency and not stopping:
+                    if clock.monotonic() >= next_branch_check:
+                        operational_shops = available_shops()
+                        next_branch_check = clock.monotonic() + 60
                     stop_brands = queue.capture_stops_at_boundary(report.id) - applied_stops
                     if stop_brands:
                         for pending in report.items:
@@ -425,6 +444,15 @@ def _capture_batch(root: Path, report: BatchReport, recorders: dict[int, Recorde
                     while items and items[0].status != "pending":
                         items.popleft()
                     if not items:
+                        continue
+                    if items[0].shop_code not in operational_shops:
+                        while items:
+                            pending = items.popleft()
+                            if pending.status == "pending":
+                                pending.status = "skipped"
+                                pending.message = BRANCH_SKIPPED
+                                pending.can_exclude = False
+                        write_progress()
                         continue
                     item = items.popleft()
                     with closing(connection.cursor()) as cursor:
@@ -741,7 +769,8 @@ def batch_items(batch_id: UUID, page: Annotated[int, Query(ge=1)] = 1,
     page_keys = {index: keys[index] for index in indices if index in keys}
     excluded = ChannelExclusions(root).get_many(set(page_keys.values())) if page_keys else {}
     items = [item.model_copy(update={
-        "can_exclude": item.channel > 0 and item.recorder_index in page_keys,
+        "can_exclude": (item.channel > 0 and item.recorder_index in page_keys
+                        and item.capture_issue != "branch_ineligible"),
         "excluded": item.channel in excluded.get(page_keys.get(item.recorder_index, ""), {}),
     }) for item in page_items]
     return ItemPage(items=items, total=len(matches),
@@ -781,7 +810,7 @@ def set_channel_exclusion(batch_id: UUID, item_id: UUID,
     if item is None:
         raise HTTPException(404, "Snapshot batch item not found.")
     key = _report_recorder_keys(report).get(item.recorder_index)
-    if item.channel < 1 or key is None:
+    if item.channel < 1 or key is None or item.capture_issue == "branch_ineligible":
         raise HTTPException(409, "A unique current recorder configuration is required to exclude this channel.")
     ChannelExclusions(root).set_skipped(key, item.channel, selection.skip)
     return selection

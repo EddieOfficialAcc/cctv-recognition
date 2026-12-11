@@ -3,6 +3,7 @@ import { fetchCameraConfiguration, type CameraBrandFilter, type CameraCompanyFil
 import { useLocale } from '../localization'
 import { Icon } from './Icon'
 import { ManualSnapshot } from './ManualSnapshot'
+import { OperationalBranches } from './OperationalBranches'
 
 export function CameraConfiguration() {
   const { t, formatDate, errorMessage } = useLocale()
@@ -61,6 +62,7 @@ export function CameraConfiguration() {
         </button>
       </div>
     </div>
+    <OperationalBranches />
     <section className="records-panel" aria-labelledby="config-title">
       <div className="panel-heading">
         <div className="section-heading"><h2 id="config-title">{t('cameraConfiguration')}</h2></div>

@@ -268,6 +268,14 @@ h1 { font-size: 29px; font-weight: 650; color: #172b43; letter-spacing: -.8px; l
 .record-shop-notice { padding: 0 20px; }
 .panel-heading { padding: 22px 24px 18px; display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 .records-panel .panel-heading { flex-wrap: wrap; }
+.operational-branches .panel-heading p { color: #596d84; font-size: 12px; line-height: 1.6; margin-top: 5px; }
+.operational-branches-body { padding: 0 clamp(15px, 3vw, 24px) 20px; color: #405169; font-size: 12px; }
+.operational-branches-metrics { display: flex; flex-wrap: wrap; gap: 12px 32px; margin: 0; }
+.operational-branches-metrics > div { min-width: 130px; overflow-wrap: anywhere; }
+.operational-branches-metrics dt { color: #596d84; }
+.operational-branches-metrics dd { margin: 4px 0 0; font-weight: 600; }
+.operational-branches-body .error-message { margin-top: 12px; }
+.operational-branches-body .text-button { margin-left: 10px; }
 .button.danger { color: #a11b32; border-color: #e4b7bf; }
 .record-actions { display: flex; flex-wrap: wrap; gap: 12px; }
 .delete-warning { margin-top: 12px; }

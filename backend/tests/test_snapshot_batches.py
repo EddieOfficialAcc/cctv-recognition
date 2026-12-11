@@ -83,6 +83,21 @@ class CaptureReviewApiTest(unittest.TestCase):
         self.exclusions.get_many.assert_called_once_with({"recorder-2"})
         self.exclusions.get.assert_not_called()
 
+    def test_branch_skips_cannot_be_changed_into_channel_exclusions(self) -> None:
+        item = self.report.items[0].model_copy(update={
+            "status": "skipped", "has_evidence": False,
+            "message": batches.BRANCH_SKIPPED,
+        })
+        self.report.items = [item]
+        self.report.recorder_keys = {item.recorder_index: "recorder-one"}
+        path = f"/api/snapshot-batches/{self.report.id}/items"
+        result = self.client.get(path, params={"issue": "branch_ineligible"}).json()
+        self.assertEqual(result["total"], 1)
+        self.assertFalse(result["items"][0]["can_exclude"])
+        response = self.client.patch(f"{path}/{item.id}/exclusion", json={"skip": True})
+        self.assertEqual(response.status_code, 409)
+        self.exclusions.set_skipped.assert_not_called()
+
     def test_empty_capture_page_does_not_read_exclusions(self) -> None:
         response = self.client.get(f"/api/snapshot-batches/{self.report.id}/items",
                                    params={"status": "skipped", "brand": "DAHAU"})
@@ -313,6 +328,7 @@ class SnapshotBatchesTest(SqlServerArchiveTestCase):
             ("RecorderSettings", settings),
             ("_acquire_lock", MagicMock()),
             ("_eligible_recorders", [("001", "Hong Kong", "192.0.2.1:81", 3)]),
+            ("available_shops", frozenset({"001", "002", "003", "004"})),
         ):
             mock = patch(f"app.snapshot_batches.{target}", return_value=value)
             self.addCleanup(mock.stop)

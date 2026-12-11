@@ -24,6 +24,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app import snapshot_batches as batches
+from app.operational_branches import BranchUnavailable
 from app.recorder import RecorderSettings
 from app.scheduled_inspection import HONG_KONG
 from app.snapshot_analysis import AnalysisQueue, LEASE_SECONDS, QueueError
@@ -412,6 +413,9 @@ def capture_review(root: Path, occurrence: Occurrence, stopped: Event) -> tuple[
             if report.status == "stopped":
                 return "stopped", report.analysis_error
             return "interrupted", report.error or "Capture was interrupted. Open the batch report."
+    except BranchUnavailable as error:
+        logger.warning("Scheduled review %s skipped: %s", occurrence.id, error)
+        return "failed", str(error)
     except (QueueError, OSError, ValueError, pyodbc.Error) as error:
         logger.error("Scheduled review %s failed (%s).", occurrence.id, type(error).__name__)
         return "failed", "Scheduled capture failed. Check backend configuration, database and archive."
