@@ -194,14 +194,18 @@ Monday to Friday, excluding Hong Kong public holidays. It catches up after a
 restart on the same business day and makes at most one automatic attempt per
 day; a superuser can refresh it at any time using **Operational branch sync**
 in Camera configuration. The page shows the last successful refresh, shop count
-and any refresh error.
+and any refresh error. Expand the branch list to browse and search operational
+and closed shops separately by code or name; the list reflects the last
+successful refresh, including when a later refresh fails.
 
 The branch API is paginated and returns both active and inactive branches.
-Only entries with `active=true` are stored, keyed by their exact shop code
-(including leading zeroes). Manual batches, scheduled captures and individual
-snapshots skip shops not in this list. The batch capture log records skipped
-shops separately from channel exclusions. Long-running batches re-read the
-stored list at most once per minute; captures already in progress can finish.
+Both are stored with their names, keyed by their exact shop code (including
+leading zeroes). Only entries with `active=true` are eligible for manual
+batches, scheduled captures and individual snapshots; shops missing from the
+API are also skipped but are not classified as closed. The batch capture log
+records skipped shops separately from channel exclusions. Long-running batches
+re-read the stored list at most once per minute; captures already in progress
+can finish.
 This does not cancel AI reviews already queued for earlier snapshots or prevent
 manual review of historical evidence.
 
@@ -211,6 +215,8 @@ Apply the updated `backend/app/archive_schema.sql` before deploying. Set
 `http://192.168.1.198:8082/api/branches`. Do not commit tokens. The default
 URL uses unencrypted HTTP, so use HTTPS or a trusted encrypted network path.
 Restart the backend after changing the environment.
+After upgrading from the earlier active-only list, refresh branches once to
+populate names and closed shops; the list is unavailable until that succeeds.
 
 Capture is blocked until the first successful refresh, if the latest refresh
 fails, or if the last success predates the most recent required 08:00 business

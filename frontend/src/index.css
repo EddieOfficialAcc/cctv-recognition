@@ -276,6 +276,19 @@ h1 { font-size: 29px; font-weight: 650; color: #172b43; letter-spacing: -.8px; l
 .operational-branches-metrics dd { margin: 4px 0 0; font-weight: 600; }
 .operational-branches-body .error-message { margin-top: 12px; }
 .operational-branches-body .text-button { margin-left: 10px; }
+.branch-shops { margin-top: 16px; border-top: 1px solid #e4e9ef; padding-top: 14px; }
+.branch-shops-content { margin-top: 12px; }
+.branch-shops .button { padding: 8px 12px; }
+.branch-shops-toolbar, .branch-shops-tabs, .branch-shops-search { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.branch-shops-toolbar { justify-content: space-between; }
+.branch-shops-tabs .button[aria-pressed="true"] { background: #e8f0fc; border-color: #93b4e5; color: #174e97; }
+.branch-shops-search { flex: 0 1 340px; }
+.branch-shops-search input { min-width: 0; flex: 1; width: 180px; padding: 8px 10px; border: 1px solid #cad4e0; border-radius: 6px; font: inherit; }
+.branch-shops-hint { color: #596d84; margin: 10px 0; }
+.branch-shops .table-container { min-height: 0; max-height: 360px; overflow: auto; }
+.branch-shops td, .branch-shops th { padding: 9px 12px; overflow-wrap: anywhere; white-space: normal; }
+.branch-shops th { position: sticky; top: 0; background: #f5f8fc; }
+.branch-shops .table-footer { padding: 12px 0 0; flex-wrap: wrap; }
 .button.danger { color: #a11b32; border-color: #e4b7bf; }
 .record-actions { display: flex; flex-wrap: wrap; gap: 12px; }
 .delete-warning { margin-top: 12px; }

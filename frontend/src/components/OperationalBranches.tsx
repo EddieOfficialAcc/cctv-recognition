@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { fetchOperationalBranches, refreshOperationalBranches, type OperationalBranchesStatus } from '../api'
 import { useLocale } from '../localization'
 import { Icon } from './Icon'
+import { OperationalBranchShops } from './OperationalBranchShops'
 
 export function OperationalBranches() {
   const { t, formatDate } = useLocale()
@@ -10,6 +11,7 @@ export function OperationalBranches() {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<'load' | 'refresh' | null>(null)
   const [reload, setReload] = useState(0)
+  const [shopsRefresh, setShopsRefresh] = useState(0)
 
   useEffect(() => {
     const controller = new AbortController()
@@ -37,6 +39,7 @@ export function OperationalBranches() {
       }
     } finally {
       setBusy(false)
+      setShopsRefresh(value => value + 1)
     }
   }
 
@@ -65,6 +68,7 @@ export function OperationalBranches() {
           setLoading(true); setError(null); setReload(value => value + 1)
         }}>{t('tryAgain')}</button>}
       </div>}
+      <OperationalBranchShops refreshKey={shopsRefresh} />
     </div>
   </section>
 }

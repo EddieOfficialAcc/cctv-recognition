@@ -128,6 +128,15 @@ export interface OperationalBranchesStatus {
   last_error: string | null
 }
 
+export type OperationalShopStatus = 'active' | 'closed'
+
+export interface OperationalShopPage {
+  items: { code: string; name: string }[]
+  total: number
+  page: number
+  page_size: number
+}
+
 export interface BrandProgress {
   brand: Exclude<CameraBrandFilter, ''> | 'UNKNOWN'
   total: number
@@ -388,6 +397,16 @@ function isOperationalBranchesStatus(value: unknown): value is OperationalBranch
     (value.last_success_at === null || isDate(value.last_success_at)) &&
     typeof value.shop_count === 'number' && Number.isSafeInteger(value.shop_count) && value.shop_count >= 0 &&
     (value.last_error === null || typeof value.last_error === 'string')
+}
+
+function isOperationalShopPage(value: unknown): value is OperationalShopPage {
+  return isObject(value) &&
+    typeof value.total === 'number' && Number.isSafeInteger(value.total) && value.total >= 0 &&
+    typeof value.page === 'number' && Number.isSafeInteger(value.page) && value.page >= 1 &&
+    typeof value.page_size === 'number' && Number.isSafeInteger(value.page_size) &&
+    value.page_size >= 1 && value.page_size <= 100 &&
+    Array.isArray(value.items) && value.items.length <= value.page_size && value.items.length <= value.total &&
+    value.items.every(item => isObject(item) && typeof item.code === 'string' && typeof item.name === 'string')
 }
 
 function isInspectionRun(value: unknown): value is InspectionRun {
@@ -712,6 +731,14 @@ export function fetchOperationalBranches(signal?: AbortSignal) {
 export function refreshOperationalBranches() {
   return request('/api/operational-branches/refresh', isOperationalBranchesStatus,
     { method: 'POST', headers: { 'X-Requested-With': 'XMLHttpRequest' } })
+}
+
+export function fetchOperationalShops(
+  status: OperationalShopStatus, page: number, search: string, signal?: AbortSignal, pageSize = 20,
+) {
+  const params = new URLSearchParams({ status, page: String(page), page_size: String(pageSize) })
+  if (search.trim()) params.set('search', search.trim())
+  return request(`/api/operational-branches/shops?${params}`, isOperationalShopPage, { signal, cache: 'no-store' })
 }
 
 export function fetchCameraConfiguration(

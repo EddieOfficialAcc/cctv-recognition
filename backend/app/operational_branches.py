@@ -1,4 +1,5 @@
 """Shared operational branch snapshot and independent daily synchronizer."""
+from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
 from functools import lru_cache
 from http.client import HTTPException as HTTPClientError
@@ -6,12 +7,13 @@ import json
 import logging
 from pathlib import Path
 from threading import Event, Thread
+from typing import Annotated, Literal
 from urllib.parse import urlencode, urlsplit, urlunsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 from zoneinfo import ZoneInfo
 
 import pyodbc
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from holidays import country_holidays
 from pydantic import BaseModel, SecretStr, ValidationError
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -61,6 +63,25 @@ class BranchStatus(BaseModel):
     last_error: str | None
 
 
+@dataclass(frozen=True)
+class Branch:
+    code: str
+    name: str
+    active: bool
+
+
+class BranchListItem(BaseModel):
+    code: str
+    name: str
+
+
+class BranchPage(BaseModel):
+    items: list[BranchListItem]
+    total: int
+    page: int
+    page_size: int
+
+
 def _token(settings: BranchSettings) -> str:
     return (settings.token.get_secret_value().strip()
             or _SupportTokenSettings().token.get_secret_value().strip())
@@ -104,13 +125,13 @@ class _NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def _fetch_branches(url: str, token: str) -> frozenset[str]:
+def _fetch_branches(url: str, token: str) -> list[Branch]:
     parts = urlsplit(url)
     if parts.scheme not in ("http", "https") or not parts.hostname or parts.username or parts.password or parts.query or parts.fragment:
         raise ValueError("Invalid branch API URL")
     opener = build_opener(ProxyHandler({}), _NoRedirect())
     codes: set[str] = set()
-    active: set[str] = set()
+    branches: list[Branch] = []
     ids: set[str] = set()
     expected_total = expected_pages = expected_size = None
     page = 1
@@ -150,24 +171,24 @@ def _fetch_branches(url: str, token: str) -> frozenset[str]:
                 raise ValueError("Invalid branch ID")
             branch_id = str(branch_id)
             attributes = row["attributes"]
-            code, enabled = attributes.get("code"), attributes.get("active")
+            code, enabled, name = attributes.get("code"), attributes.get("active"), attributes.get("name")
             if (not isinstance(code, str) or not code or code != code.strip()
                     or len(code.encode("utf-16-le")) > 100 or type(enabled) is not bool
+                    or (name is not None and (not isinstance(name, str) or len(name.encode("utf-16-le")) > 512))
                     or code in codes or branch_id in ids):
                 raise ValueError("Invalid or duplicate branch")
             codes.add(code)
             ids.add(branch_id)
-            if enabled:
-                active.add(code)
+            branches.append(Branch(code=code, name=name.strip() if name else "", active=enabled))
         if page == pages:
-            return frozenset(active)
+            return branches
         page += 1
 
 
 def _read_state(db, *, hold: bool = False):
     hint = " WITH (HOLDLOCK)" if hold else ""
     row = db.execute(
-        "SELECT last_attempt_at, last_success_at, last_error, last_scheduled_day "
+        "SELECT last_attempt_at, last_success_at, last_error, last_scheduled_day, details_synced_at "
         f"FROM dbo.operational_branch_state{hint} WHERE id=1"
     ).fetchone()
     if row is None:
@@ -238,10 +259,14 @@ def _refresh(settings: BranchSettings, scheduled_day: date | None = None) -> boo
                 raise BranchSyncError("Operational branch synchronization failed.") from None
             db.execute("UPDATE dbo.operational_branch_state SET last_error=last_error WHERE id=1")
             db.execute("DELETE FROM dbo.operational_branches")
-            db.executemany("INSERT INTO dbo.operational_branches(code) VALUES(?)",
-                           [(code,) for code in sorted(shops)])
-            db.execute("UPDATE dbo.operational_branch_state SET last_success_at=?, last_error=NULL WHERE id=1",
-                       (_db_time(_utc_now()),))
+            db.execute("DELETE FROM dbo.closed_branches")
+            db.executemany("INSERT INTO dbo.operational_branches(code, name) VALUES(?, ?)",
+                           [(shop.code, shop.name) for shop in shops if shop.active])
+            db.executemany("INSERT INTO dbo.closed_branches(code, name) VALUES(?, ?)",
+                           [(shop.code, shop.name) for shop in shops if not shop.active])
+            synced_at = _db_time(_utc_now())
+            db.execute("UPDATE dbo.operational_branch_state SET last_success_at=?, last_error=NULL, details_synced_at=? WHERE id=1",
+                       (synced_at, synced_at))
             db.connection.commit()
             return True
         finally:
@@ -294,6 +319,39 @@ def branch_status() -> BranchStatus:
         return _status(BranchSettings())
     except (pyodbc.Error, ValidationError, OSError, BranchUnavailable):
         raise HTTPException(503, "Operational branch status is unavailable.") from None
+
+
+@router.get("/shops", response_model=BranchPage)
+def list_branches(
+    status: Literal["active", "closed"],
+    page: Annotated[int, Query(ge=1, le=2147483647)] = 1,
+    page_size: Annotated[int, Query(ge=1, le=100)] = 20,
+    search: Annotated[str, Query(max_length=100)] = "",
+) -> BranchPage:
+    try:
+        with archive_connection() as db:
+            state = _read_state(db, hold=True)
+            if (state["details_synced_at"] is None
+                    or state["details_synced_at"] != state["last_success_at"]):
+                raise BranchUnavailable("Refresh branches to load shop details.")
+            term = search.strip()
+            table = "dbo.operational_branches" if status == "active" else "dbo.closed_branches"
+            where = ("(?='' OR CHARINDEX(?, code COLLATE Latin1_General_100_CI_AS)>0 "
+                     "OR CHARINDEX(?, name COLLATE Latin1_General_100_CI_AS)>0)")
+            parameters = (term, term, term)
+            total = db.execute(f"SELECT COUNT(*) AS total FROM {table} WHERE {where}",
+                               parameters).fetchone()["total"]
+            rows = db.execute(
+                f"SELECT code, name FROM {table} WHERE {where} ORDER BY code "
+                "OFFSET ? ROWS FETCH NEXT ? ROWS ONLY",
+                (*parameters, (page - 1) * page_size, page_size),
+            ).fetchall()
+            return BranchPage(items=[BranchListItem(code=row["code"], name=row["name"]) for row in rows],
+                              total=total, page=page, page_size=page_size)
+    except BranchUnavailable as error:
+        raise HTTPException(503, str(error)) from None
+    except (pyodbc.Error, ValidationError, OSError):
+        raise HTTPException(503, "Operational branch list is unavailable.") from None
 
 
 @router.post("/refresh", response_model=BranchStatus)

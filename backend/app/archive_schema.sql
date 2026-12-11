@@ -236,13 +236,24 @@ IF OBJECT_ID(N'dbo.operational_branch_state', N'U') IS NULL
         last_attempt_at DATETIME2 NULL,
         last_success_at DATETIME2 NULL,
         last_error NVARCHAR(200) NULL,
-        last_scheduled_day DATE NULL
+        last_scheduled_day DATE NULL,
+        details_synced_at DATETIME2 NULL
     );
+IF COL_LENGTH('dbo.operational_branch_state', 'details_synced_at') IS NULL
+    ALTER TABLE dbo.operational_branch_state ADD details_synced_at DATETIME2 NULL;
 IF NOT EXISTS (SELECT 1 FROM dbo.operational_branch_state WHERE id=1)
     INSERT INTO dbo.operational_branch_state(id) VALUES(1);
 IF OBJECT_ID(N'dbo.operational_branches', N'U') IS NULL
     CREATE TABLE dbo.operational_branches (
-        code NVARCHAR(50) COLLATE Latin1_General_100_BIN2 NOT NULL PRIMARY KEY
+        code NVARCHAR(50) COLLATE Latin1_General_100_BIN2 NOT NULL PRIMARY KEY,
+        name NVARCHAR(256) NOT NULL DEFAULT ''
+    );
+IF COL_LENGTH('dbo.operational_branches', 'name') IS NULL
+    ALTER TABLE dbo.operational_branches ADD name NVARCHAR(256) NOT NULL DEFAULT '';
+IF OBJECT_ID(N'dbo.closed_branches', N'U') IS NULL
+    CREATE TABLE dbo.closed_branches (
+        code NVARCHAR(50) COLLATE Latin1_General_100_BIN2 NOT NULL PRIMARY KEY,
+        name NVARCHAR(256) NOT NULL DEFAULT ''
     );
 
 COMMIT TRANSACTION;

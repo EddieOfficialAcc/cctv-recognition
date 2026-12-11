@@ -6,7 +6,7 @@ from contextlib import contextmanager
 from datetime import date, datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 import pyodbc
 from fastapi import FastAPI
@@ -21,17 +21,18 @@ def page(number, size, total, rows):
     }}}
 
 
-def branch(id, code, active):
-    return {"id": id, "attributes": {"code": code, "active": active}}
+def branch(id, code, active, name=None):
+    return {"id": id, "attributes": {"code": code, "active": active, "name": name or f"Shop {code}"}}
 
 
 def request(app, method, path):
     messages = []
 
     async def run():
+        parts = urlsplit(path)
         scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1",
-                 "method": method, "scheme": "http", "path": path, "raw_path": path.encode(),
-                 "query_string": b"", "headers": [], "client": ("127.0.0.1", 1),
+                 "method": method, "scheme": "http", "path": parts.path, "raw_path": parts.path.encode(),
+                 "query_string": parts.query.encode(), "headers": [], "client": ("127.0.0.1", 1),
                  "server": ("test", 80), "root_path": ""}
 
         async def receive():
@@ -63,7 +64,8 @@ class FakeDatabase:
     def __init__(self):
         self.saved = {
             "last_attempt_at": None, "last_success_at": datetime(2026, 12, 4),
-            "last_error": None, "last_scheduled_day": None, "shops": {"old"},
+            "last_error": None, "last_scheduled_day": None, "details_synced_at": datetime(2026, 12, 4),
+            "shops": {"old": ("Old shop", True)},
         }
         self.state = copy.deepcopy(self.saved)
         self.connection = self
@@ -86,25 +88,42 @@ class FakeDatabase:
         if "SELECT last_attempt_at" in sql:
             return Result([self.state])
         if "SELECT COUNT" in sql:
-            return Result([{"shop_count": len(self.state["shops"])}])
+            if "AS shop_count" in sql:
+                return Result([{"shop_count": sum(active for _, active in self.state["shops"].values())}])
+            active, term = "dbo.closed_branches" not in sql, params[0]
+            shops = [(code, name) for code, (name, enabled) in self.state["shops"].items()
+                     if enabled == active and (not term or term.casefold() in code.casefold()
+                                               or term.casefold() in name.casefold())]
+            return Result([{"total": len(shops)}])
+        if "SELECT code, name" in sql:
+            active, term = "dbo.closed_branches" not in sql, params[0]
+            offset, limit = params[-2:]
+            shops = sorted((code, name) for code, (name, enabled) in self.state["shops"].items()
+                           if enabled == active and (not term or term.casefold() in code.casefold()
+                                                     or term.casefold() in name.casefold()))
+            return Result([{"code": code, "name": name} for code, name in shops[offset:offset + limit]])
         if "SELECT code" in sql:
-            return Result([{"code": code} for code in self.state["shops"]])
+            return Result([{"code": code} for code, (_, active) in self.state["shops"].items() if active])
         if "SET last_attempt_at" in sql:
             self.state["last_attempt_at"], self.state["last_error"], day = params
             if day is not None:
                 self.state["last_scheduled_day"] = day
         elif "SET last_success_at" in sql:
             self.state["last_success_at"], self.state["last_error"] = params[0], None
+            self.state["details_synced_at"] = params[1]
         elif "SET last_error=?" in sql:
             self.state["last_error"] = params[0]
         elif "DELETE FROM dbo.operational_branches" in sql:
-            self.state["shops"].clear()
+            self.state["shops"] = {code: value for code, value in self.state["shops"].items() if not value[1]}
+        elif "DELETE FROM dbo.closed_branches" in sql:
+            self.state["shops"] = {code: value for code, value in self.state["shops"].items() if value[1]}
         return Result([])
 
     def executemany(self, sql, rows):
         if self.fail_insert:
             raise pyodbc.Error("private database detail")
-        self.state["shops"].update(row[0] for row in rows)
+        active = "dbo.closed_branches" not in sql
+        self.state["shops"].update({code: (name, active) for code, name in rows})
 
 
 class BranchTests(unittest.TestCase):
@@ -138,12 +157,14 @@ class BranchTests(unittest.TestCase):
             result = branches._fetch_branches("http://example.invalid/api/branches", "placeholder")
         return result, opener, factory
 
-    def test_paginated_response_preserves_codes_and_excludes_inactive(self):
+    def test_paginated_response_preserves_active_and_closed_shops(self):
         result, opener, factory = self.fetch([
             page(1, 2, 3, [branch(1, "001", True), branch(2, "002", False)]),
             page(2, 2, 3, [branch(3, "003", True)]),
         ])
-        self.assertEqual(result, frozenset({"001", "003"}))
+        self.assertEqual(result, [branches.Branch("001", "Shop 001", True),
+                                  branches.Branch("002", "Shop 002", False),
+                                  branches.Branch("003", "Shop 003", True)])
         requests = [call.args[0] for call in opener.open.call_args_list]
         self.assertEqual(parse_qs(urlsplit(requests[1].full_url).query),
                          {"pagination[page]": ["2"], "pagination[pageSize]": ["500"]})
@@ -168,6 +189,18 @@ class BranchTests(unittest.TestCase):
             with self.subTest(payloads=payloads), self.assertRaises(ValueError):
                 self.fetch(payloads)
 
+    def test_invalid_branch_name_does_not_replace_snapshot(self):
+        row = branch(1, "001", True)
+        row["attributes"]["name"] = {"unexpected": "object"}
+        with self.assertRaises(ValueError):
+            self.fetch([page(1, 1, 1, [row])])
+
+    def test_branch_names_preserve_unicode_and_allow_missing_values(self):
+        row = branch(2, "002", False)
+        row["attributes"]["name"] = None
+        result, _, _ = self.fetch([page(1, 2, 2, [branch(1, "001", True, " 店舖 "), row])])
+        self.assertEqual(result, [branches.Branch("001", "店舖", True), branches.Branch("002", "", False)])
+
     def test_failure_preserves_snapshot_and_is_not_retried_on_scheduled_day(self):
         day = date(2026, 12, 7)
         with patch.object(branches, "_fetch_branches", side_effect=ValueError("private")) as fetch:
@@ -175,22 +208,24 @@ class BranchTests(unittest.TestCase):
                 branches._refresh(self.settings, day)
             self.assertFalse(branches._refresh(self.settings, day))
         self.assertEqual(fetch.call_count, 1)
-        self.assertEqual(self.db.saved["shops"], {"old"})
+        self.assertEqual(self.db.saved["shops"], {"old": ("Old shop", True)})
         self.assertEqual(self.db.saved["last_scheduled_day"], day)
         self.assertEqual(self.db.saved["last_error"], "Branch synchronization failed.")
         with self.assertRaises(branches.BranchUnavailable):
             branches.available_shops()
 
     def test_atomic_replace_and_insert_failure(self):
-        with patch.object(branches, "_fetch_branches", return_value=frozenset({"001", "003"})):
+        shops = [branches.Branch("001", "Open", True), branches.Branch("003", "Closed", False)]
+        with patch.object(branches, "_fetch_branches", return_value=shops):
             self.db.fail_insert = True
             with self.assertRaises(pyodbc.Error):
                 branches._refresh(self.settings)
-            self.assertEqual(self.db.saved["shops"], {"old"})
+            self.assertEqual(self.db.saved["shops"], {"old": ("Old shop", True)})
             self.assertEqual(self.db.saved["last_error"], "Synchronization did not complete.")
             self.db.fail_insert = False
             self.assertTrue(branches._refresh(self.settings))
-        self.assertEqual(self.db.saved["shops"], {"001", "003"})
+        self.assertEqual(self.db.saved["shops"], {"001": ("Open", True), "003": ("Closed", False)})
+        self.assertEqual(branches.available_shops(), frozenset({"001"}))
         self.assertIsNone(self.db.saved["last_error"])
         self.assertIsNotNone(self.db.saved["last_success_at"])
         state_lock = self.db.statements.index("UPDATE dbo.operational_branch_state SET last_error=last_error WHERE id=1")
@@ -275,6 +310,35 @@ class BranchTests(unittest.TestCase):
         app.dependency_overrides.clear()
         self.assertEqual(request(app, "GET", "/api/operational-branches")[0], 401)
         self.assertIn(request(app, "POST", "/api/operational-branches/refresh")[0], (401, 403))
+
+    def test_branch_lists_filter_search_and_paginate_without_changing_capture_eligibility(self):
+        self.db.state["shops"] = {
+            "001": ("Open Alpha", True), "002": ("Open Beta", True),
+            "003": ("Closed Alpha", False), "004": ("Closed Beta", False),
+        }
+        app = FastAPI()
+        app.include_router(branches.router)
+        app.dependency_overrides[require_superuser] = lambda: "admin"
+        status, response = request(app, "GET", "/api/operational-branches/shops?" + urlencode({
+            "status": "active", "page": 2, "page_size": 1,
+        }))
+        self.assertEqual(status, 200)
+        self.assertEqual(response, {"items": [{"code": "002", "name": "Open Beta"}],
+                                    "total": 2, "page": 2, "page_size": 1})
+        status, response = request(app, "GET", "/api/operational-branches/shops?" + urlencode({
+            "status": "closed", "search": "alpha",
+        }))
+        self.assertEqual(status, 200)
+        self.assertEqual(response["items"], [{"code": "003", "name": "Closed Alpha"}])
+        self.assertEqual(response["total"], 1)
+        self.assertEqual(request(app, "GET", "/api/operational-branches/shops?status=unknown")[0], 422)
+        self.assertEqual(request(app, "GET", "/api/operational-branches/shops?status=active&page_size=101")[0], 422)
+        self.db.state["details_synced_at"] = None
+        self.assertEqual(request(app, "GET", "/api/operational-branches/shops?status=closed")[0], 503)
+        self.db.state["details_synced_at"] = datetime(2026, 12, 3)
+        self.assertEqual(request(app, "GET", "/api/operational-branches/shops?status=closed")[0], 503)
+        app.dependency_overrides.clear()
+        self.assertEqual(request(app, "GET", "/api/operational-branches/shops?status=active")[0], 401)
 
     def test_manual_failure_returns_safe_status_and_lock_conflict(self):
         app = FastAPI()
