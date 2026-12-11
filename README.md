@@ -868,6 +868,8 @@ another model. Cached completed results survive SQL retries without repeating
 API calls; deleting a record removes its independent findings too. Existing
 single-model records are unchanged. Apply the archive SQL Server schema and
 explicitly migrate any legacy local state before starting this version.
+The drawer separates independent findings from the aggregate checks, with spaced
+model cards and dividers between each model's checks for readability.
 
 ### Checking rules
 

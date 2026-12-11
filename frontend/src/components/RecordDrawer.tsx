@@ -58,12 +58,12 @@ export function VerificationResultsView({ record, evidence }: {
   record: RecognitionRecord; evidence: VerificationEvidence
 }) {
   const { t, checkExplanation } = useLocale()
-  return <section>
+  return <section className="verification-results">
     <h3>{t('verificationTitle')}</h3>
-    {evidence.reviews.map(review => <section className="check-card" key={review.provider}>
+    {evidence.reviews.map(review => <section className="check-card verification-model" key={review.provider}>
       <h4>{t(review.provider === 'primary' ? 'verificationPrimary' : 'verificationSecondary')}: {review.model}</h4>
       {review.error ? <p className="error-message" role="alert">{t('verificationApiError')}</p> :
-        review.checks.map(check => <div key={check.category}>
+        review.checks.map(check => <div className="verification-check" key={check.category}>
           <div className="check-card-heading"><strong>{t(categoryTitleKeys[check.category])}</strong>
             <span className={`badge check-${check.status}`}>{t(checkKeys[check.status])}</span></div>
           {check.category === 'timestamp'

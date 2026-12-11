@@ -572,6 +572,13 @@ dd { margin: 7px 0 0; font-size: 12px; color: #546d83; }
 .check-card-heading { display: flex; align-items: center; gap: 9px; color: #7e94a9; }
 .check-card h4 { flex: 1; font-size: 12px; font-weight: 600; color: #50687e; }
 .check-card p { font-size: 11px; color: #8394a6; line-height: 1.8; margin-top: 10px; }
+.verification-results { display: grid; gap: 16px; margin-top: 24px; padding-top: 24px; border-top: 1px solid #e9edf2; }
+.verification-model { display: grid; gap: 16px; min-width: 0; }
+.verification-model > h4 { overflow-wrap: anywhere; }
+.verification-check { min-width: 0; }
+.verification-check + .verification-check { padding-top: 16px; border-top: 1px solid #e9edf2; }
+.verification-check .check-card-heading { flex-wrap: wrap; font-size: 12px; }
+.verification-check .check-card-heading strong { overflow-wrap: anywhere; }
 .timestamp-details { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin-top: 12px; }
 .timestamp-details dd { overflow-wrap: anywhere; }
 .analyzer-label { font-size: 10px; color: #9aa7b5; line-height: 1.7; margin-top: 13px; }
