@@ -20,6 +20,7 @@ const InspectionReports = lazy(() => import('./components/InspectionReports').th
 const SnapshotWorker = lazy(() => import('./components/SnapshotWorker').then(module => ({ default: module.SnapshotWorker })))
 const CheckingRules = lazy(() => import('./components/CheckingRules').then(module => ({ default: module.CheckingRules })))
 const VisionConfiguration = lazy(() => import('./components/VisionConfiguration').then(module => ({ default: module.VisionConfiguration })))
+const EmailAlerts = lazy(() => import('./components/EmailAlerts').then(module => ({ default: module.EmailAlerts })))
 const UserManagement = lazy(() => import('./components/UserManagement').then(module => ({ default: module.UserManagement })))
 const ComparisonBoard = lazy(() => import('./components/ComparisonBoard').then(module => ({ default: module.ComparisonBoard })))
 const StorageManagement = lazy(() => import('./components/StorageManagement').then(module => ({ default: module.StorageManagement })))
@@ -45,10 +46,11 @@ const viewLabels = {
   records: 'recognitionRecords', configuration: 'cameraConfiguration',
   reports: 'inspectionReports', worker: 'snapshotWorker', vision: 'visionSettings', users: 'userManagement',
   compare: 'comparisonBoard', storage: 'storageManagement', channels: 'channelManagement',
+  email: 'emailAlerts',
 } as const
 
 const superuserViews: readonly (keyof typeof viewLabels)[] = [
-  'rules', 'configuration', 'channels', 'worker', 'storage', 'vision', 'users',
+  'rules', 'configuration', 'channels', 'worker', 'storage', 'vision', 'email', 'users',
 ]
 
 export function RecognitionWorkspace({ apiStatus, user, onLogout }: { apiStatus: string; user: SessionUser; onLogout: () => void }) {
@@ -223,7 +225,7 @@ export function RecognitionWorkspace({ apiStatus, user, onLogout }: { apiStatus:
       <nav aria-label={t('mainNavigation')}>
         {([
           ['overview', 'grid'], ['compare', 'shield'], ['reports', 'file'], ['records', 'shield'],
-          ['rules', 'sliders'], ['configuration', 'camera'], ['channels', 'camera'], ['worker', 'clock'], ['storage', 'image'], ['vision', 'sliders'], ['users', 'shield'],
+          ['rules', 'sliders'], ['configuration', 'camera'], ['channels', 'camera'], ['worker', 'clock'], ['storage', 'image'], ['vision', 'sliders'], ['email', 'file'], ['users', 'shield'],
         ] as const).filter(([item]) => !superuserViews.includes(item) || user.is_superuser).map(([item, icon]) => <a key={item} className={`nav-item${activeView === item ? ' active' : ''}`} href="#main-content"
           aria-current={activeView === item ? 'page' : undefined} title={t(viewLabels[item])}
           onClick={() => {
@@ -297,6 +299,7 @@ export function RecognitionWorkspace({ apiStatus, user, onLogout }: { apiStatus:
             onOpenReports={openReports} onOpenRecord={() => {}} /> :
           activeView === 'rules' && user.is_superuser ? <CheckingRules /> :
           activeView === 'vision' && user.is_superuser ? <VisionConfiguration /> :
+          activeView === 'email' && user.is_superuser ? <EmailAlerts /> :
           activeView === 'users' && user.is_superuser ? <UserManagement currentUsername={user.username} /> :
           activeView === 'configuration' && user.is_superuser ? <CameraConfiguration /> :
           activeView === 'channels' && user.is_superuser ? <ChannelManagement /> :

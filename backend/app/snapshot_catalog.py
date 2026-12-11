@@ -97,6 +97,10 @@ class SnapshotCatalog:
         )
         for start in range(0, len(items), 500):
             db.execute(merge, (json.dumps(items[start:start + 500], ensure_ascii=False),))
+        if report.email_alert:
+            db.execute("IF NOT EXISTS (SELECT 1 FROM dbo.email_alert_batches WHERE batch_id=?) "
+                       "INSERT INTO dbo.email_alert_batches(batch_id) VALUES(?)",
+                       (identifier, identifier))
         db.execute(
             "UPDATE dbo.snapshot_batches SET started=?, day=?, status=?, schedule=?, summary=?, shops=? WHERE id=?; "
             "IF @@ROWCOUNT=0 INSERT INTO dbo.snapshot_batches(started,day,status,schedule,summary,shops,id) "

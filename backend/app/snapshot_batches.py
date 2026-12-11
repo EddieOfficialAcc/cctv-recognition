@@ -77,6 +77,7 @@ class BatchReport(BaseModel):
     recorder_brands: dict[int, Literal["DAHAU", "HIKVISION"]] = Field(default_factory=dict)
     recheck_skipped: bool = False
     auto_analyze: bool = False
+    email_alert: bool = False
     analysis_error: str = ""
     schedule_name: str = ""
     channel_audit_max: int | None = None
@@ -568,6 +569,7 @@ def start_batch(background: BackgroundTasks, recheck_skipped: bool = False,
             if not report.items:
                 raise HTTPException(422, "No eligible channels are available for limited capture.")
         report.auto_analyze = auto_analyze
+        report.email_alert = True
         _write_report(settings.snapshot_dir, report)
         background.add_task(_capture_batch, settings.snapshot_dir, report, recorders, connection,
                             allow_rtsp_fallback=settings.rtsp_fallback_enabled)

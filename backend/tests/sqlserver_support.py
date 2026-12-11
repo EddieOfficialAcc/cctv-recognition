@@ -10,6 +10,7 @@ class SqlServerArchiveTestCase(unittest.TestCase):
         super().setUp()
         with archive_connection() as db:
             for table in (
+                "email_alert_deliveries", "email_alert_batches", "email_alert_recipients",
                 "snapshot_items", "snapshot_batches", "snapshot_catalog_pending", "snapshot_jobs",
                 "snapshot_comparisons", "snapshot_captures", "snapshot_stopped_sources", "snapshot_capture_stops",
                 "review_occurrences", "review_schedules", "review_seed", "checking_rules", "vision_config",

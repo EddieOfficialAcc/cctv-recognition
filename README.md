@@ -344,6 +344,28 @@ AI review of future unlimited manual batches; limited captures and scheduled rev
 single-camera capture in **Camera configuration** is archived separately and
 can also be downloaded in the browser.
 
+#### Email alerts
+
+Superusers can add or remove summary recipients in **Email alerts**. The address
+`edmondxia@bestmart360.com` is mandatory and cannot be removed. Every new manual
+or scheduled batch gets one summary after capture ends and its automatically
+queued AI reviews finish (including failed or stopped reviews). Capture-only
+batches are sent without waiting for AI. The subject includes the Hong Kong
+date and batch ID; the message lists capture failures, skipped or interrupted
+channels, AI findings, incomplete reviews and counts. Reviews queued later do
+not trigger another email. Historical batches are not emailed retroactively.
+
+Run `python -m app.schema` with the schema-administration account before
+deployment. Configure `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME` and
+`SMTP_PASSWORD` in the protected backend environment file (not in Git);
+the defaults are `smtp.office365.com` and port `587`. The server must allow
+authenticated SMTP with STARTTLS for the configured mailbox. Restart the backend
+after changing these settings. The Email alerts page shows configuration and
+pending/failing counts; failed sends retry every five minutes and do not block
+capture. Delivery is at least once: a crash after SMTP accepts a message but
+before its delivery is recorded can result in a duplicate. Deleting a batch
+also deletes its pending alert. The backend must remain running for delivery.
+
 For a completed or interrupted capture batch, **Inspection center → open a batch →
 Select snapshots for AI review** searches its saved images by shop
 code, current shop name, camera name, channel, or batch recorder number. Select

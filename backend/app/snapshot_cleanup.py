@@ -117,7 +117,8 @@ def _delete_sql(db, batch_id: UUID | None) -> int:
         row = db.execute("SET NOCOUNT ON; DECLARE @deleted TABLE (id UNIQUEIDENTIFIER); "
                          "DELETE FROM dbo.recognition_records OUTPUT deleted.id INTO @deleted; "
                          "SELECT COUNT(*) FROM @deleted").fetchone()
-        for table in ("snapshot_comparisons", "snapshot_jobs", "snapshot_items", "snapshot_batches",
+        for table in ("email_alert_deliveries", "email_alert_batches",
+                      "snapshot_comparisons", "snapshot_jobs", "snapshot_items", "snapshot_batches",
                       "snapshot_catalog_pending", "snapshot_capture_stops"):
             db.execute(f"DELETE FROM dbo.{table}")
         db.execute("DELETE FROM dbo.snapshot_captures WHERE path LIKE 'batches/%'")
@@ -142,6 +143,8 @@ def _delete_sql(db, batch_id: UUID | None) -> int:
     db.execute("DELETE FROM dbo.snapshot_captures WHERE id IN "
                "(SELECT id FROM dbo.snapshot_items WHERE batch_id=?) OR path LIKE ?", (identifier, path))
     db.execute("DELETE FROM dbo.snapshot_jobs WHERE source=?", (source,))
+    db.execute("DELETE FROM dbo.email_alert_deliveries WHERE batch_id=?", (identifier,))
+    db.execute("DELETE FROM dbo.email_alert_batches WHERE batch_id=?", (identifier,))
     db.execute("DELETE FROM dbo.snapshot_items WHERE batch_id=?", (identifier,))
     db.execute("DELETE FROM dbo.snapshot_batches WHERE id=?", (identifier,))
     db.execute("DELETE FROM dbo.snapshot_catalog_pending WHERE id=?", (identifier,))

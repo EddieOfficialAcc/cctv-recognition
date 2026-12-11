@@ -25,6 +25,7 @@ from app.comparison_board import router as comparison_board_router
 from app.storage_api import router as storage_router
 from app.channel_management import router as channel_management_router
 from app.support_tickets import router as support_tickets_router
+from app.email_alerts import EmailAlertWorker, router as email_alerts_router
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +42,8 @@ class DatabaseHealthResponse(HealthResponse):
 async def lifespan(application: FastAPI):
     worker = None
     scheduler = None
+    email_worker = EmailAlertWorker()
+    email_worker.start()
     try:
         settings = QueueSettings()
         if settings.worker_enabled:
@@ -53,6 +56,7 @@ async def lifespan(application: FastAPI):
     try:
         yield
     finally:
+        email_worker.stop()
         if scheduler is not None:
             scheduler.stop()
         if worker is not None:
@@ -74,6 +78,7 @@ app.include_router(comparison_board_router)
 app.include_router(storage_router)
 app.include_router(channel_management_router)
 app.include_router(support_tickets_router)
+app.include_router(email_alerts_router)
 
 
 @app.get("/api/health", response_model=HealthResponse, tags=["health"])

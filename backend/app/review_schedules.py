@@ -400,6 +400,7 @@ def capture_review(root: Path, occurrence: Occurrence, stopped: Event) -> tuple[
                     return "failed", "No supported recorders are configured for capture."
                 report.id = occurrence.batch_id
                 report.auto_analyze = True
+                report.email_alert = True
                 report.schedule_name = occurrence.schedule_name
                 batches._write_report(root, report)
                 # The capture loop takes ownership of releasing the SQL session.

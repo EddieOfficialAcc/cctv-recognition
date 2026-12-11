@@ -98,6 +98,26 @@ BEGIN
     CREATE INDEX IX_snapshot_batches_status ON dbo.snapshot_batches(status, started DESC);
     CREATE INDEX IX_snapshot_batches_day ON dbo.snapshot_batches(day, started DESC);
 END;
+IF OBJECT_ID(N'dbo.email_alert_recipients', N'U') IS NULL
+    CREATE TABLE dbo.email_alert_recipients (
+        address VARCHAR(254) NOT NULL PRIMARY KEY
+    );
+IF OBJECT_ID(N'dbo.email_alert_batches', N'U') IS NULL
+BEGIN
+    CREATE TABLE dbo.email_alert_batches (
+        batch_id VARCHAR(36) COLLATE Latin1_General_100_BIN2 NOT NULL PRIMARY KEY,
+        available FLOAT NOT NULL DEFAULT 0,
+        sent BIT NOT NULL DEFAULT 0,
+        last_error NVARCHAR(200) NOT NULL DEFAULT ''
+    );
+    CREATE INDEX IX_email_alert_batches_pending ON dbo.email_alert_batches(sent, available, batch_id);
+END;
+IF OBJECT_ID(N'dbo.email_alert_deliveries', N'U') IS NULL
+    CREATE TABLE dbo.email_alert_deliveries (
+        batch_id VARCHAR(36) COLLATE Latin1_General_100_BIN2 NOT NULL,
+        address VARCHAR(254) NOT NULL,
+        PRIMARY KEY(batch_id, address)
+    );
 IF OBJECT_ID(N'dbo.snapshot_items', N'U') IS NULL
 BEGIN
     CREATE TABLE dbo.snapshot_items (

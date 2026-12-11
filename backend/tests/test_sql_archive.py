@@ -301,6 +301,18 @@ class SqlQueueCatalogTest(unittest.TestCase):
         self.assertEqual([json.loads(item["item"])["camera_name"] for item in stored],
                          [item.camera_name for item in items])
 
+    def test_only_opted_in_batches_create_recoverable_email_alerts(self):
+        report = BatchReport(id=uuid4(), started_at=datetime.now(timezone.utc), items=[])
+        SnapshotCatalog._store(self.db, report)
+        self.assertFalse(any("INSERT INTO dbo.email_alert_batches" in call.args[0]
+                             for call in self.db.execute.call_args_list))
+        self.db.execute.reset_mock()
+        report.email_alert = True
+        SnapshotCatalog._store(self.db, report)
+        insert = next(call for call in self.db.execute.call_args_list
+                      if "INSERT INTO dbo.email_alert_batches" in call.args[0])
+        self.assertEqual(insert.args[1], (str(report.id), str(report.id)))
+
     def test_catalog_progress_only_sends_changed_and_new_items(self):
         unchanged = Item(
             id=uuid4(), recorder_index=1, shop_code="001", region="Hong Kong",

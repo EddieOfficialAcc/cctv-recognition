@@ -635,6 +635,31 @@ export function fetchVisionConfig(signal: AbortSignal) {
   return request('/api/vision-config', isVisionConfig, { signal, cache: 'no-store' })
 }
 
+export interface EmailAlerts {
+  recipients: string[]
+  mandatory: string
+  configured: boolean
+  pending: number
+  failed: number
+}
+
+export function fetchEmailAlerts(signal?: AbortSignal) {
+  return request('/api/email-alerts', (value): value is EmailAlerts =>
+    isObject(value) && Array.isArray(value.recipients) && value.recipients.every(item => typeof item === 'string') &&
+    typeof value.mandatory === 'string' && typeof value.configured === 'boolean' &&
+    Number.isInteger(value.pending) && Number.isInteger(value.failed),
+  { signal, cache: 'no-store' })
+}
+
+export function changeEmailRecipient(address: string, remove: boolean) {
+  return request(remove ? `/api/email-alerts/recipients?address=${encodeURIComponent(address)}` : '/api/email-alerts/recipients',
+    (value): value is { ok: true } => isObject(value) && value.ok === true, {
+      method: remove ? 'DELETE' : 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+      ...(remove ? {} : { body: JSON.stringify({ address }) }),
+    })
+}
+
 interface VisionConnectionUpdate {
   endpoint: string
   deployment: string
