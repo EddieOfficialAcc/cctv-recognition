@@ -219,17 +219,46 @@ class EmailAlertTest(unittest.TestCase):
             self.assertFalse(email_alerts.deliver_one(self.settings))
             send.assert_not_called()
             self.db.ready = True
-            send.side_effect = [None, smtplib.SMTPException("failure")]
+            send.return_value = {"other@example.com"}
             self.assertTrue(email_alerts.deliver_one(self.settings))
+            self.assertEqual(send.call_count, 1)
+            self.assertEqual(send.call_args.kwargs["recipients"],
+                             [email_alerts.MANDATORY_RECIPIENT, "other@example.com"])
+            shared_to = f"{email_alerts.MANDATORY_RECIPIENT}, other@example.com"
+            self.assertEqual(send.call_args.args[1]["To"], shared_to)
             self.assertFalse(self.db.sent)
             self.assertTrue(self.db.failed)
             self.assertEqual(self.db.delivered, {email_alerts.MANDATORY_RECIPIENT})
             send.reset_mock()
-            send.side_effect = None
+            send.return_value = set()
             self.assertTrue(email_alerts.deliver_one(self.settings))
             self.assertTrue(self.db.sent)
             self.assertEqual(send.call_count, 1)
-            self.assertEqual(send.call_args.args[1]["To"], "other@example.com")
+            self.assertEqual(send.call_args.kwargs["recipients"], ["other@example.com"])
+            self.assertEqual(send.call_args.args[1]["To"], shared_to)
+
+    def test_four_recipients_receive_one_shared_email(self):
+        self.db.recipients = {"allen@example.com", "brian@example.com", "joe@example.com"}
+        recipients = sorted(self.db.recipients | {email_alerts.MANDATORY_RECIPIENT})
+        with patch("app.email_alerts.archive_connection", self.connection), \
+             patch("app.email_alerts.send_message", return_value=set()) as send:
+            self.assertTrue(email_alerts.deliver_one(self.settings))
+            send.assert_called_once()
+            self.assertEqual(send.call_args.args[1]["To"], ", ".join(recipients))
+            self.assertEqual(send.call_args.kwargs["recipients"], recipients)
+            self.assertTrue(self.db.sent)
+            self.assertEqual(self.db.delivered, set(recipients))
+            self.assertFalse(email_alerts.deliver_one(self.settings))
+            self.assertEqual(send.call_count, 1)
+
+    def test_shared_email_transport_failure_keeps_all_recipients_pending(self):
+        with patch("app.email_alerts.archive_connection", self.connection), \
+             patch("app.email_alerts.send_message", side_effect=smtplib.SMTPException("failure")) as send:
+            self.assertTrue(email_alerts.deliver_one(self.settings))
+            send.assert_called_once()
+        self.assertFalse(self.db.sent)
+        self.assertTrue(self.db.failed)
+        self.assertEqual(self.db.delivered, set())
 
     def test_missing_smtp_configuration_is_visible_and_not_sent(self):
         settings = email_alerts.SMTPSettings(_env_file=None)
@@ -245,10 +274,22 @@ class EmailAlertTest(unittest.TestCase):
         with patch("app.email_alerts.smtplib.SMTP") as smtp:
             connection = smtp.return_value.__enter__.return_value
             connection.send_message.return_value = {}
-            email_alerts.send_message(self.settings, message)
+            self.assertEqual(email_alerts.send_message(
+                self.settings, message, recipients=["other@example.com"]), set())
+            connection.send_message.assert_called_once_with(message, to_addrs=["other@example.com"])
         names = [entry[0] for entry in connection.method_calls]
         self.assertLess(names.index("starttls"), names.index("login"))
         self.assertLess(names.index("login"), names.index("send_message"))
+
+    def test_smtp_reports_partial_refusals_without_losing_accepted_recipients(self):
+        message = email_alerts.build_message(self.summary, self.rows, "first@example.com, other@example.com",
+                                            "sender@example.com")
+        with patch("app.email_alerts.smtplib.SMTP") as smtp:
+            connection = smtp.return_value.__enter__.return_value
+            connection.send_message.return_value = {"other@example.com": (450, b"Try again later")}
+            refused = email_alerts.send_message(
+                self.settings, message, recipients=["first@example.com", "other@example.com"])
+        self.assertEqual(refused, {"other@example.com"})
 
     def test_shutdown_preserves_undelivered_batch(self):
         stopped = Event()

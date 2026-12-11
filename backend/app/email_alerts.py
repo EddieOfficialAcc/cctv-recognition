@@ -323,15 +323,13 @@ def build_message(summary: dict, rows, recipient: str, sender: str, *, root: Pat
     return message
 
 
-def send_message(settings: SMTPSettings, message: EmailMessage) -> None:
+def send_message(settings: SMTPSettings, message: EmailMessage, *, recipients: list[str]) -> set[str]:
     with smtplib.SMTP(settings.host, settings.port, timeout=20) as smtp:
         smtp.ehlo()
         smtp.starttls(context=ssl.create_default_context())
         smtp.ehlo()
         smtp.login(settings.username, settings.password.get_secret_value())
-        refused = smtp.send_message(message)
-        if refused:
-            raise smtplib.SMTPRecipientsRefused(refused)
+        return set(smtp.send_message(message, to_addrs=recipients))
 
 
 def deliver_one(settings: SMTPSettings, stopped: Event | None = None) -> bool:
@@ -374,27 +372,29 @@ def deliver_one(settings: SMTPSettings, stopped: Event | None = None) -> bool:
         remaining = sorted(recipients - delivered)
         if remaining:
             try:
-                message = build_message(json.loads(row["summary"]), rows, remaining[0], settings.username,
+                message = build_message(json.loads(row["summary"]), rows, ", ".join(sorted(recipients)), settings.username,
                                         root=RecorderSettings().snapshot_dir)
             except (ValueError, ValidationError, KeyError, TypeError) as error:
                 logger.error("Email alert content failed for batch %s (%s).", identifier, type(error).__name__)
                 db.execute("UPDATE dbo.email_alert_batches SET available=?, last_error=? WHERE batch_id=?",
                            (time.time() + 300, "Email content could not be generated.", identifier))
                 return True
-        interrupted = False
-        for address in remaining:
-            if stopped is not None and stopped.is_set():
-                interrupted = True
-                break
-            message.replace_header("To", address)
+        interrupted = stopped is not None and stopped.is_set()
+        if remaining and not interrupted:
             try:
-                send_message(settings, message)
+                refused = send_message(settings, message, recipients=remaining)
             except (OSError, smtplib.SMTPException, ssl.SSLError, ValueError) as error:
                 logger.error("Email alert delivery failed for batch %s (%s).", identifier, type(error).__name__)
                 failed = True
-                continue
-            db.execute("INSERT INTO dbo.email_alert_deliveries(batch_id,address) VALUES(?,?)",
-                       (identifier, address))
+            else:
+                failed = bool(refused)
+                if failed:
+                    logger.error("Email alert for batch %s had %s refused recipients; retry pending.",
+                                 identifier, len(refused))
+                for address in remaining:
+                    if address not in refused:
+                        db.execute("INSERT INTO dbo.email_alert_deliveries(batch_id,address) VALUES(?,?)",
+                                   (identifier, address))
         db.execute("UPDATE dbo.email_alert_batches SET sent=?, available=?, last_error=? WHERE batch_id=?",
                    (not failed and not interrupted, time.time() + 300 if failed else 0,
                     "SMTP delivery failed; retry pending." if failed else "", identifier))

@@ -350,7 +350,11 @@ Superusers can add or remove summary recipients in **Email alerts**. The address
 `edmondxia@bestmart360.com` is mandatory and cannot be removed. Every new manual
 or scheduled batch gets one summary after capture ends and its automatically
 queued AI reviews finish (including failed or stopped reviews). Capture-only
-batches are sent without waiting for AI. The subject includes the Hong Kong
+batches are sent without waiting for AI. Each batch sends one shared email
+listing all configured addresses in **To**, so recipients can use Reply all.
+If SMTP refuses only some recipients, retries target only those addresses while
+retaining the full **To** list; already accepted recipients are not resent.
+The subject includes the Hong Kong
 date and batch ID; the message lists capture failures, skipped or interrupted
 channels, AI findings, incomplete reviews and counts. Reviews queued later do
 not trigger another email. Historical batches are not emailed retroactively.
