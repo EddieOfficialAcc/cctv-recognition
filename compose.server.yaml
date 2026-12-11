@@ -1,10 +1,14 @@
 services:
   inspection-worker:
+    env_file: !override
+      - ${BACKEND_ENV_FILE:-/opt/cctv-recognition/backend.env}
     networks:
       - default
       - sql
 
   backend:
+    env_file: !override
+      - ${BACKEND_ENV_FILE:-/opt/cctv-recognition/backend.env}
     networks:
       - default
       - sql

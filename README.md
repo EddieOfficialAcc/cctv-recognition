@@ -1088,11 +1088,19 @@ this Compose project.
 Build and start the application:
 
 ```sh
-export BACKEND_ENV_FILE=/opt/cctv-recognition/backend.env
 docker compose -p cctv-recognition -f compose.yaml -f compose.server.yaml up -d --build --wait
 docker compose -p cctv-recognition -f compose.yaml -f compose.server.yaml ps
 curl -fsS https://YOUR_HOST/api/health/database
 ```
+
+With `compose.server.yaml`, both backend services always default to
+`/opt/cctv-recognition/backend.env`; no shell export is required. Keep all
+production settings, including recorder passwords and SMTP credentials, in that
+mode-600 file. `BACKEND_ENV_FILE` can explicitly override it for administration.
+The server override replaces, rather than combines with, the base Compose
+environment file, preventing accidental fallback to `backend/.env` on redeploy.
+This requires Docker Compose 2.24.4 or newer for `!override`. Base Compose alone
+retains its local `backend/.env` default.
 
 The database health check verifies connectivity, not the recognition schema.
 Apply `backend/app/schema.sql` to the application database using an authorized
