@@ -1,7 +1,10 @@
 from contextlib import contextmanager
 from datetime import datetime, timezone
 import json
+from io import BytesIO
+from pathlib import Path
 import smtplib
+from tempfile import TemporaryDirectory
 from threading import Event
 import unittest
 from unittest.mock import patch
@@ -10,6 +13,7 @@ from uuid import uuid4
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
+from PIL import Image
 
 from app import email_alerts
 from app.auth import require_superuser, require_user, SessionUser
@@ -111,7 +115,7 @@ class EmailAlertTest(unittest.TestCase):
         message = email_alerts.build_message(self.summary, self.rows, "other@example.com", "sender@example.com")
         self.assertIn("2026-12-11", message["Subject"])
         self.assertIn(self.summary["id"], message["Subject"])
-        text = message.get_content()
+        text = message.get_body(preferencelist=("plain",)).get_content()
         for expected in ("channel 7", "Black screen", "channel 8", "Camera unavailable.", "recorder 2"):
             self.assertIn(expected, text)
 
@@ -127,12 +131,86 @@ class EmailAlertTest(unittest.TestCase):
         record = RecognitionRecord.model_validate_json(self.rows[0]["result"])
         record.checks[0].explanation = json.dumps({"en": "Video loss detected", "zh_hant": "..."})
         self.rows[0]["result"] = record.model_dump_json()
-        text = email_alerts.build_message(self.summary, self.rows, "other@example.com", "sender@example.com").get_content()
+        text = email_alerts.build_message(self.summary, self.rows, "other@example.com", "sender@example.com").get_body(
+            preferencelist=("plain",)).get_content()
         self.assertIn("Video loss detected", text)
         self.assertNotIn('"zh_hant"', text)
         self.rows[0]["job_status"] = None
-        text = email_alerts.build_message(self.summary, self.rows, "other@example.com", "sender@example.com").get_content()
+        text = email_alerts.build_message(self.summary, self.rows, "other@example.com", "sender@example.com").get_body(
+            preferencelist=("plain",)).get_content()
         self.assertIn("1 saved channels were not reviewed", text)
+
+    def test_html_contains_escaped_shop_names_findings_and_inline_snapshot(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            relative = f"batches/{self.summary['id']}/2026-12-11/2/channel-007.jpeg"
+            path = root / relative
+            path.parent.mkdir(parents=True)
+            Image.new("RGB", (1600, 900), "black").save(path, "JPEG")
+            self.rows[0].update(path=relative, shop_name="Shop <A> & B")
+            message = email_alerts.build_message(
+                self.summary, self.rows, "other@example.com", "sender@example.com", root=root)
+        plain = message.get_body(preferencelist=("plain",)).get_content()
+        html = message.get_body(preferencelist=("html",)).get_content()
+        self.assertIn("001 - Shop <A> & B", plain)
+        self.assertIn("001 - Shop &lt;A&gt; &amp; B", html)
+        self.assertNotIn("Shop <A>", html)
+        self.assertIn("Channel 7", html)
+        self.assertIn("Black screen", html)
+        self.assertIn('src="cid:snapshot-', html)
+        images = [part for part in message.walk() if part.get_content_type() == "image/jpeg"]
+        self.assertEqual(len(images), 1)
+        self.assertEqual(images[0].get_content_disposition(), "inline")
+        self.assertIn(images[0]["Content-ID"].strip("<>"), html)
+        content = images[0].get_payload(decode=True)
+        self.assertLessEqual(len(content), email_alerts.MAX_EMAIL_IMAGE_BYTES)
+        with Image.open(BytesIO(content)) as image:
+            self.assertLessEqual(image.width, 800)
+            self.assertLessEqual(image.height, 450)
+
+    def test_missing_or_outside_snapshot_does_not_leak_files_or_hide_findings(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            outside = root / "outside.jpeg"
+            Image.new("RGB", (10, 10)).save(outside, "JPEG")
+            for path in ("outside.jpeg", f"batches/{self.summary['id']}/missing.jpeg"):
+                with self.subTest(path=path):
+                    self.rows[0]["path"] = path
+                    message = email_alerts.build_message(
+                        self.summary, self.rows, "other@example.com", "sender@example.com", root=root)
+                    html = message.get_body(preferencelist=("html",)).get_content()
+                    self.assertIn("Black screen", html)
+                    self.assertIn("Snapshot unavailable", html)
+                    self.assertFalse(any(part.get_content_type() == "image/jpeg" for part in message.walk()))
+
+    def test_image_limit_keeps_all_problem_channels_in_the_email(self):
+        self.rows[0]["path"] = f"batches/{self.summary['id']}/channel.jpeg"
+        image = BytesIO()
+        Image.new("RGB", (10, 10)).save(image, "JPEG")
+        with patch("app.email_alerts.email_snapshot", return_value=image.getvalue()) as preview:
+            message = email_alerts.build_message(
+                self.summary, [self.rows[0]] * 25, "other@example.com", "sender@example.com", root=Path("archive"))
+        html = message.get_body(preferencelist=("html",)).get_content()
+        self.assertEqual(preview.call_count, email_alerts.MAX_EMAIL_IMAGES)
+        self.assertEqual(html.count("Channel 7"), 25)
+        self.assertEqual(html.count("Snapshot omitted"), 5)
+        self.assertEqual(sum(part.get_content_type() == "image/jpeg" for part in message.walk()), 20)
+
+    def test_maximum_preview_payload_stays_below_three_megabytes(self):
+        self.rows[0]["path"] = f"batches/{self.summary['id']}/channel.jpeg"
+        with patch("app.email_alerts.email_snapshot", return_value=b"x" * email_alerts.MAX_EMAIL_IMAGE_BYTES):
+            message = email_alerts.build_message(
+                self.summary, [self.rows[0]] * 25, "other@example.com", "sender@example.com", root=Path("archive"))
+        self.assertLess(len(message.as_bytes()), 3_000_000)
+
+    def test_successful_batch_without_findings_has_html_and_no_images(self):
+        record = RecognitionRecord.model_validate_json(self.rows[0]["result"])
+        record.checks[0].status = "pass"
+        self.rows[0]["result"] = record.model_dump_json()
+        message = email_alerts.build_message(self.summary, [self.rows[0]], "other@example.com", "sender@example.com")
+        self.assertIn("None reported.", message.get_body(preferencelist=("html",)).get_content())
+        self.assertIn("Problem channels: 0", message.get_body(preferencelist=("plain",)).get_content())
+        self.assertFalse(any(part.get_content_type() == "image/jpeg" for part in message.walk()))
 
     def test_pending_batch_waits_and_delivery_retries_only_failed_recipients(self):
         self.db.ready = False

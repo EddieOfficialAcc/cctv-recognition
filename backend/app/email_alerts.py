@@ -1,6 +1,8 @@
 """Batch completion emails and their shared recipient list."""
 from datetime import datetime
 from email.message import EmailMessage
+from html import escape
+from io import BytesIO
 import json
 import logging
 from pathlib import Path
@@ -14,16 +16,21 @@ import pyodbc
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from PIL import Image
 
 from app.archive_database import archive_connection
 from app.auth import require_superuser
 from app.inspection_reports import Item
+from app.inspection import MAX_UPLOAD_BYTES, _decode_screenshot
+from app.recorder import RecorderSettings
 from app.recognition_models import RecognitionRecord
 from app.scheduled_inspection import HONG_KONG
 
 logger = logging.getLogger(__name__)
 MANDATORY_RECIPIENT = "edmondxia@bestmart360.com"
 EMAIL_PATTERN = re.compile(r"[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+\Z")
+MAX_EMAIL_IMAGES = 20
+MAX_EMAIL_IMAGE_BYTES = 100_000
 
 
 class SMTPSettings(BaseSettings):
@@ -139,7 +146,28 @@ def explain_check(explanation: str) -> str:
     return reasons.get(reason, explanation) if isinstance(reason, str) else explanation
 
 
-def build_message(summary: dict, rows, recipient: str, sender: str) -> EmailMessage:
+def email_snapshot(root: Path, batch: str, relative: str) -> bytes:
+    directory = (root / "batches" / batch).resolve()
+    directory.relative_to(root.resolve())
+    path = (root / relative).resolve()
+    path.relative_to(directory)
+    if path.suffix.lower() not in (".jpeg", ".jpg"):
+        raise ValueError("Email evidence must be an archived JPEG snapshot.")
+    with path.open("rb") as source:
+        content = source.read(MAX_UPLOAD_BYTES + 1)
+    with _decode_screenshot(content) as image:
+        image.thumbnail((800, 450), Image.Resampling.LANCZOS)
+        output = BytesIO()
+        image.save(output, format="JPEG", quality=75)
+        if output.tell() > MAX_EMAIL_IMAGE_BYTES:
+            output = BytesIO()
+            image.save(output, format="JPEG", quality=45)
+        if output.tell() > MAX_EMAIL_IMAGE_BYTES:
+            raise ValueError("Email snapshot exceeds the preview size limit.")
+        return output.getvalue()
+
+
+def build_message(summary: dict, rows, recipient: str, sender: str, *, root: Path | None = None) -> EmailMessage:
     started = datetime.fromisoformat(summary["started_at"]).astimezone(HONG_KONG)
     batch = summary["id"]
     lines = [
@@ -152,7 +180,13 @@ def build_message(summary: dict, rows, recipient: str, sender: str) -> EmailMess
         lines.append(f"Batch error: {summary['error']}")
     if summary.get("analysis_error"):
         lines.append(f"AI enqueue error: {summary['analysis_error']}")
+    finished = (f"{datetime.fromisoformat(summary['finished_at']).astimezone(HONG_KONG):%Y-%m-%d %H:%M} HKT"
+                if summary.get("finished_at") else "Not recorded")
+    lines.append(f"Finished: {finished}")
     problems = []
+    cards = []
+    images = []
+    image_attempts = 0
     counts = {"completed": 0, "failed": 0, "stopped": 0}
     unreviewed = 0
     for row in rows:
@@ -177,10 +211,53 @@ def build_message(summary: dict, rows, recipient: str, sender: str) -> EmailMess
                     for review in record.verification.reviews for check in review.checks if check.status == "flagged"
                 )
         if details:
-            problems.append(f"- {item.shop_code} ({item.region}), recorder {item.recorder_index}, "
+            shop_name = row.get("shop_name")
+            shop = f"{item.shop_code} - {shop_name}" if shop_name else item.shop_code
+            problems.append(f"- {shop} ({item.region}), recorder {item.recorder_index}, "
                             f"channel {item.channel}, {item.camera_name}: " + "; ".join(details))
+            snapshot_note = "No snapshot was captured for this channel."
+            snapshot_html = ""
+            if item.has_evidence:
+                snapshot_note = "Snapshot unavailable; open the batch in RetailVision."
+                if root is not None and row.get("path"):
+                    if image_attempts >= MAX_EMAIL_IMAGES:
+                        snapshot_note = "Snapshot omitted to keep the email size bounded; open the batch in RetailVision."
+                    else:
+                        image_attempts += 1
+                        try:
+                            image = email_snapshot(root, batch, row["path"])
+                        except (OSError, ValueError) as error:
+                            logger.warning("Email snapshot unavailable for batch %s item %s (%s).",
+                                           batch, item.id, type(error).__name__)
+                        else:
+                            cid = f"snapshot-{item.id}@retailvision"
+                            images.append((cid, image, f"channel-{item.channel}.jpg"))
+                            snapshot_note = "Snapshot included in the HTML email."
+                            snapshot_html = (
+                                f'<img src="cid:{cid}" alt="{escape(shop)} - channel {item.channel}" '
+                                'width="640" style="display:block;width:100%;max-width:640px;height:auto;'
+                                'border:1px solid #dfe6ee;border-radius:6px;margin-top:14px">'
+                            )
+            problems.append(f"  {snapshot_note}")
+            captured = (f"Captured {item.captured_at.astimezone(HONG_KONG):%Y-%m-%d %H:%M:%S} HKT"
+                        if item.captured_at else "Capture time unavailable")
+            cards.append(
+                '<tr><td style="padding:20px 24px;border-top:1px solid #dfe6ee">'
+                f'<h3 style="margin:0 0 6px;font-size:16px;color:#233348">{escape(shop)}</h3>'
+                f'<p style="margin:0 0 8px;color:#596d84;font-size:12px">{escape(item.region)}'
+                f' &middot; Recorder {item.recorder_index} &middot; Channel {item.channel}'
+                f' &middot; {escape(item.camera_name)}</p>'
+                f'<p style="margin:0 0 12px;font-size:12px;color:#596d84">{escape(captured)}</p>'
+                '<ul style="margin:0;padding-left:20px;color:#344b61">'
+                + "".join(f'<li style="margin:6px 0">{escape(detail)}</li>' for detail in details)
+                + '</ul>' + snapshot_html
+                + (f'<p style="margin:12px 0 0;color:#596d84;font-size:12px">{escape(snapshot_note)}</p>'
+                   if not snapshot_html else "")
+                + '</td></tr>'
+            )
     lines.extend([f"AI reviews: {counts['completed']} completed, {counts['failed']} failed, "
                   f"{counts['stopped']} stopped; {unreviewed} saved channels were not reviewed.",
+                  f"Problem channels: {len(cards)}.",
                   "", "Problematic channels and incomplete reviews:"])
     lines.extend(problems or ["None reported."])
     message = EmailMessage()
@@ -188,6 +265,61 @@ def build_message(summary: dict, rows, recipient: str, sender: str) -> EmailMess
     message["From"] = sender
     message["To"] = recipient
     message.set_content("\n".join(lines))
+    metadata = [
+        ("Batch", batch), ("Date", f"{started:%Y-%m-%d %H:%M} HKT"),
+        ("Type", summary["schedule_name"] or "Manual"), ("Capture status", summary["status"]),
+        ("Finished", finished),
+    ]
+    metrics = [
+        ("Channels", summary["total"]), ("Saved", summary["saved"]),
+        ("Capture failed", summary["failed"]), ("Skipped", summary["skipped"]),
+        ("Interrupted", summary["interrupted"]), ("Stopped", summary["stopped"]),
+        ("AI completed", counts["completed"]), ("AI failed", counts["failed"]),
+        ("AI stopped", counts["stopped"]), ("Not reviewed", unreviewed),
+        ("Problem channels", len(cards)),
+    ]
+    warnings = "".join(
+        f'<p style="padding:12px;background:#fff1ed;color:#963c28">{escape(label)}: {escape(summary[key])}</p>'
+        for label, key in (("Batch error", "error"), ("AI enqueue error", "analysis_error")) if summary.get(key)
+    )
+    html = (
+        '<!DOCTYPE html><html><body style="margin:0;padding:20px;background:#f4f6f8;'
+        'font-family:Arial,sans-serif;font-size:14px;line-height:1.6;color:#233348">'
+        '<table role="presentation" width="100%" cellspacing="0" cellpadding="0" '
+        'style="max-width:720px;margin:0 auto;background:#ffffff;border:1px solid #dfe6ee">'
+        '<tr><td style="padding:24px;background:#8c2036;color:#ffffff">'
+        '<p style="margin:0;font-size:12px;letter-spacing:2px">RETAILVISION</p>'
+        '<h1 style="margin:6px 0 0;font-size:24px;color:#ffffff">Camera inspection summary</h1></td></tr>'
+        '<tr><td style="padding:24px"><table role="presentation" width="100%" cellspacing="0" cellpadding="0">'
+        + "".join(
+            f'<tr><td style="padding:4px 12px 4px 0;color:#596d84;vertical-align:top">{escape(label)}</td>'
+            f'<td style="padding:4px 0;word-break:break-all">{escape(str(value))}</td></tr>'
+            for label, value in metadata
+        )
+        + '</table><h2 style="margin:20px 0 10px;font-size:17px">Batch overview</h2>'
+        '<table width="100%" cellspacing="0" cellpadding="0" style="border-collapse:collapse">'
+        '<tr><th scope="col" align="left" style="padding:8px;background:#f0f3f7">Measure</th>'
+        '<th scope="col" align="right" style="padding:8px;background:#f0f3f7">Channels</th></tr>'
+        + "".join(
+            f'<tr><td style="padding:6px 8px;border-bottom:1px solid #e8edf2">{escape(label)}</td>'
+            f'<td align="right" style="padding:6px 8px;border-bottom:1px solid #e8edf2;font-weight:bold">{value}</td></tr>'
+            for label, value in metrics
+        )
+        + '</table>' + warnings
+        + '<h2 style="margin:24px 0 0;font-size:17px">Problematic channels and incomplete reviews</h2>'
+        '<p style="margin:6px 0 0;font-size:12px;color:#596d84">AI findings require human review. '
+        'Shop names reflect current configuration; missing or conflicting names are not guessed.</p></td></tr>'
+        + ("".join(cards) if cards else '<tr><td style="padding:0 24px 24px">None reported.</td></tr>')
+        + '<tr><td style="padding:16px 24px;background:#f0f3f7;font-size:12px;color:#596d84">'
+        'Open the batch in RetailVision for original snapshots and full review history. '
+        'Preview images are included only for problematic channels, up to 20 per email.</td></tr>'
+        '</table></body></html>'
+    )
+    message.add_alternative(html, subtype="html")
+    html_part = message.get_payload()[-1]
+    for cid, image, filename in images:
+        html_part.add_related(image, maintype="image", subtype="jpeg", cid=f"<{cid}>",
+                              filename=filename, disposition="inline")
     return message
 
 
@@ -227,16 +359,23 @@ def deliver_one(settings: SMTPSettings, stopped: Event | None = None) -> bool:
         delivered = {row[0] for row in db.execute(
             "SELECT address FROM dbo.email_alert_deliveries WHERE batch_id=?", (identifier,))}
         rows = db.execute(
-            "SELECT i.item, j.status AS job_status, j.message AS job_message, j.result "
+            "SELECT i.item, i.path, shops.shop_name, j.status AS job_status, j.message AS job_message, j.result "
             "FROM dbo.snapshot_items i LEFT JOIN dbo.snapshot_jobs j "
-            "ON j.id=i.id AND j.source='batch:'+i.batch_id WHERE i.batch_id=? "
+            "ON j.id=i.id AND j.source='batch:'+i.batch_id "
+            "LEFT JOIN (SELECT LTRIM(RTRIM(shop_code)) AS shop, LTRIM(RTRIM(region)) AS region, "
+            "CASE WHEN COUNT(DISTINCT NULLIF(LTRIM(RTRIM(shop_name)), ''))=1 "
+            "THEN MAX(NULLIF(LTRIM(RTRIM(shop_name)), '')) END AS shop_name "
+            "FROM dbo.cctv_config GROUP BY LTRIM(RTRIM(shop_code)), LTRIM(RTRIM(region))) shops "
+            "ON shops.shop COLLATE Latin1_General_100_BIN2=i.shop "
+            "AND shops.region COLLATE Latin1_General_100_BIN2=i.region WHERE i.batch_id=? "
             "ORDER BY i.shop, i.region, i.recorder, i.channel", (identifier,),
         ).fetchall()
         failed = False
         remaining = sorted(recipients - delivered)
         if remaining:
             try:
-                message = build_message(json.loads(row["summary"]), rows, remaining[0], settings.username)
+                message = build_message(json.loads(row["summary"]), rows, remaining[0], settings.username,
+                                        root=RecorderSettings().snapshot_dir)
             except (ValueError, ValidationError, KeyError, TypeError) as error:
                 logger.error("Email alert content failed for batch %s (%s).", identifier, type(error).__name__)
                 db.execute("UPDATE dbo.email_alert_batches SET available=?, last_error=? WHERE batch_id=?",

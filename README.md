@@ -354,6 +354,12 @@ batches are sent without waiting for AI. The subject includes the Hong Kong
 date and batch ID; the message lists capture failures, skipped or interrupted
 channels, AI findings, incomplete reviews and counts. Reviews queued later do
 not trigger another email. Historical batches are not emailed retroactively.
+Summaries include an HTML layout and a plain-text fallback. Each problematic
+channel shows the shop code, current shop name when unambiguous, region,
+recorder, channel, capture time and findings. Available snapshots are embedded
+inline as JPEG previews (up to 800 x 450 pixels, 100 KB each, and 20 previews per
+email). All findings remain listed when previews are omitted. Missing snapshots
+and capture failures are explicitly labeled; originals remain in RetailVision.
 
 Run `python -m app.schema` with the schema-administration account before
 deployment. Configure `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME` and
